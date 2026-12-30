@@ -1,0 +1,99 @@
+use super::rank::Habits;
+use serde::{Deserialize, Serialize};
+use std::{fs, io, path::Path};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IdleMode {
+    Bright,
+    Dim,
+    Hide,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Look {
+    Black,
+    White,
+    /// Follows the Windows light or dark setting.
+    Windows,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub notch: bool,
+    pub look: Look,
+    pub dynamic_theme: bool,
+    /// No colour at all: accents use the text colour.
+    pub mono: bool,
+    /// Solid background. Off: the lower edge fades to glass.
+    pub true_black: bool,
+    pub pixel_shift: bool,
+    pub idle: IdleMode,
+    pub sound: bool,
+    pub volume: bool,
+    pub hide_fullscreen: bool,
+    pub scale_percent: u32,
+    pub welcomed: bool,
+    pub habits: Habits,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            notch: false,
+            look: Look::Black,
+            dynamic_theme: true,
+            mono: false,
+            true_black: true,
+            pixel_shift: true,
+            idle: IdleMode::Dim,
+            sound: true,
+            volume: true,
+            hide_fullscreen: true,
+            scale_percent: 100,
+            welcomed: false,
+            habits: Habits::default(),
+        }
+    }
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Self {
+        let mut c: Self = fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        c.scale_percent = c.scale_percent.clamp(75, 150);
+        c
+    }
+    /// Writes to a temporary file first, so a crash cannot leave half a file.
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("tmp");
+        fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        fs::rename(tmp, path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn round_trip_and_corrupt() {
+        let dir = std::env::temp_dir().join(format!("flowisland-test-{}", std::process::id()));
+        let p = dir.join("s.json");
+        assert_eq!(Config::load(&p), Config::default());
+        let mut c = Config { notch: true, ..Default::default() };
+        c.habits.record("app", true);
+        c.save(&p).unwrap();
+        assert_eq!(Config::load(&p), c);
+        fs::write(&p, "{ broken").unwrap();
+        assert_eq!(Config::load(&p), Config::default());
+        fs::write(&p, r#"{"notch":true,"scale_percent":9000}"#).unwrap();
+        let c = Config::load(&p);
+        assert!(c.look == Look::Black && !c.mono && c.notch && c.sound && c.scale_percent == 150);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

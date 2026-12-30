@@ -1,0 +1,971 @@
+//! The window, input, timing and settings menu. Runs on one thread.
+use super::gfx::{Gfx, Rect};
+use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
+use super::{media, notify, now, shell, system, unix, Msg, Ui, WM_WAKE};
+use crate::core::config::{Config, IdleMode, Look};
+use crate::core::rank::Kind;
+use crate::core::spring::Spring;
+use crate::core::state::{Hud, Island, Media, Mode, Raw};
+use crate::core::theme::{dominant, Palette, Rgb, DEFAULT_ACCENT};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use windows::core::{w, Result, HSTRING, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, ENUM_DATE_FORMATS_FLAGS, TIME_NOSECONDS};
+use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT, SND_SYSTEM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::UI::ViewManagement::{UIColorType, UISettings};
+
+const WM_TRAY: u32 = WM_APP + 2;
+const TICK: usize = 1;
+const BARS: usize = 2;
+const DEADLINE: usize = 3;
+/// Seconds without activity before the idle pill dims or hides.
+const IDLE_AFTER: f64 = 20.0;
+/// Seconds after the pointer leaves before the panel closes.
+const CLOSE_AFTER: f64 = 0.7;
+const SIZES: [u32; 4] = [85, 100, 115, 130];
+const SWIPE: f32 = 90.0;
+
+enum Ev {
+    Move(f32, f32),
+    Leave,
+    Down(f32, f32),
+    Up(f32, f32),
+    LostCapture,
+    Wheel(f32),
+    Menu,
+    Tick,
+    Bars,
+    Deadline,
+    Display,
+    Wake,
+    Taskbar,
+    Colour,
+}
+
+thread_local! {
+    // The window procedure only queues. Windows may call it again while a menu
+    // is open or a frame is being drawn, so it must never touch the app itself.
+    static EVENTS: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
+    static TASKBAR: RefCell<u32> = const { RefCell::new(0) };
+}
+
+fn push(e: Ev) {
+    EVENTS.with(|q| q.borrow_mut().push_back(e));
+}
+
+extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let xy = || ((lp.0 & 0xffff) as i16 as f32, (lp.0 >> 16 & 0xffff) as i16 as f32);
+    match m {
+        WM_MOUSEMOVE => push(Ev::Move(xy().0, xy().1)),
+        WM_MOUSELEAVE => push(Ev::Leave),
+        WM_LBUTTONDOWN => push(Ev::Down(xy().0, xy().1)),
+        WM_LBUTTONUP => push(Ev::Up(xy().0, xy().1)),
+        WM_CAPTURECHANGED => push(Ev::LostCapture),
+        WM_RBUTTONUP => push(Ev::Menu),
+        WM_MOUSEWHEEL => push(Ev::Wheel((wp.0 >> 16 & 0xffff) as i16 as f32 / 120.0)),
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_TIMER => push(match wp.0 { TICK => Ev::Tick, BARS => Ev::Bars, _ => Ev::Deadline }),
+        WM_TRAY if matches!(lp.0 as u32, WM_RBUTTONUP | WM_LBUTTONUP | WM_CONTEXTMENU) => push(Ev::Menu),
+        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => push(Ev::Display),
+        WM_DWMCOLORIZATIONCOLORCHANGED => push(Ev::Colour),
+        WM_POWERBROADCAST => push(Ev::Tick),
+        WM_WAKE => push(Ev::Wake),
+        WM_CLOSE | WM_ENDSESSION => unsafe { PostQuitMessage(0) },
+        _ => {
+            if TASKBAR.with(|t| m != 0 && *t.borrow() == m) {
+                push(Ev::Taskbar);
+            }
+            return unsafe { DefWindowProcW(h, m, wp, lp) };
+        }
+    }
+    LRESULT(0)
+}
+
+struct Press {
+    at: (f32, f32),
+    act: Option<Act>,
+    swipe: Option<Vec<u32>>,
+    moved: bool,
+}
+
+struct App {
+    hwnd: HWND,
+    g: Gfx,
+    st: Island,
+    cfg: Config,
+    path: PathBuf,
+    save: bool,
+    rx: Receiver<Msg>,
+    notify: Option<Sender<notify::Cmd>>,
+    media: Option<Sender<media::Cmd>>,
+    monitor: HMONITOR,
+    screen: RECT,
+    rows: Vec<Row>,
+    hits: Vec<Hit>,
+    w: Spring,
+    h: Spring,
+    top: Spring,
+    bubble: Spring,
+    content: Spring,
+    light: Spring,
+    alpha: Spring,
+    scroll: Spring,
+    slide: Spring,
+    tone: Spring,
+    windows_light: bool,
+    sliding: Option<Vec<u32>>,
+    mode: Mode,
+    accent: Rgb,
+    accent_to: Rgb,
+    system_accent: Rgb,
+    pointer: Option<(f32, f32)>,
+    left_at: f64,
+    active_at: f64,
+    press: Option<Press>,
+    clock: String,
+    date: String,
+    battery: Option<(u8, bool)>,
+    volume: Option<(f32, bool)>,
+    full: bool,
+    foreground: isize,
+    shift: (i32, i32),
+    shift_at: f64,
+    shown: bool,
+    dirty: bool,
+    tick_ms: u32,
+    bars_on: bool,
+    demo: bool,
+}
+
+fn system_accent() -> Rgb {
+    UISettings::new()
+        .and_then(|u| u.GetColorValue(UIColorType::Accent))
+        .map_or(DEFAULT_ACCENT, |c| Rgb(c.R as f32 / 255.0, c.G as f32 / 255.0, c.B as f32 / 255.0).readable())
+}
+
+fn time_strings() -> (String, String) {
+    let mut b = [0u16; 80];
+    unsafe {
+        let n = GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, None, PCWSTR::null(), Some(&mut b)).max(1) as usize;
+        let t = String::from_utf16_lossy(&b[..n - 1]);
+        let n = GetDateFormatEx(PCWSTR::null(), ENUM_DATE_FORMATS_FLAGS(0), None, w!("ddd d MMM"), Some(&mut b), PCWSTR::null()).max(1) as usize;
+        (t, String::from_utf16_lossy(&b[..n - 1]))
+    }
+}
+
+/// Primary screen, its area and scale.
+fn primary() -> (HMONITOR, RECT, f32) {
+    unsafe {
+        let m = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(m, &mut mi);
+        let (mut x, mut y) = (96, 96);
+        let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+        (m, mi.rcMonitor, x as f32 / 96.0)
+    }
+}
+
+impl App {
+    fn new(hwnd: HWND, rx: Receiver<Msg>, cfg: Config, path: PathBuf, demo: bool) -> Result<Self> {
+        let (monitor, screen, dpi) = primary();
+        let g = Gfx::new(CANVAS_W, CANVAS_H, dpi * cfg.scale_percent as f32 / 100.0)?;
+        let (clock, date) = time_strings();
+        let accent = system_accent();
+        let mut st = Island::default();
+        st.welcome = !cfg.welcomed && !demo;
+        st.tick(0.0, false);
+        let top = if cfg.notch { 0.0 } else { 8.0 };
+        Ok(Self {
+            hwnd, g, st, path, save: false, rx, notify: None, media: None, monitor, screen, rows: vec![], hits: vec![],
+            w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
+            bubble: Spring::new(0.0, 0.45, 0.25), content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
+            alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
+            tone: Spring::new((cfg.look == Look::White || (cfg.look == Look::Windows && shell::windows_is_light())) as u8 as f32, 0.45, 0.0),
+            windows_light: shell::windows_is_light(), sliding: None, mode: Mode::Idle, accent, accent_to: accent, system_accent: accent, pointer: None, left_at: 0.0,
+            active_at: now(), press: None, clock, date, battery: system::battery(), volume: None, full: false, foreground: 0,
+            shift: (0, 0), shift_at: now(), shown: false, dirty: true, tick_ms: 0, bars_on: false, demo, cfg,
+        })
+    }
+
+    fn rect(&self) -> Rect {
+        let w = self.w.pos.clamp(20.0, CANVAS_W - 20.0);
+        Rect::new((CANVAS_W - w) / 2.0, self.top.pos.max(0.0), w, self.h.pos.clamp(20.0, CANVAS_H - 12.0))
+    }
+
+    fn hit(&self, p: (f32, f32)) -> Option<&Hit> {
+        self.hits.iter().rev().find(|h| h.r.has(p))
+    }
+
+    fn wake_up(&mut self) {
+        self.active_at = now();
+        self.dirty = true;
+    }
+
+    fn on(&mut self, e: Ev) {
+        let s = self.g.scale;
+        match e {
+            Ev::Move(x, y) => {
+                let p = (x / s, y / s);
+                if self.pointer.is_none() {
+                    unsafe {
+                        let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
+                        let _ = TrackMouseEvent(&mut t);
+                    }
+                }
+                self.pointer = Some(p);
+                if let Some(pr) = &mut self.press {
+                    let dx = p.0 - pr.at.0;
+                    if dx.abs() > 6.0 {
+                        pr.moved = true;
+                    }
+                    if pr.moved && pr.swipe.is_some() {
+                        self.sliding = pr.swipe.clone();
+                        self.slide.snap(dx);
+                    }
+                }
+                self.wake_up();
+            }
+            Ev::Leave => {
+                self.pointer = None;
+                self.left_at = now();
+                self.wake_up();
+            }
+            Ev::Down(x, y) => {
+                let p = (x / s, y / s);
+                let h = self.hit(p).map(|h| (h.act.clone(), h.swipe.clone()));
+                let (act, swipe) = h.map_or((None, None), |h| (Some(h.0), h.1));
+                self.press = Some(Press { at: p, act, swipe, moved: false });
+                unsafe { SetCapture(self.hwnd) };
+            }
+            Ev::Up(x, y) => {
+                let p = (x / s, y / s);
+                let Some(pr) = self.press.take() else { return };
+                unsafe { let _ = ReleaseCapture(); }
+                if pr.moved && pr.swipe.is_some() {
+                    self.slide.target = if self.slide.pos.abs() > SWIPE { 420.0 * self.slide.pos.signum() } else { 0.0 };
+                } else if let Some(Act::Seek(x0, w)) = pr.act {
+                    self.seek((p.0 - x0) / w);
+                } else if let (Some(a), Some(h)) = (pr.act, self.hit(p)) {
+                    // Released where it was pressed.
+                    if h.act == a {
+                        self.act(a);
+                    }
+                }
+                self.wake_up();
+            }
+            Ev::LostCapture => {
+                if self.press.take().is_some() {
+                    self.slide.target = 0.0;
+                    self.dirty = true;
+                }
+            }
+            Ev::Wheel(d) => {
+                if self.st.expanded {
+                    self.scroll.target -= d * 58.0;
+                    self.clamp_scroll();
+                    self.wake_up();
+                }
+            }
+            Ev::Menu => self.menu(),
+            Ev::Tick => self.tick(),
+            Ev::Bars | Ev::Deadline => self.dirty = true,
+            Ev::Display => self.display(),
+            Ev::Colour => {
+                self.system_accent = system_accent();
+                self.dirty = true;
+            }
+            Ev::Taskbar => shell::tray(self.hwnd, WM_TRAY, true),
+            Ev::Wake => {
+                while let Ok(m) = self.rx.try_recv() {
+                    self.msg(m);
+                }
+            }
+        }
+    }
+
+    fn msg(&mut self, m: Msg) {
+        let t = now();
+        match m {
+            Msg::Notices(list) => {
+                let fresh = self.st.sync(list, &self.cfg.habits, t);
+                let loud = fresh.iter().filter_map(|id| self.st.notice(*id)).any(|n| n.kind != Kind::Promo);
+                if loud && self.cfg.sound && !self.full {
+                    unsafe { let _ = PlaySoundW(w!("Notification.Default"), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT | SND_SYSTEM); }
+                }
+                if !fresh.is_empty() {
+                    self.active_at = t;
+                }
+            }
+            Msg::Access(ok) => self.st.access_denied = !ok,
+            Msg::Media(m) => {
+                let was = self.st.media.as_ref().is_some_and(|m| m.playing);
+                if m.as_ref().is_some_and(|m| m.playing) != was {
+                    self.active_at = t;
+                }
+                self.st.set_media(m, t);
+            }
+            Msg::Volume { level, muted } => {
+                let changed = self.volume.is_none_or(|(l, m)| (l - level).abs() > 0.004 || m != muted);
+                self.volume = Some((level, muted));
+                if changed && self.cfg.volume {
+                    self.st.show_hud(Hud::Volume { level, muted }, t);
+                    self.active_at = t;
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn tell(&self, c: media::Cmd) {
+        if let Some(t) = &self.media {
+            let _ = t.send(c);
+        }
+    }
+
+    fn seek(&mut self, f: f32) {
+        let t = now();
+        if let Some(m) = &mut self.st.media {
+            let p = f.clamp(0.0, 1.0) as f64 * m.duration;
+            (m.position, m.at) = (p, t);
+            self.tell(media::Cmd::Seek(p));
+        }
+    }
+
+    fn dismiss(&mut self, ids: &[u32]) {
+        self.st.dismiss(ids);
+        if let Some(t) = &self.notify {
+            let real = ids.iter().copied().filter(|id| *id < SAMPLE_ID).collect();
+            let _ = t.send(notify::Cmd::Remove(real));
+        }
+    }
+
+    fn learn(&mut self, id: u32, opened: bool) {
+        if let Some(n) = self.st.notice(id) {
+            let app = n.raw.app_id.clone();
+            self.cfg.habits.record(&app, opened);
+            self.save = true;
+        }
+    }
+
+    fn act(&mut self, a: Act) {
+        let t = now();
+        match a {
+            Act::Toggle => {
+                if self.st.welcome {
+                    return;
+                }
+                self.st.expanded = !self.st.expanded;
+                self.scroll.snap(0.0);
+                self.st.open_group = None;
+                self.left_at = t;
+            }
+            Act::Menu => self.menu(),
+            Act::Open(id) => {
+                if let Some(n) = self.st.notice(id) {
+                    shell::open_app(&n.raw.app_id.clone());
+                }
+                self.learn(id, true);
+                self.dismiss(&[id]);
+                self.st.expanded = false;
+            }
+            Act::Dismiss(ids) => {
+                if let Some(id) = ids.first() {
+                    self.learn(*id, false);
+                }
+                self.dismiss(&ids);
+            }
+            Act::Copy(c) => {
+                if shell::copy(self.hwnd, &c) {
+                    self.st.end_peek();
+                    self.st.expanded = false;
+                    self.st.show_hud(Hud::Copied, t);
+                }
+            }
+            Act::PlayPause => {
+                // Show the change at once; the player confirms it shortly.
+                if let Some(mut m) = self.st.media.clone() {
+                    (m.position, m.at, m.playing) = (m.now_at(t), t, !m.playing);
+                    self.st.set_media(Some(m), t);
+                }
+                self.tell(media::Cmd::PlayPause);
+            }
+            Act::Next => self.tell(media::Cmd::Next),
+            Act::Prev => self.tell(media::Cmd::Prev),
+            Act::Seek(..) => {}
+            Act::Timer(m) => {
+                self.st.timer_len = m as f64 * 60.0;
+                self.st.timer_end = Some(t + self.st.timer_len);
+            }
+            Act::CancelTimer => self.st.timer_end = None,
+            Act::ClearAll => {
+                let ids: Vec<u32> = self.st.notices.iter().map(|n| n.raw.id).collect();
+                self.dismiss(&ids);
+            }
+            Act::Group(id) => self.st.open_group = Some(id),
+            Act::FixAccess => shell::open("ms-settings:privacy-notifications".into()),
+            Act::OpenDnd => shell::open("ms-settings:notifications".into()),
+            Act::WelcomeDone => {
+                self.st.welcome = false;
+                self.cfg.welcomed = true;
+                self.save = true;
+            }
+        }
+        self.wake_up();
+    }
+
+    fn tick(&mut self) {
+        let t = now();
+        let s = time_strings();
+        if (&s.0, &s.1) != (&self.clock, &self.date) {
+            (self.clock, self.date) = s;
+            self.dirty = true;
+        }
+        if !self.demo {
+            let b = system::battery();
+            if let (Some((p, ac)), Some((op, oac))) = (b, self.battery) {
+                if ac != oac || (!ac && op > 20 && p <= 20) {
+                    self.st.show_hud(Hud::Power { percent: p, charging: ac }, t);
+                    self.active_at = t;
+                }
+            }
+            if b != self.battery {
+                self.battery = b;
+                self.dirty = true;
+            }
+        }
+        let full = self.cfg.hide_fullscreen && shell::fullscreen_on(self.hwnd, self.monitor);
+        if full != self.full {
+            self.full = full;
+            self.st.expanded &= !full;
+            self.wake_up();
+        }
+        // Another topmost window may have covered the island.
+        let f = unsafe { GetForegroundWindow() }.0 as isize;
+        if f != self.foreground {
+            self.foreground = f;
+            unsafe { let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+        }
+        if self.cfg.pixel_shift && t - self.shift_at > 60.0 && self.pointer.is_none() {
+            self.shift_at = t;
+            let k = (t / 60.0) as i32;
+            self.shift = ([0, 1, 2, 1, 0, -1, -2, -1][(k % 8) as usize], [0, 1, 2, 1][(k / 8 % 4) as usize]);
+            self.dirty = true;
+        }
+        if self.st.timer_end.is_some() || self.st.expanded {
+            self.dirty = true;
+        }
+        if t - self.active_at > IDLE_AFTER && self.alpha.target > 0.9 && self.mode == Mode::Idle {
+            self.dirty = true;
+        }
+        if std::mem::take(&mut self.save) {
+            if let Err(e) = self.cfg.save(&self.path) {
+                shell::log(&format!("could not save settings: {e}"));
+            }
+        }
+    }
+
+    fn display(&mut self) {
+        let (m, r, dpi) = primary();
+        let scale = dpi * self.cfg.scale_percent as f32 / 100.0;
+        (self.monitor, self.screen) = (m, r);
+        if (scale - self.g.scale).abs() > 0.001 {
+            match Gfx::new(CANVAS_W, CANVAS_H, scale) {
+                Ok(g) => self.g = g,
+                Err(e) => shell::log(&format!("could not resize: {e}")),
+            }
+        }
+        self.windows_light = shell::windows_is_light();
+        self.dirty = true;
+    }
+
+    fn clamp_scroll(&mut self) {
+        let max = (self.rows.len() as f32 * 58.0 - view::list_height(self.rows.len())).max(0.0);
+        self.scroll.target = self.scroll.target.clamp(0.0, max);
+    }
+
+    /// Moves everything forward. Returns true while something is still moving.
+    fn step(&mut self, dt: f32) -> bool {
+        let t = now();
+        let hold = self.pointer.is_some() || self.press.is_some();
+        if !self.full {
+            self.st.tick(t, hold);
+        }
+        if self.st.expanded && !hold && t - self.left_at > CLOSE_AFTER {
+            self.st.expanded = false;
+        }
+        // A finished swipe removes the notification.
+        if let Some(ids) = &self.sliding {
+            if self.press.is_none() {
+                if self.slide.target != 0.0 && self.slide.pos.abs() > 300.0 {
+                    let ids = ids.clone();
+                    self.learn(ids[0], false);
+                    self.dismiss(&ids);
+                    self.sliding = None;
+                    self.slide.snap(0.0);
+                } else if self.slide.settled() {
+                    self.sliding = None;
+                }
+            }
+        }
+
+        let mode = self.st.mode(t);
+        self.rows = if mode == Mode::Expanded { view::rows(&self.st.groups(&self.cfg.habits, unix())) } else { vec![] };
+        self.clamp_scroll();
+        if mode != self.mode {
+            let growing = matches!(mode, Mode::Expanded | Mode::Peek(_) | Mode::Welcome);
+            self.w.tune(if growing { 0.42 } else { 0.36 }, if growing { 0.26 } else { 0.12 });
+            self.h.tune(if growing { 0.44 } else { 0.34 }, if growing { 0.24 } else { 0.08 });
+            self.content.snap(0.0);
+            self.content.target = 1.0;
+            self.slide.snap(0.0);
+            self.sliding = None;
+            self.active_at = t;
+            self.mode = mode;
+        }
+        self.content.target = 1.0;
+        let (mut w, h) = view::measure(&self.g, &self.st, self.cfg.notch, mode, &self.rows, &self.clock, t);
+        if self.pointer.is_some() && matches!(mode, Mode::Idle | Mode::Activity | Mode::Hud) {
+            w += 8.0;
+        }
+        self.w.target = w;
+        self.h.target = h;
+        self.top.target = if self.cfg.notch { 0.0 } else { 8.0 };
+        self.bubble.target = (mode == Mode::Activity && self.st.live_media(t) && self.st.timer_end.is_some()) as u8 as f32;
+        self.light.target = self.pointer.is_some() as u8 as f32;
+        let idle = mode == Mode::Idle && self.pointer.is_none() && t - self.active_at > IDLE_AFTER;
+        self.alpha.target = match self.cfg.idle {
+            _ if self.full => 0.0,
+            IdleMode::Dim if idle => 0.42,
+            // Not quite zero, so the pointer can still find it.
+            IdleMode::Hide if idle => 0.012,
+            _ => 1.0,
+        };
+
+        self.tone.target = match self.cfg.look {
+            Look::Black => 0.0,
+            Look::White => 1.0,
+            Look::Windows => self.windows_light as u8 as f32,
+        };
+        self.accent_to = self.pick_accent(mode, t);
+        let k = 1.0 - (-dt * 7.0).exp();
+        let d = (self.accent.0 - self.accent_to.0).abs() + (self.accent.1 - self.accent_to.1).abs() + (self.accent.2 - self.accent_to.2).abs();
+        let recolour = d > 0.01;
+        self.accent = if recolour { self.accent.mix(self.accent_to, k) } else { self.accent_to };
+
+        let mut moving = recolour;
+        for s in [&mut self.w, &mut self.h, &mut self.top, &mut self.bubble, &mut self.content, &mut self.light, &mut self.alpha, &mut self.scroll, &mut self.tone] {
+            moving |= s.step(dt);
+        }
+        if self.press.is_none() {
+            moving |= self.slide.step(dt);
+        }
+        self.timers(mode, t);
+        moving
+    }
+
+    fn pick_accent(&self, mode: Mode, _t: f64) -> Rgb {
+        if self.cfg.mono {
+            return Rgb(0.88, 0.88, 0.9);
+        }
+        if !self.cfg.dynamic_theme {
+            return self.system_accent;
+        }
+        let from = match mode {
+            Mode::Peek(id) => self.st.notice(id).and_then(|n| n.raw.icon.as_ref()),
+            Mode::Activity | Mode::Expanded | Mode::Hud => self.st.media.as_ref().and_then(|m| m.art.as_ref()),
+            _ => None,
+        };
+        from.and_then(|i| dominant(&i.bgra)).unwrap_or(self.system_accent)
+    }
+
+    fn timers(&mut self, mode: Mode, t: f64) {
+        unsafe {
+            let visible = self.alpha.target > 0.0;
+            let fast = visible && (self.st.timer_end.is_some() || mode == Mode::Expanded);
+            let ms = if fast { 250 } else { 1000 };
+            if ms != self.tick_ms {
+                self.tick_ms = ms;
+                SetCoalescableTimer(Some(self.hwnd), TICK, ms, None, if fast { 0 } else { 250 });
+            }
+            let bars = visible && mode == Mode::Activity && self.st.media.as_ref().is_some_and(|m| m.playing);
+            if bars != self.bars_on {
+                self.bars_on = bars;
+                if bars { SetTimer(Some(self.hwnd), BARS, 80, None); } else { let _ = KillTimer(Some(self.hwnd), BARS); }
+            }
+            let mut next = if self.full { None } else { self.st.next_deadline(t) };
+            if self.st.expanded && self.pointer.is_none() {
+                let c = self.left_at + CLOSE_AFTER;
+                next = Some(next.map_or(c, |n| n.min(c)));
+            }
+            match next {
+                Some(d) => { SetTimer(Some(self.hwnd), DEADLINE, (((d - t) * 1000.0) as i64 + 12).clamp(12, 3_600_000) as u32, None); }
+                None => { let _ = KillTimer(Some(self.hwnd), DEADLINE); }
+            }
+        }
+    }
+
+    fn draw(&mut self) {
+        if self.alpha.pos <= 0.004 && self.alpha.target == 0.0 {
+            if std::mem::replace(&mut self.shown, false) {
+                unsafe { let _ = ShowWindow(self.hwnd, SW_HIDE); }
+            }
+            return;
+        }
+        let r = self.rect();
+        let v = View {
+            st: &self.st, cfg: &self.cfg, mode: self.mode, rows: &self.rows, r, bubble: self.bubble.pos, pal: Palette::new(self.accent, self.tone.pos),
+            content: self.content.pos, pointer: self.pointer, light: self.light.pos,
+            swipe: self.sliding.as_ref().map(|i| (i[0], self.slide.pos)), scroll: self.scroll.pos,
+            now: now(), unix: unix(), clock: &self.clock, date: &self.date, battery: self.battery,
+        };
+        match self.g.frame(|g| view::draw(g, &v)).and_then(|h| h) {
+            Ok(h) => self.hits = h,
+            Err(_) => {
+                // The graphics device was reset. Try again shortly, without spinning.
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                return self.dirty = true;
+            }
+        }
+        let s = self.g.scale;
+        let x = (self.screen.left + self.screen.right) / 2 - self.g.px.0 / 2 + self.shift.0;
+        let y = self.screen.top + if self.cfg.notch { 0 } else { self.shift.1 };
+        let rows = ((r.y + r.h + 4.0) * s).ceil() as i32;
+        let _ = self.g.present(self.hwnd, x, y, rows, (self.alpha.pos * 255.0).round().clamp(1.0, 255.0) as u8);
+        if !std::mem::replace(&mut self.shown, true) {
+            unsafe { let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE); }
+        }
+    }
+
+    fn menu(&mut self) {
+        let c = &self.cfg;
+        let picked = unsafe {
+            let Ok(m) = CreatePopupMenu() else { return };
+            let item = |m: HMENU, id: usize, s: &str, on: bool| {
+                let _ = AppendMenuW(m, MF_STRING | if on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) }, id, &HSTRING::from(s));
+            };
+            let line = |m: HMENU| { let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null()); };
+            item(m, 1, "Mac-style notch", c.notch);
+            item(m, 4, "OLED pixel shift", c.pixel_shift);
+            let sizes: Vec<_> = SIZES.iter().map(|p| (format!("{p}%"), c.scale_percent == *p)).collect();
+            let pick = |s: &str, on: bool| (s.to_string(), on);
+            let groups = [
+                ("Theme", 40, vec![pick("Black", c.look == Look::Black), pick("White", c.look == Look::White), pick("Match Windows", c.look == Look::Windows)]),
+                ("Colour", 50, vec![pick("From music and apps", c.dynamic_theme && !c.mono), pick("Windows accent", !c.dynamic_theme && !c.mono), pick("None", c.mono)]),
+                ("Background", 60, vec![pick("Solid", c.true_black), pick("Glass", !c.true_black)]),
+                ("When idle", 20, vec![pick("Stay bright", c.idle == IdleMode::Bright), pick("Dim", c.idle == IdleMode::Dim), pick("Hide", c.idle == IdleMode::Hide)]),
+                ("Size", 30, sizes),
+            ];
+            for (name, base, items) in groups {
+                let Ok(sub) = CreatePopupMenu() else { continue };
+                for (i, (s, on)) in items.iter().enumerate() {
+                    item(sub, base + i, s, *on);
+                }
+                let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, &HSTRING::from(name));
+            }
+            line(m);
+            item(m, 5, "Notification sound", c.sound);
+            item(m, 6, "Show volume changes", c.volume);
+            item(m, 7, "Hide in full screen", c.hide_fullscreen);
+            item(m, 8, "Start with Windows", shell::runs_at_startup());
+            line(m);
+            item(m, 9, "Turn off Windows pop-ups…", false);
+            item(m, 10, "Send test notifications", false);
+            item(m, 11, "Forget sorting habits", false);
+            line(m);
+            item(m, 12, "Quit", false);
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            // Without this the menu does not close when clicking elsewhere.
+            let before = GetForegroundWindow();
+            let _ = SetForegroundWindow(self.hwnd);
+            let r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, None, self.hwnd, None);
+            let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyMenu(m);
+            // Hand the keyboard back to whatever the user was working in.
+            if !before.is_invalid() && GetForegroundWindow() == self.hwnd {
+                let _ = SetForegroundWindow(before);
+            }
+            r.0
+        };
+        let c = &mut self.cfg;
+        match picked {
+            1 => c.notch ^= true,
+            4 => { c.pixel_shift ^= true; self.shift = (0, 0) }
+            5 => c.sound ^= true,
+            6 => c.volume ^= true,
+            7 => c.hide_fullscreen ^= true,
+            8 => shell::set_startup(!shell::runs_at_startup()),
+            9 => shell::open("ms-settings:notifications".into()),
+            10 => self.test_notifications(),
+            11 => c.habits.clear(),
+            12 => unsafe { PostQuitMessage(0) },
+            20 => c.idle = IdleMode::Bright,
+            21 => c.idle = IdleMode::Dim,
+            22 => c.idle = IdleMode::Hide,
+            30..=33 => { c.scale_percent = SIZES[picked as usize - 30]; self.display() }
+            40..=42 => c.look = [Look::Black, Look::White, Look::Windows][picked as usize - 40],
+            50..=52 => (c.dynamic_theme, c.mono) = [(true, false), (false, false), (c.dynamic_theme, true)][picked as usize - 50],
+            60 | 61 => c.true_black = picked == 60,
+            _ => {}
+        }
+        self.save |= picked != 0;
+        self.left_at = now();
+        self.wake_up();
+    }
+
+    /// Local samples only; they never enter Notification Center.
+    fn test_notifications(&mut self) {
+        let mut list: Vec<Raw> = self.st.notices.iter().map(|n| n.raw.clone()).collect();
+        list.retain(|r| r.id < SAMPLE_ID);
+        self.st.dismiss(&(SAMPLE_ID..SAMPLE_ID + 8).collect::<Vec<_>>());
+        self.st.sync(list.clone(), &self.cfg.habits, now());
+        list.extend(samples());
+        self.st.expanded = false;
+        self.msg(Msg::Notices(list));
+    }
+}
+
+const SAMPLE_ID: u32 = 0xF100_0000;
+
+fn samples() -> Vec<Raw> {
+    let t = unix();
+    let s = |i: u32, app: &str, title: &str, body: &str, ago: i64| Raw {
+        id: SAMPLE_ID + i, app_id: format!("sample.{app}"), app: app.into(), title: title.into(), body: body.into(), time: t - ago, icon: None,
+    };
+    vec![
+        s(0, "Store", "Flash sale", "50% off everything until midnight", 40),
+        s(1, "Teams", "Priya", "Can you check the server room camera when you get a minute? It dropped off again after the update.", 65),
+        s(2, "Bank", "Security code", "Your code is 482913. It expires in 5 minutes.", 2),
+        s(3, "Teams", "Leo", "Thanks, that fixed it", 400),
+        s(4, "Clock", "Reminder", "Backup window starts in 10 minutes", 90),
+        s(5, "Backup", "Backup finished", "214 files copied", 1500),
+        s(6, "Mail", "Weekly report", "", 5000),
+        s(7, "Teams", "Ana", "Lunch at 12?", 900),
+    ]
+}
+
+fn sample_media() -> Media {
+    let (w, h) = (96u32, 96u32);
+    let bgra = (0..w * h).flat_map(|i| {
+        let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+        let sun = ((x - 0.62).powi(2) + (y - 0.38).powi(2)).sqrt() < 0.2;
+        let c = if sun { [150.0, 214.0, 255.0] } else { [120.0 - 60.0 * y, 70.0 + 40.0 * y, 200.0 + 50.0 * y] };
+        [c[0] as u8, c[1] as u8, c[2] as u8, 255]
+    }).collect();
+    Media {
+        title: "Night Drive".into(), artist: "Sample Artist".into(), playing: true, can_prev: true, can_next: true, can_seek: true,
+        position: 74.0, duration: 212.0, rate: 1.0, at: now(), art: Some(std::sync::Arc::new(crate::core::state::Image { w, h, bgra })),
+    }
+}
+
+fn window(name: PCWSTR) -> Result<HWND> {
+    unsafe {
+        let inst: HINSTANCE = GetModuleHandleW(None)?.into();
+        let c = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wndproc),
+            hInstance: inst,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            lpszClassName: name,
+            ..Default::default()
+        };
+        RegisterClassExW(&c);
+        TASKBAR.with(|t| *t.borrow_mut() = RegisterWindowMessageW(w!("TaskbarCreated")));
+        CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, name, w!("FlowIsland"), WS_POPUP, 0, 0, 1, 1, None, None, Some(inst), None)
+    }
+}
+
+pub fn run() -> Result<()> {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+    }
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--snapshot") {
+        return snapshot(args.get(i + 1).map_or(".", |s| s.as_str()));
+    }
+    // One copy at a time.
+    let _lock = unsafe { CreateMutexW(None, false, w!("FlowIsland.single"))? };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        return Ok(());
+    }
+    let demo = args.iter().any(|a| a == "--demo");
+    let path = shell::data_dir().join("settings.json");
+    let hwnd = window(w!("FlowIslandWindow"))?;
+    let (tx, rx) = channel();
+    let mut app = App::new(hwnd, rx, Config::load(&path), path, demo)?;
+    let ui = Ui { tx, hwnd: hwnd.0 as isize };
+    if demo {
+        app.st.sync(vec![], &app.cfg.habits, now());
+        app.st.set_media(Some(sample_media()), now());
+        app.test_notifications();
+    } else {
+        app.notify = Some(notify::start(ui.clone()));
+        app.media = Some(media::start(ui.clone()));
+        system::start_volume(ui.clone());
+    }
+    shell::tray(hwnd, WM_TRAY, true);
+    let end = args.iter().position(|a| a == "--seconds").and_then(|i| args.get(i + 1)?.parse::<f64>().ok());
+    let r = main_loop(&mut app, end);
+    shell::tray(hwnd, WM_TRAY, false);
+    if app.save {
+        let _ = app.cfg.save(&app.path);
+    }
+    r
+}
+
+fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
+    let mut m = MSG::default();
+    let mut moving = true;
+    let mut last = now();
+    let mut frames = 0u64;
+    loop {
+        if !moving && !app.dirty {
+            // Sleeps here, using no processor time, until something happens.
+            if !unsafe { GetMessageW(&mut m, None, 0, 0) }.as_bool() {
+                return Ok(());
+            }
+            unsafe { DispatchMessageW(&m) };
+            last = now() - 1.0 / 120.0;
+        }
+        while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if m.message == WM_QUIT {
+                return Ok(());
+            }
+            unsafe { DispatchMessageW(&m) };
+        }
+        while let Some(e) = EVENTS.with(|q| q.borrow_mut().pop_front()) {
+            app.on(e);
+        }
+        if end.is_some_and(|e| now() > e) {
+            shell::log(&format!("ran {:.0}s, {frames} frames", now()));
+            return Ok(());
+        }
+        if !moving && !app.dirty {
+            continue;
+        }
+        app.dirty = false;
+        let t = now();
+        moving = app.step((t - last) as f32);
+        last = t;
+        app.draw();
+        frames += 1;
+        if moving {
+            // Follow the display, but no faster than about 150 frames a second.
+            loop {
+                let before = now();
+                if unsafe { DwmFlush() }.is_err() || now() - before < 0.0005 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                if now() - t > 0.0062 {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Development aid: writes each state as raw BGRA so the design can be reviewed.
+fn snapshot(dir: &str) -> Result<()> {
+    let hwnd = window(w!("FlowIslandSnapshot"))?;
+    let (_tx, rx) = channel();
+    let mut app = App::new(hwnd, rx, Config::default(), PathBuf::new(), true)?;
+    app.g = Gfx::new(CANVAS_W, CANVAS_H, 2.0)?;
+    app.clock = "6:19".into();
+    app.date = "Thu 31 Dec".into();
+    app.battery = Some((82, false));
+    app.st.sync(vec![], &app.cfg.habits, now());
+    let shot = |app: &mut App, name: &str| {
+        for _ in 0..400 {
+            app.active_at = now();
+            app.left_at = now();
+            app.step(1.0 / 60.0);
+        }
+        app.draw();
+        let _ = std::fs::write(format!("{dir}/{name}-{}x{}.bgra", app.g.px.0, app.g.px.1), app.g.pixels());
+    };
+    let p = SAMPLE_ID;
+    shot(&mut app, "01-idle");
+    app.cfg.notch = true;
+    shot(&mut app, "02-notch-idle");
+    app.cfg.notch = false;
+    app.st.welcome = true;
+    shot(&mut app, "03-welcome");
+    app.st.welcome = false;
+    app.st.sync(samples(), &app.cfg.habits, now());
+    shot(&mut app, "04-peek-code");
+    app.st.dismiss(&[p + 2, p + 4]);
+    shot(&mut app, "05-peek-message");
+    app.cfg.notch = true;
+    app.pointer = Some((330.0, 60.0));
+    shot(&mut app, "06-peek-notch-hover");
+    app.cfg.notch = false;
+    app.pointer = None;
+    app.st.end_peek();
+    app.st.dismiss(&(p..p + 8).collect::<Vec<_>>());
+    app.st.sync(vec![], &app.cfg.habits, now());
+    app.st.set_media(Some(sample_media()), now());
+    shot(&mut app, "07-music");
+    app.st.timer_len = 1500.0;
+    app.st.timer_end = Some(now() + 1000.0);
+    shot(&mut app, "08-music-timer");
+    app.cfg.notch = true;
+    shot(&mut app, "09-music-timer-notch");
+    app.cfg.notch = false;
+    app.st.media = None;
+    shot(&mut app, "10-timer");
+    app.st.show_hud(Hud::Volume { level: 0.62, muted: false }, now() + 60.0);
+    shot(&mut app, "11-volume");
+    app.st.show_hud(Hud::Power { percent: 64, charging: true }, now() + 60.0);
+    shot(&mut app, "12-power");
+    app.st.set_media(Some(sample_media()), now());
+    app.st.expanded = true;
+    app.st.sync(samples(), &app.cfg.habits, now());
+    app.pointer = Some((200.0, 330.0));
+    shot(&mut app, "13-expanded");
+    app.cfg.notch = true;
+    app.cfg.true_black = false;
+    app.pointer = Some((220.0, 138.0));
+    app.st.timer_end = None;
+    app.st.open_group = Some("sample.Teams".into());
+    shot(&mut app, "14-expanded-notch-glass");
+    app.st.media = None;
+    app.pointer = None;
+    app.st.dismiss(&(p..p + 8).collect::<Vec<_>>());
+    shot(&mut app, "15-expanded-empty");
+    // The same states in the white theme.
+    app.cfg.look = Look::White;
+    app.cfg.notch = false;
+    app.cfg.true_black = true;
+    app.st.expanded = false;
+    app.st.show_hud(Hud::Copied, now() - 10.0);
+    shot(&mut app, "16-white-idle");
+    app.st.set_media(Some(sample_media()), now());
+    app.st.timer_len = 1500.0;
+    app.st.timer_end = Some(now() + 1000.0);
+    shot(&mut app, "17-white-music-timer");
+    app.cfg.notch = true;
+    shot(&mut app, "18-white-notch");
+    app.cfg.notch = false;
+    app.st.sync(vec![], &app.cfg.habits, now());
+    app.st.sync(samples(), &app.cfg.habits, now());
+    shot(&mut app, "19-white-peek");
+    app.st.expanded = true;
+    app.pointer = Some((200.0, 330.0));
+    shot(&mut app, "20-white-expanded");
+    app.cfg.look = Look::Black;
+    app.cfg.mono = true;
+    shot(&mut app, "21-black-no-colour");
+    Ok(())
+}

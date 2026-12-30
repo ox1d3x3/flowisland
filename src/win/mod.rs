@@ -1,0 +1,114 @@
+pub mod app;
+mod gfx;
+mod media;
+mod notify;
+mod shell;
+mod system;
+mod view;
+
+pub use shell::log;
+
+use crate::core::state::{Image, Media, Raw};
+use std::sync::mpsc::{sync_channel, Sender};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use windows::core::{Error, Result, RuntimeType};
+use windows::Foundation::IAsyncOperation;
+use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
+use windows::Win32::Foundation::{E_ABORT, HWND, LPARAM, WPARAM};
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+
+pub const WM_WAKE: u32 = WM_APP + 1;
+
+/// Sent from worker threads to the window.
+pub enum Msg {
+    Notices(Vec<Raw>),
+    Access(bool),
+    Media(Option<Media>),
+    Volume { level: f32, muted: bool },
+}
+
+#[derive(Clone)]
+pub struct Ui {
+    tx: Sender<Msg>,
+    hwnd: isize,
+}
+
+impl Ui {
+    /// Returns false once the window has gone and the worker should stop.
+    pub fn send(&self, m: Msg) -> bool {
+        let ok = self.tx.send(m).is_ok();
+        unsafe {
+            let _ = PostMessageW(Some(HWND(self.hwnd as _)), WM_WAKE, WPARAM(0), LPARAM(0));
+        }
+        ok
+    }
+}
+
+/// Monotonic seconds since start.
+pub fn now() -> f64 {
+    static T: OnceLock<Instant> = OnceLock::new();
+    T.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
+pub fn unix() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Carries a WinRT result between two multithreaded-apartment threads.
+struct Parcel<T>(T);
+// Safety: every caller of `wait` runs in the multithreaded apartment, where
+// WinRT objects may be used from any thread.
+unsafe impl<T> Send for Parcel<T> {}
+
+/// Waits for a WinRT call, but never forever: another app may be hung.
+pub fn wait<T: RuntimeType + 'static>(op: Result<IAsyncOperation<T>>) -> Result<T> {
+    let op = op?;
+    let (tx, rx) = sync_channel(1);
+    op.when(move |r| {
+        let _ = tx.send(Parcel(r));
+    })?;
+    rx.recv_timeout(Duration::from_secs(4)).map_or_else(|_| Err(Error::from(E_ABORT)), |p| p.0)
+}
+
+pub fn load_image(src: &IRandomAccessStreamReference, max: u32) -> Result<Arc<Image>> {
+    let stream = wait(src.OpenReadAsync())?;
+    let size = stream.Size()?.min(12 << 20) as u32;
+    let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0)?)?;
+    let op = reader.LoadAsync(size)?;
+    let (tx, rx) = sync_channel(1);
+    op.when(move |r| {
+        let _ = tx.send(r);
+    })?;
+    let n = rx.recv_timeout(Duration::from_secs(4)).unwrap_or_else(|_| Err(Error::from(E_ABORT)))?;
+    let mut bytes = vec![0u8; n as usize];
+    reader.ReadBytes(&mut bytes)?;
+    decode(&bytes, max)
+}
+
+/// Decodes and shrinks to at most `max` pixels on the long side.
+pub fn decode(bytes: &[u8], max: u32) -> Result<Arc<Image>> {
+    unsafe {
+        let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let s = f.CreateStream()?;
+        s.InitializeFromMemory(bytes)?;
+        let d = f.CreateDecoderFromStream(&s, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        let frame = d.GetFrame(0)?;
+        let (mut w, mut h) = (0, 0);
+        frame.GetSize(&mut w, &mut h)?;
+        if w == 0 || h == 0 {
+            return Err(Error::from(E_ABORT));
+        }
+        let k = (max as f32 / w.max(h) as f32).min(1.0);
+        let (w, h) = (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1));
+        let sc = f.CreateBitmapScaler()?;
+        sc.Initialize(&frame, w, h, WICBitmapInterpolationModeFant)?;
+        let c = f.CreateFormatConverter()?;
+        c.Initialize(&sc, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        c.CopyPixels(std::ptr::null(), w * 4, &mut bgra)?;
+        Ok(Arc::new(Image { w, h, bgra }))
+    }
+}

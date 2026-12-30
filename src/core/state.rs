@@ -1,0 +1,398 @@
+//! What the island knows and what it should be showing. No drawing, no Windows calls.
+use super::rank::{classify, find_code, score, Habits, Kind};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+
+#[derive(Debug, PartialEq)]
+pub struct Image {
+    pub w: u32,
+    pub h: u32,
+    /// Premultiplied BGRA, no row padding.
+    pub bgra: Vec<u8>,
+}
+
+/// A notification as reported by Windows.
+#[derive(Clone, Debug, Default)]
+pub struct Raw {
+    pub id: u32,
+    pub app_id: String,
+    pub app: String,
+    pub title: String,
+    pub body: String,
+    /// Unix seconds.
+    pub time: i64,
+    pub icon: Option<Arc<Image>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Notice {
+    pub raw: Raw,
+    pub kind: Kind,
+    pub code: Option<String>,
+}
+
+impl Notice {
+    fn new(raw: Raw) -> Self {
+        Self {
+            kind: classify(&raw.app_id, &raw.app, &raw.title, &raw.body),
+            code: find_code(&raw.title, &raw.body),
+            raw,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Media {
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    pub can_prev: bool,
+    pub can_next: bool,
+    pub can_seek: bool,
+    /// Seconds. `position` was true at `at` (monotonic seconds).
+    pub position: f64,
+    pub duration: f64,
+    pub rate: f64,
+    pub at: f64,
+    pub art: Option<Arc<Image>>,
+}
+
+impl Media {
+    pub fn now_at(&self, now: f64) -> f64 {
+        let p = if self.playing { self.position + (now - self.at).max(0.0) * self.rate } else { self.position };
+        p.clamp(0.0, self.duration.max(0.0))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hud {
+    Volume { level: f32, muted: bool },
+    Power { percent: u8, charging: bool },
+    TimerDone,
+    Copied,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mode {
+    Idle,
+    Activity,
+    Hud,
+    Peek(u32),
+    Welcome,
+    Expanded,
+}
+
+pub struct Group {
+    pub app_id: String,
+    /// Best first.
+    pub ids: Vec<u32>,
+    pub open: bool,
+}
+
+const MAX_NOTICES: usize = 100;
+const MAX_QUEUE: usize = 6;
+/// A paused player stops counting as a live activity after this many seconds.
+const PAUSED_LINGER: f64 = 30.0;
+
+#[derive(Default)]
+pub struct Island {
+    pub notices: Vec<Notice>,
+    pub media: Option<Media>,
+    pub timer_end: Option<f64>,
+    pub timer_len: f64,
+    pub expanded: bool,
+    pub welcome: bool,
+    pub access_denied: bool,
+    pub open_group: Option<String>,
+    peek: Option<(u32, f64)>,
+    queue: VecDeque<u32>,
+    hud: Option<(Hud, f64)>,
+    paused_at: Option<f64>,
+    removed: HashSet<u32>,
+    synced: bool,
+}
+
+impl Island {
+    pub fn notice(&self, id: u32) -> Option<&Notice> {
+        self.notices.iter().find(|n| n.raw.id == id)
+    }
+
+    /// Takes the full current list from Windows. Returns ids that are new.
+    pub fn sync(&mut self, list: Vec<Raw>, habits: &Habits, now: f64) -> Vec<u32> {
+        let present: HashSet<u32> = list.iter().map(|r| r.id).collect();
+        // Once Windows confirms a removal the id may be used again.
+        self.removed.retain(|id| present.contains(id));
+        let mut old: HashMap<u32, Notice> = self.notices.drain(..).map(|n| (n.raw.id, n)).collect();
+        let mut fresh = Vec::new();
+        for raw in list {
+            if self.removed.contains(&raw.id) {
+                continue;
+            }
+            match old.remove(&raw.id) {
+                Some(o) if o.raw.app_id == raw.app_id && o.raw.title == raw.title && o.raw.body == raw.body => {
+                    self.notices.push(o)
+                }
+                Some(_) => self.notices.push(Notice::new(raw)),
+                None => {
+                    fresh.push(raw.id);
+                    self.notices.push(Notice::new(raw));
+                }
+            }
+        }
+        self.notices.sort_by_key(|n| std::cmp::Reverse(n.raw.time));
+        self.notices.truncate(MAX_NOTICES);
+        fresh.retain(|id| self.notice(*id).is_some());
+        let first = !std::mem::replace(&mut self.synced, true);
+        if first {
+            fresh.clear(); // Already there before we started.
+        }
+        if !self.expanded {
+            self.queue.extend(fresh.iter().copied());
+        }
+        let mut q: Vec<u32> = std::mem::take(&mut self.queue).into_iter().filter(|id| self.notice(*id).is_some()).collect();
+        q.sort_by(|a, b| self.weight(*b, habits).total_cmp(&self.weight(*a, habits)));
+        q.truncate(MAX_QUEUE); // The rest wait in the list.
+        self.queue = q.into();
+        // Something clearly more urgent takes over from what is on screen.
+        if let (Some((cur, _)), Some(&next)) = (self.peek, self.queue.front()) {
+            if self.notice(cur).is_some() && self.weight(next, habits) > self.weight(cur, habits) + 15.0 {
+                self.peek = None;
+            }
+        }
+        self.tick(now, false);
+        fresh
+    }
+
+    fn weight(&self, id: u32, habits: &Habits) -> f32 {
+        self.notice(id).map_or(0.0, |n| score(n.kind, habits.affinity(&n.raw.app_id), 0.0))
+    }
+
+    /// Advances timeouts. `hold` keeps the current pop-up open (pointer over it).
+    pub fn tick(&mut self, now: f64, hold: bool) {
+        if let Some((id, until)) = self.peek {
+            if self.notice(id).is_none() || self.expanded {
+                self.peek = None;
+            } else if hold {
+                self.peek = Some((id, until.max(now + 1.5)));
+            } else if now >= until {
+                self.peek = None;
+            }
+        }
+        if self.hud.is_some_and(|(_, until)| now >= until) {
+            self.hud = None;
+        }
+        if self.timer_end.is_some_and(|t| now >= t) {
+            self.timer_end = None;
+            self.hud = Some((Hud::TimerDone, now + 6.0));
+        }
+        if self.expanded {
+            self.queue.clear();
+        }
+        while self.peek.is_none() && !self.expanded && !self.welcome {
+            let Some(id) = self.queue.pop_front() else { break };
+            if let Some(n) = self.notice(id) {
+                let mut t = n.kind.show_for();
+                if self.queue.len() > 1 {
+                    t = t.min(4.0);
+                }
+                self.peek = Some((id, now + t));
+            }
+        }
+    }
+
+    /// When `tick` next needs to run, if ever.
+    pub fn next_deadline(&self, now: f64) -> Option<f64> {
+        let pause = self.paused_at.map(|p| p + PAUSED_LINGER).filter(|t| *t > now);
+        [self.peek.map(|p| p.1), self.hud.map(|h| h.1), self.timer_end, pause]
+            .into_iter()
+            .flatten()
+            .min_by(f64::total_cmp)
+    }
+
+    pub fn mode(&self, now: f64) -> Mode {
+        if self.expanded {
+            Mode::Expanded
+        } else if self.welcome {
+            Mode::Welcome
+        } else if let Some((id, _)) = self.peek {
+            Mode::Peek(id)
+        } else if self.hud.is_some() {
+            Mode::Hud
+        } else if self.live_media(now) || self.timer_end.is_some() {
+            Mode::Activity
+        } else {
+            Mode::Idle
+        }
+    }
+
+    pub fn live_media(&self, now: f64) -> bool {
+        self.media.as_ref().is_some_and(|m| m.playing || self.paused_at.is_some_and(|p| now < p + PAUSED_LINGER))
+    }
+
+    pub fn hud(&self) -> Option<Hud> {
+        self.hud.map(|h| h.0)
+    }
+
+    pub fn show_hud(&mut self, hud: Hud, now: f64) {
+        self.hud = Some((hud, now + if matches!(hud, Hud::Power { .. }) { 3.0 } else { 1.6 }));
+    }
+
+    pub fn set_media(&mut self, m: Option<Media>, now: f64) {
+        self.paused_at = match &m {
+            Some(m) if !m.playing => self.paused_at.or(self.media.as_ref().filter(|o| o.playing).map(|_| now)),
+            _ => None,
+        };
+        self.media = m;
+    }
+
+    pub fn end_peek(&mut self) {
+        self.peek = None;
+    }
+
+    /// Removes locally right away; the caller also tells Windows.
+    pub fn dismiss(&mut self, ids: &[u32]) {
+        self.removed.extend(ids);
+        self.notices.retain(|n| !ids.contains(&n.raw.id));
+        self.queue.retain(|i| !ids.contains(i));
+        if self.peek.is_some_and(|p| ids.contains(&p.0)) {
+            self.peek = None;
+        }
+    }
+
+    /// Notifications grouped by app, the most relevant group first.
+    pub fn groups(&self, habits: &Habits, unix_now: i64) -> Vec<Group> {
+        let s = |n: &Notice| score(n.kind, habits.affinity(&n.raw.app_id), (unix_now - n.raw.time) as f32);
+        let mut all: Vec<(f32, &Notice)> = self.notices.iter().map(|n| (s(n), n)).collect();
+        all.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.raw.time.cmp(&a.1.raw.time)));
+        let mut out: Vec<Group> = Vec::new();
+        let mut at: HashMap<&str, usize> = HashMap::new();
+        for (_, n) in all {
+            let i = *at.entry(&n.raw.app_id).or_insert_with(|| {
+                out.push(Group {
+                    app_id: n.raw.app_id.clone(),
+                    ids: vec![],
+                    open: self.open_group.as_deref() == Some(&n.raw.app_id),
+                });
+                out.len() - 1
+            });
+            out[i].ids.push(n.raw.id);
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw(id: u32, app: &str, title: &str) -> Raw {
+        Raw { id, app_id: app.into(), app: app.into(), title: title.into(), time: 1000 + id as i64, ..Default::default() }
+    }
+    fn started() -> (Island, Habits) {
+        let (mut i, h) = (Island::default(), Habits::default());
+        i.sync(vec![], &h, 0.0);
+        (i, h)
+    }
+
+    #[test]
+    fn existing_notifications_do_not_pop_up() {
+        let mut i = Island::default();
+        assert!(i.sync(vec![raw(1, "a", "x")], &Habits::default(), 0.0).is_empty());
+        assert_eq!(i.mode(0.0), Mode::Idle);
+        assert_eq!(i.notices.len(), 1);
+    }
+
+    #[test]
+    fn urgent_first_then_the_rest() {
+        let (mut i, h) = started();
+        i.sync(vec![raw(1, "shop", "Flash sale"), raw(2, "bank", "Your code is 123456"), raw(3, "WhatsApp", "Sam")], &h, 0.0);
+        assert_eq!(i.mode(0.0), Mode::Peek(2));
+        i.tick(12.1, false);
+        assert_eq!(i.mode(12.1), Mode::Peek(3));
+        i.tick(30.0, false);
+        assert_eq!(i.mode(30.0), Mode::Peek(1));
+        i.tick(60.0, false);
+        assert_eq!(i.mode(60.0), Mode::Idle);
+        assert_eq!(i.notices.len(), 3);
+    }
+
+    #[test]
+    fn urgent_interrupts_and_hover_holds() {
+        let (mut i, h) = started();
+        i.sync(vec![raw(1, "x", "Done")], &h, 0.0);
+        i.tick(100.0, true);
+        assert_eq!(i.mode(100.0), Mode::Peek(1));
+        i.sync(vec![raw(1, "x", "Done"), raw(2, "Teams", "Sam is calling you")], &h, 100.0);
+        assert_eq!(i.mode(100.0), Mode::Peek(2));
+    }
+
+    #[test]
+    fn empty_text_is_still_shown() {
+        let (mut i, h) = started();
+        i.sync(vec![raw(1, "", "")], &h, 0.0);
+        assert_eq!(i.mode(0.0), Mode::Peek(1));
+    }
+
+    #[test]
+    fn flood_is_bounded() {
+        let (mut i, h) = started();
+        i.sync((0..500).map(|n| raw(n, &format!("a{}", n % 7), "t")).collect(), &h, 0.0);
+        assert_eq!(i.notices.len(), 100);
+        assert!(i.queue.len() <= MAX_QUEUE);
+        assert_eq!(i.groups(&h, 2000).len(), 7);
+        let mut t = 0.0;
+        while i.mode(t) != Mode::Idle {
+            t += 1.0;
+            i.tick(t, false);
+            assert!(t < 40.0);
+        }
+    }
+
+    #[test]
+    fn dismissed_does_not_come_back_from_a_stale_list() {
+        let (mut i, h) = started();
+        i.sync(vec![raw(1, "a", "x")], &h, 0.0);
+        i.dismiss(&[1]);
+        assert_eq!(i.mode(0.0), Mode::Idle);
+        assert!(i.sync(vec![raw(1, "a", "x")], &h, 1.0).is_empty());
+        assert!(i.notices.is_empty());
+        i.sync(vec![], &h, 2.0);
+        assert_eq!(i.sync(vec![raw(1, "a", "new")], &h, 3.0), vec![1]);
+    }
+
+    #[test]
+    fn removed_elsewhere_closes_the_popup() {
+        let (mut i, h) = started();
+        i.sync(vec![raw(1, "a", "x")], &h, 0.0);
+        i.sync(vec![], &h, 1.0);
+        assert_eq!(i.mode(1.0), Mode::Idle);
+    }
+
+    #[test]
+    fn groups_follow_urgency_and_habits() {
+        let (mut i, mut h) = started();
+        i.sync(vec![raw(1, "x", "a"), raw(2, "y", "b"), raw(3, "x", "c")], &h, 0.0);
+        for _ in 0..8 {
+            h.record("y", true);
+        }
+        let g = i.groups(&h, 1003);
+        assert_eq!((g[0].app_id.as_str(), g[1].ids.clone()), ("y", vec![3, 1]));
+    }
+
+    #[test]
+    fn media_timer_and_deadlines() {
+        let (mut i, _) = started();
+        i.set_media(Some(Media { playing: true, duration: 100.0, rate: 1.0, ..Default::default() }), 0.0);
+        assert_eq!(i.mode(0.0), Mode::Activity);
+        assert_eq!(i.media.as_ref().unwrap().now_at(500.0), 100.0);
+        i.set_media(Some(Media::default()), 10.0);
+        assert_eq!(i.mode(20.0), Mode::Activity);
+        assert_eq!(i.next_deadline(20.0), Some(40.0));
+        assert_eq!(i.mode(41.0), Mode::Idle);
+        i.timer_end = Some(50.0);
+        i.tick(50.0, false);
+        assert_eq!(i.hud(), Some(Hud::TimerDone));
+        i.tick(60.0, false);
+        assert_eq!(i.next_deadline(60.0), None);
+    }
+}
