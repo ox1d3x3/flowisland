@@ -71,6 +71,8 @@ jobs:
           python tools/monkey.py 7 22
           if ($LASTEXITCODE) { throw 'the settings window stops answering' }
           $p.WaitForExit(60000) | Out-Null
+          # Its random clicks may have moved the island or switched off opening on hover.
+          Remove-Item "$env:LOCALAPPDATA/FlowIsland/settings.json" -ErrorAction SilentlyContinue
           $p = Start-Process target/release/FlowIsland.exe -ArgumentList '--demo --calm --settings --seconds 32' -PassThru
           python tools/follow.py
           if ($LASTEXITCODE) { throw 'the picture does not follow the pointer' }
