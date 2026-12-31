@@ -11,53 +11,73 @@ use windows::Win32::System::Performance::*;
 use windows::Win32::System::SystemInformation::{GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Want {
-    Nothing,
-    /// Processor and memory, for the closed island.
-    Little,
-    All,
+/// How often to read, or not at all, and whether the graphics card counts too, which takes more work.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Want {
+    pub every: Option<Duration>,
+    pub gpu: bool,
 }
 
+impl Want {
+    pub const NOTHING: Want = Want { every: None, gpu: false };
+    pub fn every(s: u64, gpu: bool) -> Self {
+        Want { every: Some(Duration::from_secs(s)), gpu }
+    }
+}
+
+/// Counts older than this say little about now.
+const STALE: Duration = Duration::from_secs(5);
+
 pub fn start(ui: Ui) -> Sender<Want> {
-    let (tx, rx) = channel();
+    let (tx, rx) = channel::<Want>();
     std::thread::spawn(move || {
-        let mut want = Want::Nothing;
+        let mut want = Want::NOTHING;
+        // Kept once it is open: Windows takes a while to set it up.
         let mut gpu: Option<Gpu> = None;
         let mut before: Option<((u64, u64, u64), (u64, u64), Instant)> = None;
         loop {
-            let pause = match want {
-                Want::Nothing => Duration::from_secs(86_400),
-                // The first reading only starts the count.
-                _ if before.is_none() => Duration::from_millis(250),
-                Want::Little => Duration::from_secs(2),
-                Want::All => Duration::from_secs(1),
+            let soon = match want.every {
+                None => match rx.recv() {
+                    Ok(w) => Some(w),
+                    Err(_) => return,
+                },
+                Some(e) => match rx.recv_timeout(e.saturating_sub(before.map_or(e, |b| b.2.elapsed()))) {
+                    Ok(w) => Some(w),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                },
             };
-            match rx.recv_timeout(pause) {
-                Ok(w) if w == want => continue,
-                Ok(w) => {
-                    want = w;
-                    gpu = if w == Want::All { Gpu::open() } else { None };
-                    before = (w != Want::Nothing).then(|| (times(), traffic(), Instant::now()));
-                    if w == Want::Nothing {
-                        continue;
-                    }
-                    std::thread::sleep(Duration::from_millis(200));
+            if let Some(w) = soon {
+                let new_gpu = w.gpu && !want.gpu;
+                want = w;
+                if want.every.is_none() {
+                    continue;
                 }
-                Err(RecvTimeoutError::Timeout) if want == Want::Nothing => continue,
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return,
+                let old = before.is_none_or(|b| b.2.elapsed() > STALE);
+                if old {
+                    before = Some((times(), traffic(), Instant::now()));
+                }
+                if new_gpu {
+                    match &mut gpu {
+                        Some(g) => { g.read(); }
+                        None => gpu = Gpu::open(),
+                    }
+                }
+                // The first reading only starts the count.
+                if !old && !new_gpu {
+                    continue;
+                }
+                std::thread::sleep(Duration::from_millis(200));
             }
-            let (t, n, at) = (times(), if want == Want::All { traffic() } else { (0, 0) }, Instant::now());
-            let mut r = Reading { memory: memory(), up: unsafe { GetTickCount64() } / 1000, ..Default::default() };
+            let (t, n, at) = (times(), traffic(), Instant::now());
+            let mut r = Reading { memory: memory(), disk: disk(), up: unsafe { GetTickCount64() } / 1000, ..Default::default() };
             if let Some((ot, on, oat)) = before {
                 r.cpu = cpu_part(ot, t);
                 let s = (at - oat).as_secs_f32().max(0.05);
                 r.net = (n.0.saturating_sub(on.0) as f32 / s, n.1.saturating_sub(on.1) as f32 / s);
             }
-            if want == Want::All {
+            if want.gpu {
                 r.gpu = gpu.as_mut().and_then(|g| g.read());
-                r.disk = disk();
             }
             before = Some((t, n, at));
             if !ui.send(Msg::Stats(r)) {

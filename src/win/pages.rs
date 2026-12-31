@@ -5,7 +5,7 @@ use crate::core::calendar::{days_in, week, Date};
 use crate::core::device::{Device, Link};
 use crate::core::history::{span, Point, DAY};
 use crate::core::state::{Island, Page};
-use crate::core::stats::{bytes, part, since, Reading, KEEP};
+use crate::core::stats::{bytes, part, since, Reading};
 use crate::core::theme::Rgb;
 use crate::core::weather::{degrees, hour_there, sky, speed, words, Sky, SOURCE};
 
@@ -315,25 +315,25 @@ pub fn pc(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     heading(g, v, "This PC", 200.0, hits);
     let mut y = r.y + 50.0;
     hits.push(Hit { r: Rect::new(r.x, y, r.w, r.h - 50.0), act: Act::Nothing, swipe: None });
-    let s = &v.st.stats;
-    let now = s.now().copied().unwrap_or_default();
-    let up = if s.last.is_empty() { String::new() } else { format!("On for {}", since(now.up)) };
+    let (s, now) = (&v.st.stats, v.st.stats.eased);
+    let empty = s.now().is_none();
+    let up = if empty { String::new() } else { format!("On for {}", since(now.up)) };
     g.text(&up, Font::Small, Rect::new(x + w - 150.0, r.y + 16.0, 150.0, 22.0), v.pal.fg, 0.5, Align::Right);
     let percent = |p: f32| format!("{:.0}%", p * 100.0);
-    let most = s.most_net();
-    type Line = Box<dyn Fn(&Reading) -> f32>;
-    let one = |f: fn(&Reading) -> f32| -> Vec<(Line, Rgb)> { vec![(Box::new(f), v.pal.accent)] };
+    let most = s.most.max(1.0);
+    type Line = Box<dyn Fn(&Reading) -> Option<f32>>;
+    let one = |f: fn(&Reading) -> Option<f32>| -> Vec<(Line, Rgb)> { vec![(Box::new(f), v.pal.accent)] };
     let tiles: [(&str, String, String, Vec<(Line, Rgb)>); 4] = [
-        ("Processor", percent(now.cpu), String::new(), one(|r| r.cpu)),
-        ("Graphics", now.gpu.map_or("–".into(), percent), String::new(), one(|r| r.gpu.unwrap_or(0.0))),
-        ("Memory", percent(now.memory_part()), format!("{} of {}", bytes(now.memory.0 as f64), bytes(now.memory.1 as f64)), one(|r| r.memory_part())),
-        ("Network", format!("{}/s", bytes(now.net.0 as f64)), format!("Up {}/s", bytes(now.net.1 as f64)), vec![(Box::new(move |r: &Reading| r.net.1 / most), v.pal.fg), (Box::new(move |r: &Reading| r.net.0 / most), v.pal.accent)]),
+        ("Processor", percent(now.cpu), String::new(), one(|r| Some(r.cpu))),
+        ("Graphics", now.gpu.map_or("–".into(), percent), String::new(), one(|r| r.gpu)),
+        ("Memory", percent(now.memory_part()), format!("{} of {}", bytes(now.memory.0 as f64), bytes(now.memory.1 as f64)), one(|r| Some(r.memory_part()))),
+        ("Network", format!("{}/s", bytes(now.net.0 as f64)), format!("Up {}/s", bytes(now.net.1 as f64)), vec![(Box::new(move |r: &Reading| Some(r.net.1 / most)), v.pal.fg), (Box::new(move |r: &Reading| Some(r.net.0 / most)), v.pal.accent)]),
     ];
     stage(g, v, 1);
     let tw = (w - 8.0) / 2.0;
     for (i, (name, big, small, lines)) in tiles.into_iter().enumerate() {
         // The first reading takes a moment.
-        let (big, small) = if s.last.is_empty() { ("–".into(), String::new()) } else { (big, small) };
+        let (big, small) = if empty { ("–".into(), String::new()) } else { (big, small) };
         let t = Rect::new(x + (tw + 8.0) * (i % 2) as f32, y + (TILE_H + 8.0) * (i / 2) as f32, tw, TILE_H);
         g.fill(t, 16.0, v.pal.fg, 0.055);
         g.text(name, Font::Small, Rect::new(t.x + 12.0, t.y + 9.0, 80.0, 16.0), v.pal.fg, 0.6, Align::Left);
@@ -343,11 +343,10 @@ pub fn pc(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         g.line(&[(c.x, c.y + c.h), (c.x + c.w, c.y + c.h)], 1.0, v.pal.fg, 0.12);
         for (f, colour) in lines {
             // The newest at the right.
-            let n = s.last.len();
-            let l: Vec<(f32, f32)> = s.last.iter().enumerate().map(|(i, r)| (c.x + c.w * (1.0 - (n - 1 - i) as f32 / (KEEP - 1) as f32), c.y + c.h * (1.0 - f(r).clamp(0.0, 1.0)))).collect();
-            if n > 1 {
+            for l in s.line(v.now, f) {
+                let l: Vec<(f32, f32)> = l.into_iter().map(|p| (c.x + c.w * p.0, c.y + c.h * (1.0 - p.1.clamp(0.0, 1.0)))).collect();
                 let mut under = l.clone();
-                under.extend([(l[n - 1].0, c.y + c.h), (l[0].0, c.y + c.h)]);
+                under.extend([(l[l.len() - 1].0, c.y + c.h), (l[0].0, c.y + c.h)]);
                 g.area(&under, colour, 0.16);
                 g.line(&l, 1.8, colour, 0.95);
             }
@@ -357,7 +356,7 @@ pub fn pc(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     stage(g, v, 2);
     let free = now.disk.1.saturating_sub(now.disk.0);
     g.text("Windows' drive", Font::Small, Rect::new(x, y, 120.0, 16.0), v.pal.fg, 0.6, Align::Left);
-    let room = if s.last.is_empty() { String::new() } else { format!("{} free of {}", bytes(free as f64), bytes(now.disk.1 as f64)) };
+    let room = if empty { String::new() } else { format!("{} free of {}", bytes(free as f64), bytes(now.disk.1 as f64)) };
     g.text(&room, Font::Small, Rect::new(x + 120.0, y, w - 120.0, 16.0), v.pal.fg, 0.6, Align::Right);
     let bar = Rect::new(x, y + 21.0, w, 6.0);
     g.fill(bar, 3.0, v.pal.fg, 0.12);

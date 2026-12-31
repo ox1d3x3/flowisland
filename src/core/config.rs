@@ -2,6 +2,7 @@ use super::audio::{Profile, MAX_PROFILES};
 use super::keys::Keys;
 use super::rank::Habits;
 use super::rules::{clock, Apps, Quiet, MAX_PEOPLE};
+use super::stats::Load;
 use super::theme::Mix;
 use super::weather::Place;
 use serde::{Deserialize, Serialize};
@@ -94,8 +95,11 @@ pub struct Config {
     pub devices: bool,
     /// Keep batteries on the closed island.
     pub island_batteries: bool,
-    /// Keep the processor's load on the closed island.
+    /// Keep the processor's load on the closed island, and that of other parts of the PC.
     pub load: bool,
+    pub load_gpu: bool,
+    pub load_memory: bool,
+    pub load_net: bool,
     /// Devices left off the closed island, by id.
     pub hidden_devices: BTreeSet<String>,
     /// Remember battery levels, for the chart and the time left.
@@ -200,6 +204,22 @@ impl Dial {
     }
 }
 
+impl Config {
+    pub fn load_mut(&mut self, l: Load) -> &mut bool {
+        match l {
+            Load::Cpu => &mut self.load,
+            Load::Gpu => &mut self.load_gpu,
+            Load::Memory => &mut self.load_memory,
+            Load::Net => &mut self.load_net,
+        }
+    }
+
+    /// What of the PC's load stays on the closed island.
+    pub fn loads(&self) -> impl Iterator<Item = Load> {
+        [(self.load, Load::Cpu), (self.load_gpu, Load::Gpu), (self.load_memory, Load::Memory), (self.load_net, Load::Net)].into_iter().filter(|l| l.0).map(|l| l.1)
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -234,6 +254,9 @@ impl Default for Config {
             shelf_on: true,
             shelf: vec![],
             load: false,
+            load_gpu: false,
+            load_memory: false,
+            load_net: false,
             auto_update: true,
             failed_update: String::new(),
             scale_percent: 100,

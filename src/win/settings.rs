@@ -10,6 +10,7 @@ use crate::core::keys::{Combo, Hotkey};
 use crate::core::rules::{clock, Rule, MAX_PEOPLE};
 use crate::core::spring::Spring;
 use crate::core::state::{Island, Mode};
+use crate::core::stats::Load;
 use crate::core::theme::{Hex, Mix, Palette, Rgb, THEMES};
 use crate::core::update::UpdateNews;
 use std::collections::{BTreeSet, HashMap};
@@ -70,7 +71,6 @@ pub enum Flag {
     Date,
     Weather,
     Batteries,
-    Load,
     Hover,
     Fullscreen,
     Startup,
@@ -134,6 +134,8 @@ pub enum Do {
     Solid(bool),
     Idle(IdleMode),
     Motion(Motion),
+    /// Keep this on the closed island, or not.
+    Load(Load),
     Fahrenheit(bool),
     Display(String),
     Device(String),
@@ -189,8 +191,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     let e = match m {
         WM_MOUSEMOVE => Ev::Move(xy().0, xy().1),
         WM_MOUSELEAVE => Ev::Leave,
-        WM_LBUTTONDOWN => Ev::Down(xy().0, xy().1),
-        WM_LBUTTONUP => Ev::Up(xy().0, xy().1),
+        // Here and not once the event is looked at, so that every press lets go of the mouse again.
+        WM_LBUTTONDOWN => {
+            SetCapture(h);
+            Ev::Down(xy().0, xy().1)
+        }
+        WM_LBUTTONUP => {
+            super::app::push(super::app::Ev::Panel(Ev::Up(xy().0, xy().1)));
+            let _ = ReleaseCapture();
+            return LRESULT(0);
+        }
         WM_CAPTURECHANGED => Ev::LostCapture,
         WM_MOUSEWHEEL => Ev::Wheel((wp.0 >> 16 & 0xffff) as i16 as f32 / 120.0),
         WM_SYSCHAR if wp.0 != 32 => return LRESULT(0),
@@ -442,12 +452,10 @@ impl Panel {
                     s.armed = false;
                 }
                 s.press = hit;
-                unsafe { SetCapture(self.hwnd); }
                 return s.drag(p);
             }
             Ev::Up(x, y) => {
                 let a = s.press.take()?;
-                unsafe { let _ = ReleaseCapture(); }
                 if s.hit((x / k, y / k)).as_ref() != Some(&a) {
                     return None;
                 }
@@ -761,7 +769,7 @@ impl Pen<'_> {
                     row("Date", "", flag(c.date, Flag::Date)),
                     row("Weather", "", flag(c.weather, Flag::Weather)),
                     row("Batteries", "Choose which ones under Devices", flag(c.island_batteries, Flag::Batteries)),
-                    row("Processor load", "A click shows graphics, memory, network and disk, too", flag(c.load, Flag::Load)),
+                    row("System load", "Any of these. A click shows the last minute", Ctl::Pick(Load::ALL.iter().map(|(s, l)| (s.to_string(), c.loads().any(|x| x == *l), Do::Load(*l))).collect())),
                 ]);
                 self.head(y, "File shelf");
                 self.card(y, vec![row("Drop files on the island", "They stay where they are, but are at hand to drag anywhere", flag(c.shelf_on, Flag::Shelf))]);
