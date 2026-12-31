@@ -30,7 +30,7 @@ To start it with Windows, right-click the island and choose **Start with Windows
 
 ## Features
 
-![A notification, device messages, music with a timer, and batteries on the closed island](docs/states.png)
+![The volume card, batteries on the closed island, a notification, device messages, and music with a timer](docs/states.png)
 
 ### Notifications
 - Every notification opens from the island. Click to open the app, swipe to dismiss, or hold the pointer over it to keep it open.
