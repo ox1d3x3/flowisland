@@ -1,0 +1,15 @@
+name: bench
+on: { push: { branches: ['bench/**'] } }
+permissions: { contents: read }
+jobs:
+  b:
+    strategy: { fail-fast: false, matrix: { os: [windows-11-arm, windows-latest] } }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --locked --release
+      - shell: pwsh
+        run: |
+          python -c "import ctypes; ctypes.windll.user32.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 0)"
+          python tools/setup.py target/release/FlowIsland.exe
+          exit 0
