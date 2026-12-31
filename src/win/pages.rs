@@ -140,7 +140,7 @@ pub fn weather(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         let bar = Rect::new(x + 156.0, row.centre().1 - 2.0, w - 156.0 - 46.0, 4.0);
         g.fill(bar, 2.0, v.pal.fg, 0.12);
         let (a, z) = ((d.low - min) / span, (d.high - min) / span);
-        g.fill(Rect { x: bar.x + bar.w * a, w: (bar.w * (z - a)).max(4.0), ..bar }, 2.0, v.pal.accent, 0.95);
+        g.sweep(Rect { x: bar.x + bar.w * a, w: (bar.w * (z - a)).max(4.0), ..bar }, 2.0, v.pal.accent, v.pal.second, 0.95);
         g.text(&degrees(d.high, f), Font::Small, Rect::new(x + w - 38.0, y, 38.0, FORECAST_H), v.pal.fg, 0.95, Align::Right);
         y += FORECAST_H;
     }
@@ -159,7 +159,7 @@ pub fn devices(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     hits.push(Hit { r: port, act: Act::Nothing, swipe: None });
     let list = listed(v.st);
     if list.is_empty() {
-        let s = if v.cfg.devices { "Nothing with a battery is connected." } else { "Reading wireless devices is switched off in the menu." };
+        let s = if v.cfg.devices { "Nothing with a battery is connected." } else { "Reading wireless devices is switched off in the settings." };
         return g.text(s, Font::Body, Rect::new(x, port.y, w, 40.0), v.pal.fg, 0.6, Align::Left);
     }
     g.clip_rect(port, |g| {

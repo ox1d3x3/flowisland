@@ -126,8 +126,8 @@ pub struct View<'a> {
     pub battery: Option<(u8, bool)>,
 }
 
-pub fn radius(r: &Rect) -> f32 {
-    (r.h / 2.0).min(28.0)
+pub fn radius(r: &Rect, cfg: &Config) -> f32 {
+    (r.h / 2.0).min(cfg.corners as f32)
 }
 
 pub fn list_height(n: usize) -> f32 {
@@ -326,7 +326,7 @@ pub fn draw(g: &mut Gfx, v: &View) -> Result<Vec<Hit>> {
         hits.push(Hit { r: b, act: Act::Toggle, swipe: None });
     }
 
-    let shape = g.shape(r, radius(&r), v.cfg.notch)?;
+    let shape = g.shape(r, radius(&r, v.cfg), v.cfg.notch)?;
     let big = ((r.h - 40.0) / 40.0).clamp(0.0, 1.0);
     if v.cfg.true_black {
         g.fill_shape(&shape, v.pal.bg, 1.0);
@@ -339,18 +339,19 @@ pub fn draw(g: &mut Gfx, v: &View) -> Result<Vec<Hit>> {
     // Light pooled along the lower edge, then light under the pointer.
     let c = v.pal.accent;
     let vivid = c.0.max(c.1).max(c.2) - c.0.min(c.1).min(c.2);
-    let soft = 0.4 + 0.6 * (vivid * 2.0).min(1.0); // Grey light reads as fog, so use less.
+    // Grey light reads as fog, so use less.
+    let soft = (0.4 + 0.6 * (vivid * 2.0).min(1.0)) * v.cfg.light as f32 / 100.0;
     let pool = if live { (0.10 + 0.12 * big) * soft } else { 0.0 };
-    g.glow(&shape, (r.x + r.w / 2.0, r.y + r.h), r.w * 0.62, 26.0 + 34.0 * big, v.pal.accent, pool)?;
+    g.glow(&shape, (r.x + r.w / 2.0, r.y + r.h), r.w * 0.62, 26.0 + 34.0 * big, v.pal.second, pool)?;
     if let Some(p) = v.pointer {
         g.glow(&shape, p, 110.0, 90.0, v.pal.accent, 0.20 * v.light * soft)?;
     }
-    let edge = if live { 0.55 } else { 0.10 } + 0.25 * v.light;
-    g.fade_down(&shape, r, v.pal.accent, &[(0.35, 0.0), (1.0, edge)], Some(1.4))?;
+    let edge = ((if live { 0.55 } else { 0.10 } + 0.25 * v.light) * v.cfg.light as f32 / 100.0).min(1.0);
+    g.fade_down(&shape, r, v.pal.second, &[(0.35, 0.0), (1.0, edge)], Some(1.4))?;
 
     hits.push(Hit { r, act: Act::Toggle, swipe: None });
     // What was here before fades while the shape changes around it.
-    let past = if v.ghost.0 > 0.01 { Some(g.shape(v.ghost.1, radius(&v.ghost.1), v.cfg.notch)?) } else { None };
+    let past = if v.ghost.0 > 0.01 { Some(g.shape(v.ghost.1, radius(&v.ghost.1, v.cfg), v.cfg.notch)?) } else { None };
     g.clipped(&shape, |g| {
         if let Some(s) = &past {
             g.clipped(s, |g| g.ghost(v.ghost.0));
@@ -577,7 +578,7 @@ fn hud(g: &mut Gfx, v: &View) {
             let bar = Rect::new(r.x + 40.0, cy - 2.5, r.w - 88.0, 5.0);
             g.fill(bar, 2.5, v.pal.fg, 0.18);
             if !*muted {
-                g.fill(Rect { w: (bar.w * shown).max(5.0), ..bar }, 2.5, v.pal.accent, 1.0);
+                g.sweep(Rect { w: (bar.w * shown).max(5.0), ..bar }, 2.5, v.pal.accent, v.pal.second, 1.0);
             }
             let s = if *muted { "Mute".to_string() } else { format!("{}", (level * 100.0).round()) };
             g.text(&s, Font::Small, Rect::new(r.x + r.w - 46.0, r.y, 32.0, r.h), v.pal.fg, 0.8, Align::Right);
@@ -981,10 +982,11 @@ fn progress(g: &mut Gfx, v: &View, md: &Media, (x, right): (f32, f32), by: f32, 
     if v.cfg.glow {
         let power = if h { 1.0 } else if md.playing { 0.85 } else { 0.4 };
         // White cannot shine on white, so the head keeps the colour there.
-        let head = Rgb(1.0, 1.0, 1.0).mix(v.pal.accent, v.pal.tone);
-        g.comet(played, v.pal.accent, head, power);
+        let two = v.pal.second != v.pal.accent;
+        let head = if two { v.pal.second } else { Rgb(1.0, 1.0, 1.0).mix(v.pal.accent, v.pal.tone) };
+        g.comet(played, v.pal.accent, v.pal.second, head, power);
     } else {
-        g.fill(played, 4.0, v.pal.accent, 1.0);
+        g.sweep(played, 4.0, v.pal.accent, v.pal.second, 1.0);
     }
     if h {
         g.dot(bar.x + bar.w * t, by, 5.5, v.pal.fg, 1.0);
@@ -1013,7 +1015,7 @@ fn slider(g: &mut Gfx, v: &View, ch: Channel, l: Level, r: Rect, hits: &mut Vec<
     let bar = if hot(v, grab) { Rect::new(bar.x, cy - 3.5, bar.w, 7.0) } else { bar };
     g.fill(bar, 4.0, v.pal.fg, 0.16);
     if l.at > 0.0 {
-        g.fill(Rect { w: (bar.w * l.at).max(bar.h), ..bar }, 4.0, v.pal.accent, if l.muted { 0.3 } else { 1.0 });
+        g.sweep(Rect { w: (bar.w * l.at).max(bar.h), ..bar }, 4.0, v.pal.accent, v.pal.second, if l.muted { 0.3 } else { 1.0 });
     }
     g.dot(bar.x + bar.w * l.at, cy, 6.0, v.pal.fg, if l.muted { 0.5 } else { 1.0 });
     let s = if l.muted { "Mute".to_string() } else { format!("{}%", (l.at * 100.0).round()) };
@@ -1050,7 +1052,7 @@ fn volume(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     g.fill(bar, 21.0, v.pal.fg, if over { 0.18 } else { 0.13 });
     let full = if l.muted { 0.25 } else { 1.0 };
     let w = bar.w * v.vol.clamp(0.0, 1.0);
-    g.clip_rect(Rect { w, ..bar }, |g| g.fill(bar, 21.0, v.pal.accent, 0.92 * full));
+    g.clip_rect(Rect { w, ..bar }, |g| g.sweep(bar, 21.0, v.pal.accent, v.pal.second, 0.92 * full));
     // How loud it is right now, inside how loud it may be.
     if !l.muted && v.beat > 0.01 {
         g.clip_rect(Rect { w: w * v.beat.min(1.0).powf(0.6), ..bar }, |g| g.fill(bar, 21.0, v.pal.on_accent(), 0.13));

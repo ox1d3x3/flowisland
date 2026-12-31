@@ -55,6 +55,11 @@ jobs:
           python tools/hover.py shots
           if ($LASTEXITCODE) { throw 'resting on the island does not open it, or it stays open' }
           $p.WaitForExit(60000) | Out-Null
+          $p = Start-Process target/release/FlowIsland.exe -ArgumentList '--demo --calm --settings --seconds 20' -PassThru
+          python tools/settings.py shots
+          if ($LASTEXITCODE) { throw 'the settings window does not work' }
+          $p.WaitForExit(60000) | Out-Null
+          Remove-Item "$env:LOCALAPPDATA/FlowIsland/settings.json" -ErrorAction SilentlyContinue
       - name: Update from a local stand-in for GitHub
         shell: pwsh
         run: |

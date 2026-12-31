@@ -73,6 +73,27 @@ pub fn copy(hwnd: HWND, s: &str) -> bool {
     }
 }
 
+/// The first part of the text on the clipboard.
+pub fn paste(hwnd: HWND) -> Option<String> {
+    unsafe {
+        OpenClipboard(Some(hwnd)).ok()?;
+        let s = GetClipboardData(13).ok().and_then(|h| { // CF_UNICODETEXT
+            let m = HGLOBAL(h.0);
+            let p = GlobalLock(m) as *const u16;
+            if p.is_null() {
+                return None;
+            }
+            let n = (GlobalSize(m) / 2).min(400);
+            let u = std::slice::from_raw_parts(p, n);
+            let s = String::from_utf16_lossy(&u[..u.iter().position(|c| *c == 0).unwrap_or(n)]);
+            let _ = GlobalUnlock(m);
+            Some(s)
+        });
+        let _ = CloseClipboard();
+        s
+    }
+}
+
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const NAME: PCWSTR = w!("FlowIsland");
 

@@ -1,0 +1,1115 @@
+//! The settings window: an ordinary window, drawn like the island and in its colours.
+use super::app::Display;
+use super::gfx::{Align, Font, Gfx, Rect};
+use super::view::{self, View};
+use super::{now, pages, unix};
+use crate::core::config::{Config, Dial, IdleMode, Look, Motion, Source, MAX_MIXES};
+use crate::core::device::{Device, Link};
+use crate::core::spring::Spring;
+use crate::core::state::{Island, Mode};
+use crate::core::theme::{Hex, Mix, Palette, Rgb, THEMES};
+use crate::core::update::UpdateNews;
+use std::collections::HashMap;
+use windows::core::{w, Result, BOOL};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const W: f32 = 880.0;
+const H: f32 = 610.0;
+const SIDE: f32 = 200.0;
+/// Left edge and width of what is beside the list of pages.
+const X: f32 = SIDE + 26.0;
+const WIDE: f32 = W - X - 26.0;
+const TOP: f32 = 62.0;
+const PREVIEW_H: f32 = 150.0;
+const TILE: (f32, f32) = (148.0, 92.0);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Tab {
+    Themes,
+    Island,
+    Behaviour,
+    Alerts,
+    Devices,
+    Advanced,
+    About,
+}
+
+const TABS: [(Tab, &str); 7] = [
+    (Tab::Themes, "Themes"),
+    (Tab::Island, "Island"),
+    (Tab::Behaviour, "Behaviour"),
+    (Tab::Alerts, "Alerts"),
+    (Tab::Devices, "Devices"),
+    (Tab::Advanced, "Advanced"),
+    (Tab::About, "Updates"),
+];
+
+/// Settings that are on or off.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Flag {
+    Time,
+    Date,
+    Weather,
+    Batteries,
+    Hover,
+    Fullscreen,
+    Startup,
+    PixelShift,
+    Glow,
+    Sound,
+    Volume,
+    Devices,
+    Connect,
+    AutoUpdate,
+}
+
+/// The three colours of a combination.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Part {
+    Back,
+    Accent,
+    Second,
+}
+
+impl Part {
+    pub fn of(self, m: &mut Mix) -> &mut Hex {
+        match self {
+            Part::Back => &mut m.back,
+            Part::Accent => &mut m.accent,
+            Part::Second => &mut m.second,
+        }
+    }
+}
+
+/// What a click asks for.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Do {
+    // Handled here.
+    Tab(Tab),
+    Part(Part),
+    Type,
+    Square(Rect),
+    Hue(Rect),
+    Slide(Dial, Rect),
+    // Handled by the app.
+    Flag(Flag),
+    Turn(Dial, u32),
+    Notch(bool),
+    Look(Look),
+    Theme(Mix),
+    Colour(Part, Hex),
+    Source(Source),
+    Solid(bool),
+    Idle(IdleMode),
+    Motion(Motion),
+    Fahrenheit(bool),
+    Display(String),
+    Device(String),
+    Surprise,
+    Keep,
+    Drop(usize),
+    Copy,
+    Paste,
+    Place,
+    Here,
+    Popups,
+    Samples,
+    Forget,
+    Reset,
+    Check,
+    Update,
+    Link(&'static str),
+    Close,
+}
+
+pub enum Ev {
+    Move(f32, f32),
+    Leave,
+    Down(f32, f32),
+    Up(f32, f32),
+    LostCapture,
+    Wheel(f32),
+    Key(VIRTUAL_KEY),
+    Char(char),
+    Paint,
+    /// New scaling, and where Windows wants the window.
+    Dpi(RECT),
+    Close,
+}
+
+unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let xy = || ((lp.0 & 0xffff) as i16 as f32, (lp.0 >> 16 & 0xffff) as i16 as f32);
+    let e = match m {
+        WM_MOUSEMOVE => Ev::Move(xy().0, xy().1),
+        WM_MOUSELEAVE => Ev::Leave,
+        WM_LBUTTONDOWN => Ev::Down(xy().0, xy().1),
+        WM_LBUTTONUP => Ev::Up(xy().0, xy().1),
+        WM_CAPTURECHANGED => Ev::LostCapture,
+        WM_MOUSEWHEEL => Ev::Wheel((wp.0 >> 16 & 0xffff) as i16 as f32 / 120.0),
+        WM_KEYDOWN => Ev::Key(VIRTUAL_KEY(wp.0 as u16)),
+        WM_CHAR => Ev::Char(char::from_u32(wp.0 as u32).unwrap_or('\0')),
+        WM_PAINT => {
+            let _ = ValidateRect(Some(h), None);
+            Ev::Paint
+        }
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_DPICHANGED => Ev::Dpi(*(lp.0 as *const RECT)),
+        WM_CLOSE => Ev::Close,
+        _ => return DefWindowProcW(h, m, wp, lp),
+    };
+    super::app::push(super::app::Ev::Panel(e));
+    LRESULT(0)
+}
+
+/// Everything the window shows that is not its own.
+pub struct Info<'a> {
+    pub cfg: &'a Config,
+    pub st: &'a Island,
+    pub back: Rgb,
+    pub accent: Rgb,
+    pub second: Rgb,
+    pub tone: f32,
+    pub system_accent: Rgb,
+    pub windows_light: bool,
+    pub clock: &'a str,
+    pub date: &'a str,
+    pub fahrenheit: bool,
+    pub animate: bool,
+    pub update: Option<&'a UpdateNews>,
+}
+
+/// One line on a card.
+struct Row {
+    title: String,
+    about: String,
+    ctl: Ctl,
+    /// Dimmed and left alone when another setting makes it pointless.
+    on: bool,
+}
+
+enum Ctl {
+    Switch(bool, Do),
+    Dial(Dial),
+    /// One of several.
+    Pick(Vec<(String, bool, Do)>),
+    Buttons(Vec<(String, Do)>),
+    Nothing,
+}
+
+fn row(title: impl Into<String>, about: impl Into<String>, ctl: Ctl) -> Row {
+    Row { title: title.into(), about: about.into(), ctl, on: true }
+}
+fn pick<T: PartialEq + Clone>(now: &T, all: &[(&str, T)], f: impl Fn(T) -> Do) -> Ctl {
+    Ctl::Pick(all.iter().map(|(s, v)| (s.to_string(), v == now, f(v.clone()))).collect())
+}
+
+/// What stays between pictures, apart from the canvas.
+struct State {
+    tab: Tab,
+    scroll: Spring,
+    /// Height of the page last drawn, and of the part that is visible.
+    full: (f32, f32),
+    enter: Spring,
+    hits: Vec<(Rect, Do)>,
+    pointer: Option<(f32, f32)>,
+    press: Option<Do>,
+    /// Switches on their way.
+    moving: HashMap<Flag, Spring>,
+    /// Marker beside the chosen page.
+    mark: Spring,
+    part: Part,
+    hsv: [f32; 3],
+    /// Digits typed so far, while the colour field has the keyboard.
+    typed: Option<String>,
+    note: String,
+    /// The next click on Reset means it.
+    armed: bool,
+    startup: bool,
+    displays: Vec<Display>,
+    /// Sample music and sound for the preview.
+    demo: Island,
+}
+
+pub struct Panel {
+    pub hwnd: HWND,
+    g: Gfx,
+    s: State,
+    caption: u32,
+    dirty: bool,
+    moving: bool,
+}
+
+fn style() -> WINDOW_STYLE {
+    WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+}
+
+/// Logical size times this fits on the display, however small it is.
+fn fitting(dpi: f32, work: RECT) -> f32 {
+    let (w, h) = ((work.right - work.left) as f32, (work.bottom - work.top) as f32);
+    dpi.min((w - 20.0) / W).min((h - 34.0 * dpi - 10.0) / H).max(0.6)
+}
+
+fn frame_for(px: (i32, i32), dpi: f32) -> RECT {
+    let mut r = RECT { left: 0, top: 0, right: px.0, bottom: px.1 };
+    unsafe { let _ = AdjustWindowRectExForDpi(&mut r, style(), false, WINDOW_EX_STYLE(0), (dpi * 96.0) as u32); }
+    r
+}
+
+fn work_area(m: HMONITOR) -> RECT {
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { let _ = GetMonitorInfoW(m, &mut mi); }
+    mi.rcWork
+}
+
+impl Panel {
+    pub fn open(monitor: HMONITOR, dpi: f32, direct: bool, demo: Island, startup: bool, displays: Vec<Display>) -> Result<Self> {
+        let work = work_area(monitor);
+        let mut g = Gfx::new(W, H, fitting(dpi, work), direct)?;
+        let make = |direct: bool, px: (i32, i32)| unsafe {
+            let inst: HINSTANCE = GetModuleHandleW(None)?.into();
+            let name = w!("FlowIslandSettings");
+            RegisterClassExW(&WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(proc),
+                hInstance: inst,
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
+                hIcon: LoadIconW(Some(inst), windows::core::PCWSTR(1 as _)).unwrap_or_default(),
+                lpszClassName: name,
+                ..Default::default()
+            });
+            let r = frame_for(px, dpi);
+            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            let (x, y) = ((work.left + work.right - w) / 2, (work.top + work.bottom - h) / 2);
+            let kind = if direct { WS_EX_NOREDIRECTIONBITMAP } else { WINDOW_EX_STYLE(0) };
+            CreateWindowExW(kind, name, w!("FlowIsland settings"), style(), x, y, w, h, None, None, Some(inst), None)
+        };
+        let mut hwnd = make(g.direct(), g.px)?;
+        if g.attach(hwnd).is_err() {
+            unsafe { let _ = DestroyWindow(hwnd); }
+            g = Gfx::new(W, H, g.scale, false)?;
+            hwnd = make(false, g.px)?;
+        }
+        Ok(Self::with(hwnd, g, demo, startup, displays))
+    }
+
+    fn with(hwnd: HWND, g: Gfx, demo: Island, startup: bool, displays: Vec<Display>) -> Self {
+        let s = State {
+            tab: Tab::Themes, scroll: Spring::new(0.0, 0.25, 0.0), full: (0.0, 0.0), enter: Spring::new(0.0, 0.32, 0.0), hits: vec![], pointer: None, press: None,
+            moving: HashMap::new(), mark: Spring::new(0.0, 0.3, 0.2), part: Part::Accent, hsv: [0.0; 3], typed: None, note: String::new(), armed: false, startup, displays, demo,
+        };
+        Self { hwnd, g, s, caption: u32::MAX, dirty: true, moving: false }
+    }
+
+    /// For pictures only: no window behind it.
+    pub fn picture(scale: f32, demo: Island) -> Result<Self> {
+        Ok(Self::with(HWND::default(), Gfx::new(W, H, scale, false)?, demo, true, vec![]))
+    }
+
+    pub fn look_at(&mut self, tab: Tab, scroll: f32, pointer: Option<(f32, f32)>) {
+        self.s.show(tab);
+        self.s.scroll.snap(scroll);
+        self.s.enter.snap(1.0);
+        self.s.mark.snap(self.s.mark.target);
+        self.s.pointer = pointer;
+    }
+
+    pub fn pixels(&self) -> ((i32, i32), Vec<u8>) {
+        (self.g.px, self.g.pixels())
+    }
+
+    pub fn show(&mut self) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd, if IsIconic(self.hwnd).as_bool() { SW_RESTORE } else { SW_SHOW });
+            let _ = SetForegroundWindow(self.hwnd);
+        }
+        self.dirty = true;
+    }
+
+    /// Something it shows has changed.
+    pub fn refresh(&mut self) {
+        self.dirty = true;
+    }
+    pub fn set_startup(&mut self, on: bool) {
+        self.s.startup = on;
+    }
+    pub fn set_displays(&mut self, d: Vec<Display>) {
+        self.s.displays = d;
+        self.dirty = true;
+    }
+    pub fn say(&mut self, s: &str) {
+        self.s.note = s.into();
+        self.dirty = true;
+    }
+    pub fn part(&self) -> Part {
+        self.s.part
+    }
+    pub fn busy(&self) -> bool {
+        (self.dirty || self.moving) && !unsafe { IsIconic(self.hwnd) }.as_bool()
+    }
+    pub fn wait(&self) -> bool {
+        self.moving && self.g.wait()
+    }
+
+    pub fn on(&mut self, e: Ev) -> Option<Do> {
+        let k = self.g.scale;
+        let s = &mut self.s;
+        self.dirty = true;
+        match e {
+            Ev::Paint => {}
+            Ev::Close => return Some(Do::Close),
+            Ev::Move(x, y) => {
+                let p = (x / k, y / k);
+                if s.pointer.is_none() {
+                    let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
+                    unsafe { let _ = TrackMouseEvent(&mut t); }
+                }
+                s.pointer = Some(p);
+                return s.drag(p);
+            }
+            Ev::Leave => s.pointer = None,
+            Ev::Down(x, y) => {
+                let p = (x / k, y / k);
+                s.note.clear();
+                let hit = s.hit(p);
+                if hit != Some(Do::Type) {
+                    s.typed = None;
+                }
+                if hit != Some(Do::Reset) {
+                    s.armed = false;
+                }
+                s.press = hit;
+                unsafe { SetCapture(self.hwnd); }
+                return s.drag(p);
+            }
+            Ev::Up(x, y) => {
+                let a = s.press.take()?;
+                unsafe { let _ = ReleaseCapture(); }
+                if s.hit((x / k, y / k)).as_ref() != Some(&a) {
+                    return None;
+                }
+                match a {
+                    Do::Tab(t) => s.show(t),
+                    Do::Part(p) => s.part = p,
+                    Do::Type => s.typed = Some(String::new()),
+                    Do::Square(_) | Do::Hue(_) | Do::Slide(..) => {}
+                    Do::Reset if !s.armed => s.armed = true,
+                    a => {
+                        s.armed = false;
+                        return Some(a);
+                    }
+                }
+            }
+            Ev::LostCapture => s.press = None,
+            Ev::Wheel(d) => s.roll(-d * 70.0),
+            Ev::Key(key) => match key {
+                VK_ESCAPE if s.typed.is_some() => s.typed = None,
+                VK_ESCAPE => return Some(Do::Close),
+                VK_DOWN => s.roll(60.0),
+                VK_UP => s.roll(-60.0),
+                VK_NEXT => s.roll(300.0),
+                VK_PRIOR => s.roll(-300.0),
+                VK_TAB => {
+                    let at = TABS.iter().position(|t| t.0 == s.tab).unwrap_or(0);
+                    let back = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                    s.show(TABS[(at + if back { TABS.len() - 1 } else { 1 }) % TABS.len()].0);
+                }
+                _ => {}
+            },
+            Ev::Char('\u{16}') => return Some(Do::Paste),
+            Ev::Char(c) => return s.typing(c),
+            Ev::Dpi(r) => {
+                let dpi = unsafe { GetDpiForWindow(self.hwnd) } as f32 / 96.0;
+                let m = unsafe { MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST) };
+                let _ = self.g.resize(fitting(dpi, work_area(m)));
+                let f = frame_for(self.g.px, dpi);
+                unsafe { let _ = SetWindowPos(self.hwnd, None, r.left, r.top, f.right - f.left, f.bottom - f.top, SWP_NOACTIVATE | SWP_NOZORDER); }
+            }
+        }
+        None
+    }
+
+    pub fn draw(&mut self, i: &Info, dt: f32) {
+        let s = &mut self.s;
+        let mut moving = false;
+        s.enter.target = 1.0;
+        for x in [&mut s.scroll, &mut s.enter, &mut s.mark].into_iter().chain(s.moving.values_mut()) {
+            if !i.animate {
+                x.snap(x.target);
+            }
+            moving |= x.step(dt);
+        }
+        // A little off the island's own background, so that both can be told apart.
+        let base = if i.tone > 0.5 { i.back.mix(Rgb(0.42, 0.44, 0.52), 0.09) } else { i.back.mix(Rgb(0.62, 0.64, 0.72), 0.075) };
+        let pal = Palette::over(base, i.accent, i.second, i.tone);
+        self.g.still = !moving;
+        let ok = self.g.frame(|g| {
+            let mut p = Pen { g, i, pal, s, hits: vec![] };
+            p.window();
+            let hits = p.hits;
+            s.hits = hits;
+        });
+        // Switches that were touched have only just been told to move.
+        moving |= s.moving.values().any(|x| !x.settled()) || !s.scroll.settled();
+        self.moving = moving;
+        self.dirty = ok.is_err();
+        if ok.is_ok() && !self.hwnd.is_invalid() {
+            self.dirty |= self.g.paint(self.hwnd).is_err();
+            self.dress(base, i.tone > 0.5);
+        }
+    }
+
+    /// Gives the title bar the window's colour.
+    fn dress(&mut self, c: Rgb, light: bool) {
+        let h = Hex::from(c).0;
+        if std::mem::replace(&mut self.caption, h) == h {
+            return;
+        }
+        let bgr = (h & 0xff) << 16 | h & 0xff00 | h >> 16;
+        let dark = BOOL(!light as i32);
+        unsafe {
+            let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
+            let _ = DwmSetWindowAttribute(self.hwnd, DWMWA_CAPTION_COLOR, &bgr as *const _ as _, 4);
+        }
+    }
+}
+
+impl Drop for Panel {
+    fn drop(&mut self) {
+        if !self.hwnd.is_invalid() {
+            unsafe { let _ = DestroyWindow(self.hwnd); }
+        }
+    }
+}
+
+impl State {
+    fn show(&mut self, t: Tab) {
+        if t != self.tab {
+            self.tab = t;
+            self.scroll.snap(0.0);
+            self.enter.snap(0.0);
+            self.enter.target = 1.0;
+            self.mark.target = TABS.iter().position(|x| x.0 == t).unwrap_or(0) as f32;
+        }
+        self.typed = None;
+        self.armed = false;
+    }
+
+    fn hit(&self, p: (f32, f32)) -> Option<Do> {
+        self.hits.iter().rev().find(|h| h.0.has(p)).map(|h| h.1.clone())
+    }
+
+    fn roll(&mut self, by: f32) {
+        self.scroll.target = (self.scroll.target + by).clamp(0.0, (self.full.0 - self.full.1).max(0.0));
+    }
+
+    /// Follows the pointer with whatever it holds.
+    fn drag(&mut self, p: (f32, f32)) -> Option<Do> {
+        let along = |r: Rect| ((p.0 - r.x) / r.w).clamp(0.0, 1.0);
+        match self.press.clone()? {
+            Do::Slide(d, r) => {
+                let (min, max, _) = d.range();
+                Some(Do::Turn(d, min + (along(r) * (max - min) as f32).round() as u32))
+            }
+            Do::Hue(r) => {
+                self.hsv[0] = along(r).min(0.999);
+                Some(self.chosen())
+            }
+            Do::Square(r) => {
+                (self.hsv[1], self.hsv[2]) = (along(r), 1.0 - ((p.1 - r.y) / r.h).clamp(0.0, 1.0));
+                Some(self.chosen())
+            }
+            _ => None,
+        }
+    }
+
+    fn chosen(&self) -> Do {
+        Do::Colour(self.part, Rgb::from_hsv(self.hsv).into())
+    }
+
+    fn typing(&mut self, c: char) -> Option<Do> {
+        let t = self.typed.as_mut()?;
+        match c {
+            '\u{8}' => { t.pop(); }
+            '\r' => self.typed = None,
+            c if c.is_ascii_hexdigit() && t.len() < 6 => {
+                t.push(c.to_ascii_uppercase());
+                if let Some(h) = Hex::read(t) {
+                    self.typed = None;
+                    return Some(Do::Colour(self.part, h));
+                }
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+/// The colours on show, whether or not they come from a combination.
+pub fn mix_now(cfg: &Config, back: Rgb, accent: Rgb) -> Mix {
+    cfg.theme.unwrap_or(Mix { back: back.into(), accent: accent.into(), second: accent.into() })
+}
+
+struct Pen<'a> {
+    g: &'a mut Gfx,
+    i: &'a Info<'a>,
+    pal: Palette,
+    s: &'a mut State,
+    hits: Vec<(Rect, Do)>,
+}
+
+impl Pen<'_> {
+    fn hot(&self, r: Rect) -> bool {
+        self.s.pointer.is_some_and(|p| r.has(p))
+    }
+    fn text(&self, s: &str, f: Font, r: Rect, a: f32) {
+        self.g.text(s, f, r, self.pal.fg, a, Align::Left);
+    }
+
+    fn window(&mut self) {
+        let pal = self.pal;
+        self.g.fill(Rect::new(0.0, 0.0, W, H), 0.0, pal.bg, 1.0);
+        // The combination's light, faintly, from the top left.
+        if let Ok(all) = self.g.shape(Rect::new(0.0, 0.0, W, H), 0.0, false) {
+            let _ = self.g.glow(&all, (60.0, -40.0), 520.0, 320.0, pal.accent, 0.10);
+            let _ = self.g.glow(&all, (W, H + 60.0), 480.0, 300.0, pal.second, 0.07);
+        }
+        self.side();
+        let e = self.s.enter.pos.clamp(0.0, 1.0);
+        self.g.fade = e;
+        self.g.shift(0.0, (1.0 - e) * 10.0);
+        let title = TABS.iter().find(|t| t.0 == self.s.tab).map_or("", |t| t.1);
+        self.text(title, Font::Clock, Rect::new(X, 16.0, 220.0, 34.0), 1.0);
+        self.g.text(&self.s.note, Font::Body, Rect::new(X + 220.0, 18.0, WIDE - 220.0, 30.0), pal.accent, 1.0, Align::Right);
+        let mut top = TOP;
+        if self.s.tab == Tab::Themes {
+            self.preview(Rect::new(X, TOP, WIDE, PREVIEW_H));
+            self.g.fade = e;
+            self.g.shift(0.0, (1.0 - e) * 10.0);
+            top += PREVIEW_H + 8.0;
+        }
+        let port = Rect::new(SIDE, top, W - SIDE, H - top);
+        let from = self.hits.len();
+        let mut y = top + 6.0 - self.s.scroll.pos;
+        let start = y;
+        clipped(self, port, |p| p.page(&mut y));
+        // Nothing outside the visible part can be clicked.
+        for h in &mut self.hits[from..] {
+            let (a, b) = (h.0.y.max(port.y), (h.0.y + h.0.h).min(port.y + port.h));
+            (h.0.y, h.0.h) = (a, (b - a).max(0.0));
+        }
+        self.s.full = (y - start + 24.0, port.h);
+        self.s.roll(0.0);
+        let (full, seen) = self.s.full;
+        if full > seen {
+            let h = (seen * seen / full).max(30.0);
+            let at = self.s.scroll.pos / (full - seen) * (seen - h - 12.0);
+            self.g.fill(Rect::new(W - 9.0, port.y + 6.0 + at, 3.0, h), 1.5, pal.fg, 0.25);
+        }
+        self.g.fade = 1.0;
+        self.g.shift(0.0, 0.0);
+    }
+
+    fn side(&mut self) {
+        let pal = self.pal;
+        self.g.fill(Rect::new(20.0, 22.0, 34.0, 14.0), 7.0, self.i.back, 1.0);
+        self.g.frame_line(Rect::new(20.0, 22.0, 34.0, 14.0), 7.0, 1.2, pal.accent, 0.9);
+        self.g.dot(47.0, 29.0, 3.0, pal.second, 1.0);
+        self.text("FlowIsland", Font::Title, Rect::new(64.0, 18.0, 120.0, 22.0), 1.0);
+        let line = |i: f32| Rect::new(12.0, TOP + i * 40.0, SIDE - 24.0, 36.0);
+        let m = line(self.s.mark.pos);
+        self.g.fill(m, 11.0, pal.fg, 0.10);
+        self.g.fill(Rect::new(m.x, m.y + 10.0, 3.0, 16.0), 1.5, pal.accent, 1.0);
+        for (n, (t, name)) in TABS.iter().enumerate() {
+            let r = line(n as f32);
+            let (here, hot) = (*t == self.s.tab, self.hot(r));
+            if hot && !here {
+                self.g.fill(r, 11.0, pal.fg, 0.05);
+            }
+            let a = if here || hot { 1.0 } else { 0.72 };
+            sign(self.g, *t, r.x + 24.0, r.centre().1, if here { pal.accent } else { pal.fg }, a);
+            self.text(name, if here { Font::Title } else { Font::Body }, Rect { x: r.x + 46.0, w: r.w - 50.0, ..r }, a);
+            self.hits.push((r, Do::Tab(*t)));
+        }
+        self.text(concat!("Version ", env!("CARGO_PKG_VERSION")), Font::Small, Rect::new(24.0, H - 34.0, 150.0, 18.0), 0.5);
+    }
+
+    /// The real island, drawn by the same code, on a piece of desktop.
+    fn preview(&mut self, r: Rect) {
+        let i = self.i;
+        let (a, b, c) = (Rgb(0.20, 0.42, 0.78), Rgb(0.52, 0.36, 0.76), Rgb(0.93, 0.56, 0.52));
+        self.g.gradient(r, 18.0, "wall", (40, 12), &[a, b, c], 1.0, |u, v| {
+            let t = (0.75 * u + 0.35 * v).clamp(0.0, 1.0);
+            (if t < 0.55 { a.mix(b, t / 0.55) } else { b.mix(c, (t - 0.55) / 0.45) }, 1.0)
+        });
+        let pal = Palette::over(i.back, i.accent, i.second, i.tone);
+        let words = (i.clock, i.date, i.fahrenheit);
+        let t = now();
+        let mut one = |st: &Island, mode: Mode, x: Option<f32>, y: f32, cfg: &Config| {
+            let (w, h) = view::measure(self.g, st, cfg, mode, &[], words, t);
+            let v = View {
+                st, cfg, mode, rows: &[], r: Rect::new(x.unwrap_or(r.x + (r.w - w) / 2.0), y, w, h), bubble: 0.0, pal, content: 1.0, ghost: (0.0, Rect::default()), side: 0.0,
+                vol: 0.62, beat: f32::NAN, pointer: None, light: 0.0, swipe: None, scroll: 0.0, now: t, unix: unix(), clock: i.clock, date: i.date, fahrenheit: i.fahrenheit, battery: None,
+            };
+            let _ = view::draw(self.g, &v);
+        };
+        one(i.st, Mode::Idle, None, r.y + if i.cfg.notch { 0.0 } else { 12.0 }, i.cfg);
+        // Below it, music and the volume card, which show both colours.
+        let cfg = Config { notch: false, island_batteries: false, ..i.cfg.clone() };
+        one(&self.s.demo, Mode::Activity, Some(r.x + 18.0), r.y + 82.0, &cfg);
+        one(&self.s.demo, Mode::Volume, Some(r.x + r.w - 398.0), r.y + 66.0, &cfg);
+    }
+
+    fn page(&mut self, y: &mut f32) {
+        let (c, i) = (self.i.cfg, self.i);
+        let flag = |on: bool, f: Flag| Ctl::Switch(on, Do::Flag(f));
+        match self.s.tab {
+            Tab::Themes => self.themes(y),
+            Tab::Island => {
+                self.head(y, "Shown while nothing is going on");
+                self.card(y, vec![
+                    row("Time", "", flag(c.time, Flag::Time)),
+                    row("Date", "", flag(c.date, Flag::Date)),
+                    row("Weather", "", flag(c.weather, Flag::Weather)),
+                    row("Batteries", "Choose which ones under Devices", flag(c.island_batteries, Flag::Batteries)),
+                ]);
+                self.head(y, "Weather");
+                let mut place = vec![("Choose a town…".to_string(), Do::Place)];
+                if c.place.is_some() {
+                    place.push(("Use my location".into(), Do::Here));
+                }
+                let mut a = row("Place", c.place.as_ref().map_or("Where Windows says this PC is".to_string(), |p| p.name.clone()), Ctl::Buttons(place));
+                let mut b = row("Temperature", "", pick(&i.fahrenheit, &[("Celsius", false), ("Fahrenheit", true)], Do::Fahrenheit));
+                (a.on, b.on) = (c.weather, c.weather);
+                self.card(y, vec![a, b]);
+                self.head(y, "Shape and place");
+                let mut gap = row("Distance from the top", "", Ctl::Dial(Dial::Gap));
+                gap.on = !c.notch;
+                let mut v = vec![
+                    row("Shape", "", pick(&c.notch, &[("Floating", false), ("Notch", true)], Do::Notch)),
+                    row("Size", "", Ctl::Dial(Dial::Size)),
+                    gap,
+                ];
+                if self.s.displays.len() > 1 {
+                    let known = self.s.displays.iter().any(|d| d.name == c.display);
+                    let all = self.s.displays.iter().take(4).map(|d| {
+                        let on = if known { d.name == c.display } else { d.main };
+                        let n = d.name.trim_start_matches(r"\\.\DISPLAY");
+                        // The main one keeps its meaning when screens are swapped.
+                        (if d.main { format!("{n} (main)") } else { n.to_string() }, on, Do::Display(if d.main { String::new() } else { d.name.clone() }))
+                    }).collect();
+                    let size = self.s.displays.iter().find(|d| if known { d.name == c.display } else { d.main }).map_or(String::new(), |d| format!("{} × {}", d.size.0, d.size.1));
+                    v.push(row("Display", size, Ctl::Pick(all)));
+                }
+                self.card(y, v);
+            }
+            Tab::Behaviour => {
+                self.head(y, "Opening and closing");
+                let mut after = row("Rest the pointer for", "", Ctl::Dial(Dial::HoverAfter));
+                after.on = c.hover;
+                self.card(y, vec![
+                    row("Open on hover", "Rest the pointer on the island instead of clicking", flag(c.hover, Flag::Hover)),
+                    after,
+                    row("Close after the pointer leaves", "", Ctl::Dial(Dial::CloseAfter)),
+                ]);
+                self.head(y, "When idle");
+                let mut after = row("After", "", Ctl::Dial(Dial::IdleAfter));
+                let mut light = row("Brightness when dimmed", "", Ctl::Dial(Dial::IdleLight));
+                (after.on, light.on) = (c.idle != IdleMode::Bright, c.idle != IdleMode::Bright);
+                self.card(y, vec![row("The island", "", pick(&c.idle, &[("Stays bright", IdleMode::Bright), ("Dims", IdleMode::Dim), ("Hides", IdleMode::Hide)], Do::Idle)), after, light]);
+                self.head(y, "With Windows");
+                self.card(y, vec![
+                    row("Minimise in full screen", "Out of the way of games, videos and presentations", flag(c.minimise_fullscreen, Flag::Fullscreen)),
+                    row("Start with Windows", "", flag(self.s.startup, Flag::Startup)),
+                ]);
+            }
+            Tab::Alerts => {
+                self.head(y, "Notifications");
+                self.card(y, vec![
+                    row("Windows' own pop-ups", "Turn them off, so that nothing shows twice", Ctl::Buttons(vec![("Open Windows settings".into(), Do::Popups)])),
+                    row("Sound", "", flag(c.sound, Flag::Sound)),
+                    row("Try it", "Shows a few samples", Ctl::Buttons(vec![("Send samples".into(), Do::Samples)])),
+                    row("Smart sorting", "It learns which apps you open and which you dismiss", Ctl::Buttons(vec![("Forget what it learned".into(), Do::Forget)])),
+                ]);
+                self.head(y, "Everything else");
+                self.card(y, vec![
+                    row("Volume changes", "", flag(c.volume, Flag::Volume)),
+                    row("Devices connecting and disconnecting", "", flag(c.connect_alerts, Flag::Connect)),
+                    row("Warn when a battery is below", "", Ctl::Dial(Dial::LowBattery)),
+                ]);
+            }
+            Tab::Devices => {
+                self.card(y, vec![row("Read wireless devices", "Batteries of mice, keyboards, headsets and controllers", flag(c.devices, Flag::Devices))]);
+                self.head(y, "Batteries on the closed island");
+                let v: Vec<Row> = pages::listed(i.st).into_iter().map(|d| device(d, c)).collect();
+                if v.is_empty() {
+                    self.card(y, vec![row("Nothing with a battery is connected", "", Ctl::Nothing)]);
+                } else {
+                    self.card(y, v);
+                }
+            }
+            Tab::Advanced => {
+                self.head(y, "Motion");
+                let mut m = row("Feel", if i.animate { "Matches your display's refresh rate" } else { "Windows is set to show no animations" }, pick(&c.motion, &[("Calm", Motion::Calm), ("Fluid", Motion::Fluid), ("Lively", Motion::Lively), ("Quick", Motion::Quick)], Do::Motion));
+                m.on = i.animate;
+                self.card(y, vec![m]);
+                self.head(y, "Light and shape");
+                self.card(y, vec![
+                    row("Background", "", pick(&c.true_black, &[("Solid", true), ("Glass", false)], Do::Solid)),
+                    row("Coloured light", "Along the lower edge and under the pointer", Ctl::Dial(Dial::Light)),
+                    row("Glow on the media bar", "", flag(c.glow, Flag::Glow)),
+                    row("Corners when open", "", Ctl::Dial(Dial::Corners)),
+                    row("OLED pixel shift", "Moves a pixel now and then, against burn-in", flag(c.pixel_shift, Flag::PixelShift)),
+                ]);
+                self.head(y, "Start over");
+                let s = if self.s.armed { "Click again to reset" } else { "Reset settings" };
+                self.card(y, vec![row("Everything as it was at first", "Keeps your saved colours, your town and what sorting learned", Ctl::Buttons(vec![(s.into(), Do::Reset)]))]);
+            }
+            Tab::About => {
+                let (s, b) = match i.update {
+                    Some(UpdateNews::Ready(v)) => (format!("Version {v} is ready"), ("Restart to update".to_string(), Do::Update)),
+                    Some(UpdateNews::Out(v)) => (format!("Version {v} is out"), ("Get it".into(), Do::Link(NEWS))),
+                    _ => (concat!("You have version ", env!("CARGO_PKG_VERSION")).to_string(), ("Check now".into(), Do::Check)),
+                };
+                self.card(y, vec![
+                    row(s, "", Ctl::Buttons(vec![b])),
+                    row("Install updates automatically", "While you are not using the island", flag(c.auto_update, Flag::AutoUpdate)),
+                ]);
+                self.head(y, "About");
+                self.card(y, vec![
+                    row("What's new", "", Ctl::Buttons(vec![("Open".into(), Do::Link(NEWS))])),
+                    row("Source code", "Free and open, under the MIT licence", Ctl::Buttons(vec![("Open".into(), Do::Link("https://github.com/ox1d3x3/flowisland"))])),
+                    row("Something wrong?", "", Ctl::Buttons(vec![("Report it".into(), Do::Link("https://github.com/ox1d3x3/flowisland/issues"))])),
+                ]);
+            }
+        }
+    }
+
+    fn head(&mut self, y: &mut f32, s: &str) {
+        self.g.text(s, Font::Small, Rect::new(X + 4.0, *y + 6.0, WIDE, 20.0), self.pal.fg, 0.6, Align::Left);
+        *y += 30.0;
+    }
+
+    fn panel(&self, r: Rect) {
+        let (c, a) = if self.pal.tone > 0.5 { (Rgb(1.0, 1.0, 1.0), 0.72) } else { (self.pal.fg, 0.055) };
+        self.g.fill(r, 14.0, c, a);
+    }
+
+    fn card(&mut self, y: &mut f32, rows: Vec<Row>) {
+        let high = |r: &Row| if r.about.is_empty() { 46.0 } else { 56.0 };
+        let all = Rect::new(X, *y, WIDE, rows.iter().map(high).sum());
+        self.panel(all);
+        let n = rows.len();
+        for (k, r) in rows.into_iter().enumerate() {
+            let area = Rect::new(X + 16.0, *y, WIDE - 32.0, high(&r));
+            self.row(area, r);
+            *y += area.h;
+            if k + 1 < n {
+                self.g.fill(Rect::new(area.x, *y - 0.5, area.w, 1.0), 0.0, self.pal.fg, 0.07);
+            }
+        }
+        *y += 14.0;
+    }
+
+    fn row(&mut self, r: Rect, w: Row) {
+        let (cy, fade) = (r.centre().1, self.g.fade);
+        if !w.on {
+            self.g.fade *= 0.38;
+        }
+        let from = self.hits.len();
+        let mut right = r.x + r.w;
+        match w.ctl {
+            Ctl::Nothing => {}
+            Ctl::Switch(on, a) => {
+                right -= 40.0;
+                self.switch(right, cy, on, &a);
+                // The whole line can be clicked.
+                self.hits.push((r, a));
+            }
+            Ctl::Dial(d) => {
+                right -= 260.0;
+                self.dial(Rect::new(right, r.y, 260.0, r.h), d);
+            }
+            Ctl::Pick(all) => {
+                let ws: Vec<f32> = all.iter().map(|a| self.g.text_width(&a.0, Font::Button) + 26.0).collect();
+                right -= ws.iter().sum::<f32>() + 6.0;
+                let bar = Rect::new(right, cy - 16.0, r.x + r.w - right, 32.0);
+                self.g.fill(bar, 11.0, self.pal.fg, 0.07);
+                let mut x = bar.x + 3.0;
+                for ((s, on, a), w) in all.into_iter().zip(ws) {
+                    let b = Rect::new(x, bar.y + 3.0, w, 26.0);
+                    if on {
+                        self.g.fill(b, 8.5, self.pal.accent, 1.0);
+                    } else if self.hot(b) {
+                        self.g.fill(b, 8.5, self.pal.fg, 0.09);
+                    }
+                    let c = if on { self.pal.on_accent() } else { self.pal.fg };
+                    self.g.text(&s, Font::Button, b, c, if on { 1.0 } else { 0.8 }, Align::Centre);
+                    self.hits.push((b, a));
+                    x += w;
+                }
+            }
+            Ctl::Buttons(all) => {
+                for (s, a) in all.into_iter().rev() {
+                    let w = self.g.text_width(&s, Font::Button) + 28.0;
+                    right -= w;
+                    self.button(Rect::new(right, cy - 15.0, w, 30.0), &s, a);
+                    right -= 8.0;
+                }
+            }
+        }
+        if !w.on {
+            self.hits.truncate(from);
+        }
+        let t = Rect::new(r.x, r.y, (right - r.x - 14.0).max(0.0), r.h);
+        if w.about.is_empty() {
+            self.text(&w.title, Font::Body, t, 0.95);
+        } else {
+            self.text(&w.title, Font::Body, Rect { y: cy - 19.0, h: 19.0, ..t }, 0.95);
+            self.text(&w.about, Font::Small, Rect { y: cy + 1.0, h: 16.0, ..t }, 0.6);
+        }
+        self.g.fade = fade;
+    }
+
+    fn button(&mut self, r: Rect, s: &str, a: Do) {
+        self.g.fill(r, 10.0, self.pal.fg, if self.hot(r) { 0.18 } else { 0.10 });
+        self.g.text(s, Font::Button, r, self.pal.fg, 0.95, Align::Centre);
+        self.hits.push((r, a));
+    }
+
+    fn switch(&mut self, x: f32, cy: f32, on: bool, a: &Do) {
+        let to = on as u8 as f32;
+        // Only the fixed ones glide; the list of devices may change under them.
+        let t = if let Do::Flag(f) = a {
+            let s = self.s.moving.entry(*f).or_insert_with(|| Spring::new(to, 0.28, 0.15));
+            s.target = to;
+            s.pos
+        } else {
+            to
+        };
+        let k = t.clamp(0.0, 1.0);
+        let r = Rect::new(x, cy - 11.0, 40.0, 22.0);
+        self.g.fill(r, 11.0, self.pal.fg, 0.18 * (1.0 - k));
+        self.g.fill(r, 11.0, self.pal.accent, k);
+        self.g.dot(x + 11.0 + 18.0 * t, cy, 8.0, self.pal.fg.mix(self.pal.on_accent(), k), 0.8 + 0.2 * k);
+    }
+
+    fn dial(&mut self, r: Rect, d: Dial) {
+        let v = self.i.cfg.dial(d);
+        let (min, max, _) = d.range();
+        let cy = r.centre().1;
+        let bar = Rect::new(r.x + 8.0, cy - 2.5, r.w - 72.0, 5.0);
+        let grab = Rect::new(bar.x - 8.0, cy - 14.0, bar.w + 16.0, 28.0);
+        let held = matches!(self.s.press, Some(Do::Slide(h, _)) if h == d);
+        let t = (v - min) as f32 / (max - min) as f32;
+        self.g.fill(bar, 2.5, self.pal.fg, 0.16);
+        self.g.sweep(Rect { w: (bar.w * t).max(5.0), ..bar }, 2.5, self.pal.accent, self.pal.second, 1.0);
+        self.g.dot(bar.x + bar.w * t, cy, if held || self.hot(grab) { 8.5 } else { 7.0 }, self.pal.fg, 1.0);
+        self.g.text(&d.say(v), Font::Small, Rect::new(r.x + r.w - 54.0, r.y, 54.0, r.h), self.pal.fg, 0.8, Align::Right);
+        self.hits.push((grab, Do::Slide(d, bar)));
+    }
+
+    fn themes(&mut self, y: &mut f32) {
+        let i = self.i;
+        let c = i.cfg;
+        let plain = |light: bool| Mix { back: Hex(if light { 0xFFFFFF } else { 0 }), accent: i.system_accent.into(), second: i.system_accent.into() };
+        let mut all = vec![
+            ("Black", plain(false), c.theme.is_none() && c.look == Look::Black, Do::Look(Look::Black)),
+            ("White", plain(true), c.theme.is_none() && c.look == Look::White, Do::Look(Look::White)),
+            ("Match Windows", plain(i.windows_light), c.theme.is_none() && c.look == Look::Windows, Do::Look(Look::Windows)),
+        ];
+        all.extend(THEMES.iter().map(|(n, m)| (*n, *m, c.theme == Some(*m), Do::Theme(*m))));
+        for (n, (name, m, on, a)) in all.iter().enumerate() {
+            self.tile(slot(*y, n), name, m, *on, a.clone());
+        }
+        let b = slot(*y, all.len());
+        self.surprise(b);
+        *y += (all.len() / 4 + 1) as f32 * (TILE.1 + 10.0) + 4.0;
+
+        self.head(y, "Accents");
+        let mut from = vec![("Music and apps", Source::Media), ("Windows", Source::Windows), ("No colour", Source::None)];
+        if c.theme.is_some() {
+            from.insert(0, ("The theme", Source::Theme));
+        }
+        self.card(y, vec![row("Take the colour from", "", pick(&c.source(), &from, Do::Source))]);
+
+        self.head(y, "Your own colours");
+        self.picker(y);
+        if !c.mixes.is_empty() {
+            self.head(y, "Saved");
+            for (n, m) in c.mixes.iter().enumerate() {
+                let r = slot(*y, n);
+                self.tile(r, &format!("Mine {}", n + 1), m, c.theme == Some(*m), Do::Theme(*m));
+                if self.hot(r) {
+                    let x = Rect::new(r.x + r.w - 26.0, r.y + 6.0, 20.0, 20.0);
+                    let (cx, cy) = x.centre();
+                    self.g.dot(cx, cy, 10.0, Rgb(0.0, 0.0, 0.0), if self.hot(x) { 0.85 } else { 0.55 });
+                    for s in [-1.0, 1.0] {
+                        self.g.line(&[(cx - 3.0, cy - 3.0 * s), (cx + 3.0, cy + 3.0 * s)], 1.6, Rgb(1.0, 1.0, 1.0), 1.0);
+                    }
+                    self.hits.push((x, Do::Drop(n)));
+                }
+            }
+            *y += c.mixes.len().div_ceil(4) as f32 * (TILE.1 + 10.0);
+        }
+    }
+
+    /// A small island on a wall lit by its colours.
+    fn tile(&mut self, r: Rect, name: &str, m: &Mix, on: bool, a: Do) {
+        let (back, one, two) = (m.back.rgb(), m.accent.rgb(), m.second.rgb());
+        let pic = Rect { h: r.h - 24.0, ..r };
+        let wall = Rgb(0.13, 0.14, 0.18);
+        self.g.gradient(pic, 13.0, "tile", (24, 12), &[one, two], 1.0, |u, v| (wall.mix(one.mix(two, u), 0.30 + 0.40 * v), 1.0));
+        let hot = self.hot(r);
+        if on || hot {
+            let o = Rect::new(pic.x - 2.5, pic.y - 2.5, pic.w + 5.0, pic.h + 5.0);
+            self.g.frame_line(o, 15.0, 2.0, if on { self.pal.accent } else { self.pal.fg }, if on { 1.0 } else { 0.25 });
+        }
+        let pal = Palette::over(back, one, two, back.is_light() as u8 as f32);
+        let (cx, cy) = pic.centre();
+        let pill = Rect::new(cx - 52.0, cy - 13.0, 104.0, 26.0);
+        self.g.fill(pill, 13.0, back, 1.0);
+        self.g.dot(pill.x + 14.0, cy, 5.0, pal.accent, 1.0);
+        self.g.fill(Rect::new(pill.x + 27.0, cy - 2.0, 62.0, 4.0), 2.0, pal.fg, 0.2);
+        self.g.sweep(Rect::new(pill.x + 27.0, cy - 2.0, 42.0, 4.0), 2.0, pal.accent, pal.second, 1.0);
+        self.g.text(name, Font::Small, Rect::new(r.x, r.y + r.h - 21.0, r.w, 18.0), self.pal.fg, if on { 1.0 } else { 0.75 }, Align::Centre);
+        self.hits.push((r, a));
+    }
+
+    fn surprise(&mut self, r: Rect) {
+        let pic = Rect { h: r.h - 24.0, ..r };
+        let hot = self.hot(r);
+        self.g.gradient(pic, 13.0, "rainbow", (48, 1), &[], if hot { 0.95 } else { 0.7 }, |u, _| (Rgb::from_hsv([u * 0.9, 0.55, 0.95]), 1.0));
+        let (cx, cy) = pic.centre();
+        for (x, y, k) in [(cx - 3.0, cy + 1.0, 10.0), (cx + 11.0, cy - 9.0, 5.0)] {
+            let star: Vec<_> = (0..8).map(|i| { let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos(); let q = if i % 2 == 0 { k } else { k * 0.3 }; (x + q * c, y + q * s) }).collect();
+            self.g.poly(&star, Rgb(1.0, 1.0, 1.0), 0.96);
+        }
+        self.g.text("Surprise me", Font::Small, Rect::new(r.x, r.y + r.h - 21.0, r.w, 18.0), self.pal.fg, 0.75, Align::Centre);
+        self.hits.push((r, Do::Surprise));
+    }
+
+    fn picker(&mut self, y: &mut f32) {
+        let r = Rect::new(X, *y, WIDE, 218.0);
+        self.panel(r);
+        let mut m = mix_now(self.i.cfg, self.i.back, self.i.accent);
+        // Which of the three is being changed.
+        for (n, (p, name)) in [(Part::Back, "Background"), (Part::Accent, "Accent"), (Part::Second, "Second colour")].into_iter().enumerate() {
+            let b = Rect::new(r.x + 14.0, r.y + 14.0 + n as f32 * 50.0, 168.0, 44.0);
+            let on = self.s.part == p;
+            self.g.fill(b, 11.0, self.pal.fg, if on { 0.12 } else if self.hot(b) { 0.07 } else { 0.03 });
+            let c = *p.of(&mut m);
+            self.g.dot(b.x + 23.0, b.centre().1, 13.0, c.rgb(), 1.0);
+            self.g.ring(b.x + 23.0, b.centre().1, 13.0, 1.0, 1.2, self.pal.fg, 0.35);
+            self.text(name, Font::Body, Rect::new(b.x + 46.0, b.y + 5.0, 118.0, 18.0), if on { 1.0 } else { 0.8 });
+            self.text(&c.to_string(), Font::Small, Rect::new(b.x + 46.0, b.y + 22.0, 118.0, 16.0), 0.55);
+            self.hits.push((b, Do::Part(p)));
+        }
+        let c = *self.s.part.of(&mut m);
+        // Greys have no hue and black has no saturation, so remember those as they were.
+        if Hex::from(Rgb::from_hsv(self.s.hsv)) != c {
+            self.s.hsv = c.rgb().hsv();
+        }
+        let [h, s, v] = self.s.hsv;
+        let sq = Rect::new(r.x + 200.0, r.y + 14.0, WIDE - 214.0, 112.0);
+        self.g.gradient(sq, 10.0, "square", (48, 48), &[Rgb(h, 0.0, 0.0)], 1.0, |u, w| (Rgb::from_hsv([h, u, 1.0 - w]), 1.0));
+        self.hits.push((sq, Do::Square(sq)));
+        self.knob(sq.x + sq.w * s, sq.y + sq.h * (1.0 - v), c.rgb());
+        let bar = Rect::new(sq.x, sq.y + sq.h + 14.0, sq.w, 14.0);
+        self.g.gradient(bar, 7.0, "hue", (96, 1), &[], 1.0, |u, _| (Rgb::from_hsv([u, 0.85, 1.0]), 1.0));
+        self.hits.push((Rect { y: bar.y - 5.0, h: bar.h + 10.0, ..bar }, Do::Hue(bar)));
+        self.knob(bar.x + bar.w * h, bar.centre().1, Rgb::from_hsv([h, 0.85, 1.0]));
+
+        let line = r.y + 172.0;
+        let f = Rect::new(r.x + 14.0, line, 168.0, 32.0);
+        let open = self.s.typed.is_some();
+        self.g.fill(f, 10.0, self.pal.fg, if self.hot(f) || open { 0.12 } else { 0.07 });
+        if open {
+            self.g.frame_line(f, 10.0, 1.5, self.pal.accent, 1.0);
+        }
+        let shown = self.s.typed.as_ref().map_or_else(|| c.to_string(), |t| format!("#{t}|"));
+        self.text(&shown, Font::Pill, Rect { x: f.x + 12.0, w: 90.0, ..f }, 0.95);
+        self.g.text(if open { "" } else { "Type" }, Font::Small, Rect { w: f.w - 12.0, ..f }, self.pal.fg, 0.5, Align::Right);
+        self.hits.push((f, Do::Type));
+        let mut x = r.x + r.w - 14.0;
+        let room = self.i.cfg.mixes.len() < MAX_MIXES;
+        for (s, a) in [("Paste code", Do::Paste), ("Copy code", Do::Copy), (if room { "Save this one" } else { "Saved list is full" }, Do::Keep)] {
+            let w = self.g.text_width(s, Font::Button) + 28.0;
+            x -= w;
+            self.button(Rect::new(x, line, w, 32.0), s, a);
+            x -= 8.0;
+        }
+        *y += r.h + 14.0;
+    }
+
+    fn knob(&self, x: f32, y: f32, c: Rgb) {
+        self.g.dot(x, y, 10.0, Rgb(0.0, 0.0, 0.0), 0.22);
+        self.g.dot(x, y, 9.0, Rgb(1.0, 1.0, 1.0), 1.0);
+        self.g.dot(x, y, 6.5, c, 1.0);
+    }
+}
+
+const NEWS: &str = "https://github.com/ox1d3x3/flowisland/releases/latest";
+
+/// Clips drawing to `r`, handing the whole pen on.
+fn clipped(p: &mut Pen, r: Rect, f: impl FnOnce(&mut Pen)) {
+    p.g.push_clip(r);
+    f(p);
+    p.g.pop_clip();
+}
+
+fn slot(y: f32, n: usize) -> Rect {
+    let gap = (WIDE - 4.0 * TILE.0) / 3.0;
+    Rect::new(X + (n % 4) as f32 * (TILE.0 + gap), y + (n / 4) as f32 * (TILE.1 + 10.0), TILE.0, TILE.1)
+}
+
+fn device(d: &Device, c: &Config) -> Row {
+    let level = d.battery.map_or("Shares no level".to_string(), |b| format!("{b}%{}", if d.charging { ", charging" } else { "" }));
+    let about = if d.link == Link::Off { format!("Not connected, last seen at {level}") } else { level };
+    let ctl = if d.battery.is_some() { Ctl::Switch(!c.hidden_devices.contains(&d.id), Do::Device(d.id.clone())) } else { Ctl::Nothing };
+    Row { on: c.island_batteries, ..row(d.name.clone(), about, ctl) }
+}
+
+/// The picture beside a page's name.
+fn sign(g: &Gfx, t: Tab, x: f32, y: f32, c: Rgb, a: f32) {
+    let w = 1.6;
+    match t {
+        Tab::Themes => {
+            g.ring(x, y, 7.5, 1.0, w, c, a);
+            for (dx, dy) in [(-3.0, -1.5), (0.5, -3.8), (3.6, -0.8)] {
+                g.dot(x + dx, y + dy, 1.4, c, a);
+            }
+            g.dot(x - 0.4, y + 3.4, 1.9, c, a);
+        }
+        Tab::Island => {
+            g.frame_line(Rect::new(x - 8.0, y - 4.5, 16.0, 9.0), 4.5, w, c, a);
+            g.dot(x + 3.6, y, 1.6, c, a);
+        }
+        Tab::Behaviour => g.path(&[(x - 4.5, y - 7.0), (x - 4.5, y + 5.0), (x - 1.4, y + 2.2), (x + 0.8, y + 7.0), (x + 3.0, y + 6.0), (x + 0.9, y + 1.4), (x + 5.0, y + 1.2), (x - 4.5, y - 7.0)], w, c, a),
+        Tab::Alerts => {
+            g.path(&[(x - 7.0, y + 4.0), (x - 4.8, y + 1.0), (x - 4.8, y - 2.0), (x - 2.6, y - 5.6), (x, y - 6.6), (x + 2.6, y - 5.6), (x + 4.8, y - 2.0), (x + 4.8, y + 1.0), (x + 7.0, y + 4.0), (x - 7.0, y + 4.0)], w, c, a);
+            g.line(&[(x - 1.6, y + 6.8), (x + 1.6, y + 6.8)], w, c, a);
+        }
+        Tab::Devices => {
+            g.frame_line(Rect::new(x - 5.0, y - 7.5, 10.0, 15.0), 5.0, w, c, a);
+            g.line(&[(x, y - 4.4), (x, y - 1.6)], w, c, a);
+        }
+        Tab::Advanced => {
+            for (dy, dx) in [(-4.6, 2.6), (0.0, -3.0), (4.6, 1.0)] {
+                g.line(&[(x - 7.5, y + dy), (x + 7.5, y + dy)], w, c, a);
+                g.dot(x + dx, y + dy, 2.5, c, a);
+            }
+        }
+        Tab::About => {
+            g.path(&[(x, y - 7.0), (x, y + 2.4)], w, c, a);
+            g.path(&[(x - 3.6, y - 1.0), (x, y + 2.6), (x + 3.6, y - 1.0)], w, c, a);
+            g.path(&[(x - 7.0, y + 3.4), (x - 7.0, y + 6.6), (x + 7.0, y + 6.6), (x + 7.0, y + 3.4)], w, c, a);
+        }
+    }
+}

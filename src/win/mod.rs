@@ -11,6 +11,7 @@ mod notify;
 mod pages;
 mod pnp;
 mod screen;
+mod settings;
 mod shell;
 mod system;
 mod update;
