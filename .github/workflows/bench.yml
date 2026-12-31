@@ -1,0 +1,26 @@
+name: Bench
+on: {push: {branches: ['bench/**']}}
+permissions: {contents: read}
+jobs:
+  quick:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --locked --release
+      - shell: pwsh
+        run: |
+          python -m pip install --quiet pillow
+          python -c "import ctypes; ctypes.windll.user32.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 0)"
+          $cfg = "$env:LOCALAPPDATA/FlowIsland/settings.json"
+          mkdir "$env:LOCALAPPDATA/FlowIsland" -Force | Out-Null
+          foreach ($mode in '--demo --calm ', '') {
+            Set-Content $cfg '{"welcomed":true,"notch":true,"idle":"Bright","minimise_fullscreen":true,"load":true,"scale_percent":115}'
+            Write-Output "=== mode $mode"
+            $p = Start-Process target/release/FlowIsland.exe -ArgumentList "$($mode)--settings --seconds 110" -PassThru
+            python tools/feel.py
+            $p.Refresh(); "exited $($p.HasExited)"
+            $p.WaitForExit(120000) | Out-Null
+          }
+          python -c "from PIL import Image; import base64; Image.open('feel.png').convert('RGB').resize((440,305)).save('f.jpg'); print('picture feel', base64.b64encode(open('f.jpg','rb').read()).decode())"
+          Get-Content "$env:LOCALAPPDATA/FlowIsland/log.txt" -Tail 40
+          exit 0
