@@ -32,7 +32,7 @@ k = u.GetDpiForWindow(u.FindWindowW("FlowIslandWindow", None)) / 96
 from PIL import ImageGrab
 import io, base64
 def pic(n):
-    i=ImageGrab.grab().convert('RGB'); w=i.width; i=i.crop((w//2-350,0,w//2+350,220)); b=io.BytesIO(); i.save(b,'JPEG',quality=60); print('picture', n, base64.b64encode(b.getvalue()).decode())
+    i=ImageGrab.grab().convert('RGB'); i=i.resize((i.width*2//3,i.height*2//3)); b=io.BytesIO(); i.save(b,'JPEG',quality=40); print('picture', n, base64.b64encode(b.getvalue()).decode())
 pic('one')
 click(u.GetSystemMetrics(0) / 2 - 125 * k, 136 * k)
 pic('two')
