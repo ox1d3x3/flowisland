@@ -1,0 +1,17 @@
+name: bench
+on: { push: { branches: ['bench/**'] } }
+jobs:
+  b:
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v7
+      - shell: powershell
+        run: |
+          [Environment]::OSVersion.VersionString
+          runas /trustlevel:0x20000 "powershell -NoProfile -ExecutionPolicy Bypass -File $PWD\tools\store.ps1 $PWD\plain.txt"
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools\store.ps1 "$PWD\admin.txt"
+          Start-Sleep 5
+          Get-Content admin.txt | % { "A> $_" }
+          Get-Content plain.txt | % { "P> $_" }
+          Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-WindowsUpdateClient'} -MaxEvents 12 -ErrorAction SilentlyContinue | % { "E> $($_.TimeCreated) $($_.Id) $($_.Message.Substring(0,[Math]::Min(150,$_.Message.Length)))" }
+          exit 0
