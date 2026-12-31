@@ -140,6 +140,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 - [Keyboard shortcuts](#keyboard-shortcuts) that work in every app, with keys of your choice.
 - Timers of 5, 15, 25 and 45 minutes, shown beside music when both run.
 - Laptop battery and charging messages.
+- **Downloads**: name, size so far and speed while a browser saves to your Downloads folder, and a message to click once a file is complete.
 - **How busy the PC is**: processor, graphics, memory and network over the last minute, room on the drive and time since the start. The load can stay on the closed island.
 - **Microphone and camera**: a message when an app begins to use one, and an orange or green dot for as long as it does. The open island names the app.
 - Can slip away while a game, video or presentation is full screen.
@@ -201,7 +202,7 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 | | When idle | Stays bright, Dims, Hides; after 5 to 120 seconds; how bright | Dims to 42% after 20 seconds |
 | | Minimise in full screen | On or off | Off |
 | | Start with Windows | On or off | Off |
-| **Alerts** | Notification sound, volume changes, apps using the microphone or camera, devices connecting | On or off | On |
+| **Alerts** | Notification sound, volume changes, apps using the microphone or camera, downloads, devices connecting | On or off | On |
 | | Warn when a battery is below | Never, or 5% to 50% | 20% |
 | **Apps** | A rule for each app that has sent something | Smart, Always show, Silent, Block | Smart |
 | **Quiet hours** | Quiet now | On or off | Off |
@@ -293,8 +294,7 @@ Notifications are kept in memory only. The settings file holds your choices, the
 
 ## Roadmap
 
-1. Download progress
-2. A shelf to keep files at hand
+1. A shelf to keep files at hand
 
 ## Build from source
 
