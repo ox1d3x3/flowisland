@@ -341,6 +341,10 @@ mod logitech {
     use super::*;
 
     const DPI: u16 = 0x2201;
+    /// Of newer gaming mice, with an axis and a lift-off height more.
+    const DPI_TWO: u16 = 0x2202;
+    const TWO_AXES: u8 = 1;
+    const LIFT: u8 = 2;
     const RATE: u16 = 0x8060;
     const FAST: u16 = 0x8061;
     const ONBOARD: u16 = 0x8100;
@@ -349,7 +353,7 @@ mod logitech {
 
     /// Every value the sensor can do, from the packed list: single ones, or "from, step, to".
     pub fn values(b: &[u8]) -> Vec<u16> {
-        let words: Vec<u16> = b.get(1..).unwrap_or(&[]).chunks_exact(2).map(|w| u16::from_be_bytes([w[0], w[1]])).take_while(|w| *w != 0).collect();
+        let words: Vec<u16> = b.chunks_exact(2).map(|w| u16::from_be_bytes([w[0], w[1]])).take_while(|w| *w != 0).collect();
         let mut out: Vec<u16> = Vec::new();
         let mut i = 0;
         while i < words.len() {
@@ -365,6 +369,58 @@ mod logitech {
             i += 1;
         }
         out
+    }
+
+    /// Where the DPI is kept: the feature's place, and whether it is the newer one.
+    struct Dots {
+        f: u8,
+        two: bool,
+    }
+
+    impl Dots {
+        fn find(p: &mut dyn Port, d: u8) -> Option<Dots> {
+            match feature(p, d, DPI_TWO) {
+                Some(f) => Some(Dots { f, two: true }),
+                None => feature(p, d, DPI).map(|f| Dots { f, two: false }),
+            }
+        }
+
+        fn can(&self, p: &mut dyn Port, d: u8) -> Vec<u16> {
+            if !self.two {
+                return hidpp(p, d, self.f, 1, &[0]).map(|a| values(&a[1..])).unwrap_or_default();
+            }
+            let mut all = Vec::new();
+            for page in 0..16 {
+                match hidpp(p, d, self.f, 2, &[0, 0, page]) {
+                    Some(a) if a.len() >= 16 && a[..3] == [0, 0, page] => all.extend_from_slice(&a[3..16]),
+                    _ => return vec![],
+                }
+                if all.chunks_exact(2).any(|w| w == [0, 0]) {
+                    break;
+                }
+            }
+            values(&all)
+        }
+
+        fn now(&self, p: &mut dyn Port, d: u8) -> Option<u16> {
+            let a = hidpp(p, d, self.f, if self.two { 5 } else { 2 }, &[0])?;
+            Some(u16::from_be_bytes([a[1], a[2]])).filter(|n| *n > 0)
+        }
+
+        fn put(&self, p: &mut dyn Port, d: u8, to: u16) -> Option<()> {
+            let b = to.to_be_bytes();
+            if self.two {
+                // One order holds both axes and the height. What the mouse can't do has to stay zero,
+                // and the height as it is.
+                let can = hidpp(p, d, self.f, 1, &[0])?[2];
+                let height = if can & LIFT != 0 { *hidpp(p, d, self.f, 5, &[0])?.get(9)? } else { 0 };
+                let up = if can & TWO_AXES != 0 { b } else { [0, 0] };
+                hidpp(p, d, self.f, 6, &[0, b[0], b[1], up[0], up[1], height])?;
+            } else {
+                hidpp(p, d, self.f, 3, &[0, b[0], b[1]])?;
+            }
+            (self.now(p, d)? == to).then_some(())
+        }
     }
 
     /// The numbers of the profiles that are switched on in the mouse.
@@ -402,10 +458,9 @@ mod logitech {
         if let Some((all, now)) = rate(p, d) {
             offer_rates(&mut s, |hz| all.contains(&hz), Some(now));
         }
-        if let Some(f) = feature(p, d, DPI) {
-            let can = hidpp(p, d, f, 1, &[0]).map(|a| values(&a)).unwrap_or_default();
-            let now = hidpp(p, d, f, 2, &[0]).map(|a| u16::from_be_bytes([a[1], a[2]]));
-            if let Some(now) = now.filter(|n| *n > 0) {
+        if let Some(dots) = Dots::find(p, d) {
+            let can = dots.can(p, d);
+            if let Some(now) = dots.now(p, d) {
                 offer_common(&mut s, now, |v| can.contains(&v));
                 offer_steps(&mut s);
             }
@@ -449,21 +504,19 @@ mod logitech {
                 (rate(p, d)?.1 == hz).then_some(())
             }
             Topic::Dpi | Topic::DpiStep => {
-                let f = feature(p, d, DPI)?;
-                let can = values(&hidpp(p, d, f, 1, &[0])?);
+                let dots = Dots::find(p, d)?;
+                let can = dots.can(p, d);
                 let to = if topic == Topic::Dpi {
                     labelled(&read(p, d)?, topic, n)?
                 } else {
-                    let a = hidpp(p, d, f, 2, &[0])?;
-                    let want = u16::from_be_bytes([a[1], a[2]]) as i32 + STEPS.get(n as usize)?;
+                    let want = dots.now(p, d)? as i32 + STEPS.get(n as usize)?;
                     *can.iter().min_by_key(|v| (**v as i32 - want).abs())?
                 };
                 if !can.contains(&to) {
                     return None;
                 }
                 take_over(p, d)?;
-                let b = to.to_be_bytes();
-                hidpp(p, d, f, 3, &[0, b[0], b[1]]).map(|_| ())
+                dots.put(p, d, to)
             }
             _ => None,
         }
@@ -647,16 +700,22 @@ mod tests {
         profile: u8,
         ms: u8,
         dpi: u16,
+        two: bool,
         out: VecDeque<Vec<u8>>,
     }
     impl Port for Logi {
         fn send(&mut self, f: &[u8]) -> bool {
             let (index, call, a) = (f[2], f[3] >> 4, &f[4..]);
             let r: Vec<u8> = match (index, call) {
-                (0, 0) => vec![match [a[0], a[1]] { [0x22, 1] => 5, [0x80, 0x60] => 6, [0x81, 0] => 7, _ => 0 }, 0, 0],
+                (0, 0) => vec![match [a[0], a[1]] { [0x22, 1] if !self.two => 5, [0x22, 2] if self.two => 8, [0x80, 0x60] => 6, [0x81, 0] => 7, _ => 0 }, 0, 0],
                 (5, 1) => vec![0, 0, 100, 0xe0, 50, 0x64, 0x32, 0, 0],
                 (5, 2) => [&[0][..], &self.dpi.to_be_bytes()[..], &[3, 32][..]].concat(),
                 (5, 3) => { self.dpi = u16::from_be_bytes([a[1], a[2]]); vec![0, 0, 0] }
+                (8, 1) => vec![0, 5, 0x03, 0],
+                (8, 2) if a[2] == 0 => vec![0, 0, 0, 0, 100, 0xe0, 50, 0x07, 0xd0, 0xe0, 100, 0x27, 0x10, 0xe0, 200, 0xac],
+                (8, 2) => vec![0, 0, 1, 0x44, 0, 0],
+                (8, 5) => [&[0][..], &self.dpi.to_be_bytes()[..], &[3, 32, 3, 32, 3, 32, 2][..]].concat(),
+                (8, 6) => { assert_eq!((a[1..3].to_vec(), a[5]), (a[3..5].to_vec(), 2)); self.dpi = u16::from_be_bytes([a[1], a[2]]); vec![0, 0, 0] }
                 (6, 0) => vec![0x8b, 0, 0],
                 (6, 1) => vec![self.ms, 0, 0],
                 (6, 2) if self.mode == 1 => return { self.out.push_back(vec![0x11, f[1], 0xff, f[2], f[3], 2, 0]); true },
@@ -684,7 +743,7 @@ mod tests {
     #[test]
     fn logitech() {
         let g = Gear::Logitech { device: 1 };
-        let mut m = Logi { mode: 1, profile: 1, ms: 1, dpi: 1600, out: VecDeque::new() };
+        let mut m = Logi { mode: 1, profile: 1, ms: 1, dpi: 1600, two: false, out: VecDeque::new() };
         let s = g.read(&mut m).unwrap();
         assert_eq!(shown(&s, Topic::Profile), (["1", "2", "Custom"].map(String::from).to_vec(), Some(1)));
         assert_eq!(shown(&s, Topic::Rate), (["125", "250", "500", "1K"].map(String::from).to_vec(), Some(3)));
@@ -696,6 +755,10 @@ mod tests {
         assert_eq!((shown(&s, Topic::Profile).1, shown(&s, Topic::Dpi).0[1].as_str()), (Some(0xff), "850"));
         assert!(g.set(&mut m, Set::Pick(Topic::Profile, 2)) && (m.mode, m.profile) == (1, 2));
         assert!(!g.set(&mut m, Set::Pick(Topic::Profile, 3)) && !g.set(&mut m, Set::Pick(Topic::Rate, 6)));
-        assert_eq!(logitech::values(&[0, 1, 144, 3, 32, 6, 64, 0, 0]), [400, 800, 1600]);
+        // A newer one, whose list goes over two answers.
+        let mut m = Logi { two: true, mode: 1, dpi: 1600, ..m };
+        assert_eq!(shown(&g.read(&mut m).unwrap(), Topic::Dpi).0, ["400", "800", "1200", "1600", "2400", "3200"]);
+        assert!(g.set(&mut m, Set::Pick(Topic::Dpi, 5)) && (m.mode, m.dpi) == (2, 3200) && g.set(&mut m, Set::Pick(Topic::DpiStep, 3)) && m.dpi == 3300);
+        assert_eq!(logitech::values(&[1, 144, 3, 32, 6, 64, 0, 0]), [400, 800, 1600]);
     }
 }
