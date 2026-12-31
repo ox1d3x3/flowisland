@@ -95,7 +95,7 @@ fn look(base: &str, failed: &str, ui: &Ui) -> Res<UpdateNews> {
         }
         let tell = |part: Option<f32>, failed: bool| {
             let id = "FlowIsland".to_string();
-            let job = part.map(|p| Job { id: id.clone(), name: format!("FlowIsland {}", m.version), source: Source::FlowIsland, part: Some(p) });
+            let job = part.map(|p| Job { id: id.clone(), name: format!("FlowIsland {}", m.version), source: Source::FlowIsland, part: Some(p), got: None });
             ui.send(Msg::Installs(Source::FlowIsland, job.into_iter().collect(), if failed { vec![(id, End::Failed)] } else { vec![] }));
         };
         let told = Cell::new(Instant::now());

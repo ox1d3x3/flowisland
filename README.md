@@ -141,7 +141,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 - Timers of 5, 15, 25 and 45 minutes, shown beside music when both run.
 - Laptop battery and charging messages.
 - **File shelf**: drag files onto the island, and out again wherever you need them. They stay where they are on your PC.
-- **Downloads**: name, size so far and speed while a browser saves to your Downloads folder, and a message to click once a file is complete.
+- **Downloads**: while a browser saves to your Downloads folder, a bubble beside the island shows how much has arrived. Music and everything else stay on the island. Point at it for the name, and click it once the file is complete to find it in its folder.
 - **App and Windows updates**: a bubble pulls away from the island and shows how far they are, while the island carries on as usual. Microsoft Store apps and FlowIsland's own updates show a percentage. Windows and driver updates only show that they are under way, because Windows tells no more.
 - **How busy the PC is**: processor, graphics, memory and network over the last minute, room on the drive and time since the start. Any of these can stay on the closed island.
 - **Microphone and camera**: a message when an app begins to use one, and an orange or green dot for as long as it does. The open island names the app.
@@ -165,7 +165,8 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 | Swipe sideways, or press the cross | Dismiss it |
 | Press the moon beside **Notifications** | Hold pop-ups back, or let them come again |
 | Right-click a notification | Choose a rule for its app |
-| Right-click the island or tray icon | Settings, Sound, sound profiles, the switches you use most, and Quit |
+| Right-click the island, or press the sliders at its top right | Open Settings |
+| Click the icon beside the clock | A short menu: Settings, Sound, sound profiles, the switches you use most, and Quit |
 
 ### Keyboard shortcuts
 

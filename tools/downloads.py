@@ -36,7 +36,7 @@ def wide(a, b):
 
 
 part, whole = folder / "FlowIsland test.bin.crdownload", folder / "FlowIsland test.bin"
-p = subprocess.Popen([exe, "--seconds", "20"])
+p = subprocess.Popen([exe, "--seconds", "24"])
 time.sleep(5)
 idle = look()
 with open(part, "wb") as f:
@@ -49,7 +49,7 @@ part.rename(whole)
 time.sleep(1.6)
 done = look("downloaded")
 green = sum(abs(r - 77) < 9 and abs(g - 217) < 9 and abs(b - 115) < 9 for r, g, b in done.getdata())
-time.sleep(7)
+time.sleep(9)
 after = look()
 whole.unlink()
 p.wait(30)

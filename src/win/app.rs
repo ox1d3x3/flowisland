@@ -7,7 +7,6 @@ use crate::core::audio::{Audio, Channel, Level, Profile, MAX_PROFILES};
 use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
 use crate::core::device::{Class, Device, Event, Link};
-use crate::core::downloads::Done;
 use crate::core::progress::{End, Job, Source as From};
 use crate::core::history::History;
 use crate::core::headset::{Brand, Choice, Power, Powers, State, Status, Switch, Topic};
@@ -61,6 +60,8 @@ pub enum Ev {
     /// Notches, and whether Shift is held.
     Wheel(f32, bool),
     Middle,
+    Right,
+    /// The icon beside the clock.
     Menu,
     Tick,
     Deadline,
@@ -75,6 +76,21 @@ pub enum Ev {
     Panel(settings::Ev),
     /// A keyboard shortcut, by its place in `Hotkey::ALL`.
     Hotkey(usize),
+}
+
+impl Ev {
+    fn name(&self) -> &'static str {
+        match self {
+            Ev::Move(..) | Ev::Leave => "the pointer",
+            Ev::Down(..) | Ev::Up(..) | Ev::LostCapture | Ev::Wheel(..) | Ev::Middle | Ev::Right | Ev::Menu => "a button",
+            Ev::Tick => "the tick",
+            Ev::Deadline => "the deadline",
+            Ev::Wake => "news",
+            Ev::Display | Ev::Lit(_) | Ev::Taskbar | Ev::Colour | Ev::Hardware | Ev::Woke => "a change of Windows",
+            Ev::Panel(_) => "the settings window",
+            Ev::Hotkey(_) => "a shortcut",
+        }
+    }
 }
 
 thread_local! {
@@ -104,7 +120,7 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             unsafe { let _ = ReleaseCapture(); }
         }
         WM_CAPTURECHANGED => push(Ev::LostCapture),
-        WM_RBUTTONUP => push(Ev::Menu),
+        WM_RBUTTONUP => push(Ev::Right),
         WM_MOUSEWHEEL => push(Ev::Wheel((wp.0 >> 16 & 0xffff) as i16 as f32 / 120.0, wp.0 & 4 != 0)),
         WM_MBUTTONUP => push(Ev::Middle),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
@@ -210,6 +226,9 @@ struct App {
     /// Since when a sample of it runs.
     sample: Option<f64>,
     installs: Option<Sender<installs::Cmd>>,
+    /// Looks for full screen, and whether it still owes an answer.
+    covers: Option<Sender<(isize, isize)>>,
+    covers_asked: bool,
     quieter: Option<Sender<quiet::Cmd>>,
     /// Windows' Do not disturb, where it is known, and when that was looked up.
     quiet: Option<String>,
@@ -414,7 +433,7 @@ impl App {
         let mut app = Self {
             hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
-            bubble: Spring::new(0.0, 0.45, 0.25), pod: Spring::new(0.0, 0.8, 0.3), pod_w: Spring::new(34.0, 0.4, 0.1), hangs: true, aside: false, sample: None, installs: None, quieter: None, quiet: None, quiet_at: f64::MIN, quiet_look: 0.0, content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
+            bubble: Spring::new(0.0, 0.45, 0.25), pod: Spring::new(0.0, 0.8, 0.3), pod_w: Spring::new(34.0, 0.4, 0.1), hangs: true, aside: false, sample: None, installs: None, covers: None, covers_asked: false, quieter: None, quiet: None, quiet_at: f64::MIN, quiet_look: 0.0, content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
             tone: Spring::new(back.is_light() as u8 as f32, 0.45, 0.0), back, second: accent,
             vol: Spring::new(0.0, 0.22, 0.0), beat: f32::NAN, peak: Default::default(), metering: false, ghost: (0.0, Rect::default()), side: 0.0, turned: 0.0, animate: shell::animations(),
@@ -461,7 +480,8 @@ impl App {
             Ev::LostCapture => "island: mouse given back".into(),
             Ev::Wheel(d, _) => format!("island: wheel {d:.1}"),
             Ev::Middle => "island: middle button".into(),
-            Ev::Menu => "island: menu".into(),
+            Ev::Right => "island: right button".into(),
+            Ev::Menu => "icon: menu".into(),
             Ev::Deadline => "time is up".into(),
             Ev::Display => "display or settings of Windows changed".into(),
             Ev::Colour => "colour of Windows changed".into(),
@@ -642,6 +662,7 @@ impl App {
                     self.act(Act::Mute(Channel::Out));
                 }
             }
+            Ev::Right => self.right(),
             Ev::Menu => self.menu(),
             Ev::Tick => self.tick(),
             Ev::Deadline => self.dirty = true,
@@ -681,7 +702,8 @@ impl App {
 
     fn msg(&mut self, m: Msg) {
         let t = now();
-        trace::note(|| format!("news: {}", m.name()));
+        // Whether an app covers the display is asked every second.
+        trace::note(|| if matches!(m, Msg::Full(f) if f == self.full) { String::new() } else { format!("news: {}", m.name()) });
         match m {
             Msg::Notices(list) => {
                 self.hush();
@@ -783,12 +805,14 @@ impl App {
             Msg::Stats(r) => self.st.stats.push(r, t),
             Msg::Files(all) => {
                 let done = self.st.downloads.sync(if self.cfg.downloads { &all } else { &[] }, t);
-                if let Some(d) = done.into_iter().next_back() {
-                    self.st.show_hud(Hud::Downloaded(d), t);
-                }
-                if !self.st.downloads.list.is_empty() {
+                let mut jobs: Vec<Job> = self.st.downloads.active(t).into_iter().map(|d| Job { id: d.file.clone(), name: d.title().into(), source: From::Browser, part: None, got: Some(d.got) }).collect();
+                jobs.reverse(); // The last is the one to be named, and that is the fastest.
+                // Called off, or paused, unless the file is there now.
+                let ends: Vec<_> = self.st.progress.list.iter().filter(|j| j.source == From::Browser && !done.iter().any(|d| d.name == j.name)).map(|j| (j.id.clone(), End::Halted)).collect();
+                if !jobs.is_empty() || !ends.is_empty() || !done.is_empty() {
                     self.active_at = t;
                 }
+                self.st.progress.sync(From::Browser, jobs, &ends, t);
             }
             Msg::Quiet(now, asked) => {
                 let first = self.quiet_at == f64::MIN;
@@ -808,6 +832,10 @@ impl App {
                     shell::open("ms-settings:notifications".into());
                 }
                 self.quiet = now;
+            }
+            Msg::Full(full) => {
+                self.covers_asked = false;
+                self.covered(full && self.cfg.minimise_fullscreen);
             }
             Msg::Installs(from, list, ends) => {
                 trace::note(|| format!("installing: {from:?}, {} under way, {} ended otherwise", list.len(), ends.len()));
@@ -1119,7 +1147,7 @@ impl App {
                 self.st.open_group = None;
                 self.left_at = t;
             }
-            Act::Menu => self.menu(),
+            Act::Settings => self.open_settings(),
             Act::Open(id) => {
                 if let Some(n) = self.st.notice(id) {
                     shell::open_app(&n.raw.app_id.clone());
@@ -1221,7 +1249,7 @@ impl App {
                         p.turn(settings::Tab::About);
                     }
                 }
-                From::Sample => {}
+                From::Browser | From::Sample => {}
             },
             Act::CancelTimer => self.st.timer_end = None,
             Act::ClearAll => {
@@ -1304,6 +1332,15 @@ impl App {
         self.scroll.snap(0.0);
     }
 
+    /// An app covers the whole display, or no longer does.
+    fn covered(&mut self, full: bool) {
+        if full != self.full {
+            self.full = full;
+            self.st.expanded &= !full;
+            self.wake_up();
+        }
+    }
+
     fn tick(&mut self) {
         let t = now();
         self.hush();
@@ -1326,11 +1363,10 @@ impl App {
                 self.dirty = true;
             }
         }
-        let full = self.cfg.minimise_fullscreen && shell::fullscreen_on(self.hwnd, self.monitor);
-        if full != self.full {
-            self.full = full;
-            self.st.expanded &= !full;
-            self.wake_up();
+        if !self.cfg.minimise_fullscreen {
+            self.covered(false);
+        } else if let Some(c) = self.covers.as_ref().filter(|_| !self.covers_asked) {
+            self.covers_asked = c.send((self.hwnd.0 as isize, self.monitor.0 as isize)).is_ok();
         }
         // Another topmost window may have covered the island.
         let f = unsafe { GetForegroundWindow() }.0 as isize;
@@ -1462,7 +1498,7 @@ impl App {
         self.st.progress.tidy(t);
         if let Some(from) = self.sample {
             let part = ((t - from) / 9.0) as f32;
-            let job = Job { id: "sample".into(), name: "Sample app".into(), source: From::Sample, part: Some(part) };
+            let job = Job { id: "sample".into(), name: "Sample app".into(), source: From::Sample, part: Some(part), got: None };
             self.st.progress.sync(From::Sample, if part < 1.0 { vec![job] } else { vec![] }, &[], t);
             self.sample = self.sample.filter(|_| part < 1.0);
         }
@@ -1801,21 +1837,8 @@ impl App {
         let c = &self.cfg;
         // Headsets whose settings can be changed.
         let sets: Vec<(String, String)> = self.st.devices.present().filter(|d| d.brand.is_some()).take(10).map(|d| (d.id.clone(), d.name.replace('&', "&&"))).collect();
-        // The app whose notification is under the pointer.
-        let id = self.pointer.and_then(|p| self.hit(p)).and_then(|h| match &h.act {
-            Act::Open(id) => Some(*id),
-            Act::Dismiss(ids) => ids.first().copied(),
-            Act::Group(app) => self.st.notices.iter().find(|n| n.raw.app_id == *app).map(|n| n.raw.id),
-            _ => None,
-        });
-        let app = id.and_then(|id| self.st.notice(id)).map(|n| (n.raw.app_id.clone(), n.raw.app.clone()));
         let mut m: Vec<Entry> = vec![];
         let item = |m: &mut Vec<Entry>, id: usize, s: &str, on: bool| m.push(Entry::Item(id, s.into(), on));
-        if let Some((id, name)) = &app {
-            let sub = Rule::ALL.iter().enumerate().map(|(i, (s, r))| Entry::Item(200 + i, s.to_string(), c.apps.rule(id) == *r)).collect();
-            m.push(Entry::More(format!("From {}", name.replace('&', "&&")), sub));
-            m.push(Entry::Line);
-        }
         item(&mut m, 2, "Settings…", false);
         item(&mut m, 13, "Sound…", false);
         item(&mut m, 14, "This PC…", false);
@@ -1848,11 +1871,31 @@ impl App {
             _ => item(&mut m, 81, "Check for updates", false),
         }
         item(&mut m, 12, "Quit", false);
+        self.offer(ui, m, Offer { sets: sets.into_iter().map(|s| s.0).collect(), app: None });
+    }
+
+    /// The right button: on a notification, how its app should be treated. Anywhere else, the settings.
+    fn right(&mut self) {
+        let id = self.pointer.and_then(|p| self.hit(p)).and_then(|h| match &h.act {
+            Act::Open(id) => Some(*id),
+            Act::Dismiss(ids) => ids.first().copied(),
+            Act::Group(app) => self.st.notices.iter().find(|n| n.raw.app_id == *app).map(|n| n.raw.id),
+            _ => None,
+        });
+        let app = id.and_then(|id| self.st.notice(id)).map(|n| (n.raw.app_id.clone(), n.raw.app.clone()));
+        let Some((id, name)) = app else { return self.open_settings() };
+        let Some(ui) = self.ui.clone().filter(|_| self.menu.is_none()) else { return };
+        let mut m = vec![Entry::Item(204, format!("From {}", name.replace('&', "&&")), false), Entry::Line];
+        m.extend(Rule::ALL.iter().enumerate().map(|(i, (s, r))| Entry::Item(200 + i, s.to_string(), self.cfg.apps.rule(&id) == *r)));
+        self.offer(ui, m, Offer { sets: vec![], app: Some((id, name)) });
+    }
+
+    fn offer(&mut self, ui: Ui, m: Vec<Entry>, o: Offer) {
         let mut p = POINT::default();
         unsafe { let _ = GetCursorPos(&mut p); }
         // A menu holds its thread until it closes. On one of its own, the island keeps moving.
         std::thread::spawn(move || ui.send(Msg::Menu(track(&m, p))));
-        self.menu = Some(Offer { sets: sets.into_iter().map(|s| s.0).collect(), app });
+        self.menu = Some(o);
     }
 
     /// Does what was chosen in the menu.
@@ -1860,6 +1903,13 @@ impl App {
         let set = |f| Do::Flag(f);
         self.change(match n {
             2 => return self.open_settings(),
+            204 => {
+                self.open_settings();
+                if let Some(p) = &mut self.panel {
+                    p.turn(settings::Tab::Apps);
+                }
+                return;
+            }
             7 => set(Flag::Fullscreen),
             12 => {
                 let how = if self.cfg.auto_update { Leave::Install } else { Leave::Nothing };
@@ -2477,6 +2527,7 @@ pub fn run() -> Result<()> {
         let quiet = quiet::start(ui.clone());
         let _ = quiet.send(quiet::Cmd::Look);
         app.quieter = Some(quiet);
+        app.covers = Some(shell::fullscreen(ui.clone()));
         app.stats = Some(stats::start(ui.clone()));
         app.devices = Some(devices::start(ui.clone(), app.cfg.devices));
         // Windows may ask whether it can share the place: not on top of the first card.
@@ -2537,7 +2588,7 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
     let mut m = MSG::default();
     let mut moving = true;
     let mut film = Film::default();
-    let mut drawn = 0.0;
+    let (mut drawn, mut previewed) = (0.0, 0.0);
     watch::start();
     // Pictures are due every few milliseconds, also while a game keeps the processor busy.
     unsafe { let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL); }
@@ -2585,7 +2636,11 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
         }
         watch::at(watch::EVENTS);
         while let Some(e) = next_event() {
+            let (from, what) = (now(), if trace::on() { e.name() } else { "" });
             app.on(e);
+            if !what.is_empty() && now() - from > 0.012 {
+                trace::note(|| format!("slow: {what} took {:.0} ms", 1000.0 * (now() - from)));
+            }
         }
         if end.is_some_and(|e| now() > e) {
             film.tell(app, true);
@@ -2607,7 +2662,9 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
             app.draw();
             film.shot(t, now() - t, moving);
             // Its preview follows the island, but not the beat of the music.
-            if let Some(p) = app.panel.as_mut().filter(|_| moving || !app.bars_on) {
+            // Sixty times a second is plenty there, and leaves the time to the island.
+            if let Some(p) = app.panel.as_mut().filter(|_| if moving { t - previewed > 0.0155 } else { !app.bars_on }) {
+                previewed = t;
                 p.refresh();
             }
         }
@@ -3144,12 +3201,20 @@ fn snapshot(dir: &str) -> Result<()> {
     app.st.downloads.sync(&[], t);
     app.st.downloads.sync(&file(40_000_000), t + 1.0);
     app.st.downloads.sync(&file(48_000_000), t + 2000.0);
-    shot(&mut app, "90-download");
     app.st.expanded = true;
     shot(&mut app, "91-panel-downloads");
     app.st.expanded = false;
-    app.st.show_hud(Hud::Downloaded(Done { name: "Holiday photos.zip".into(), size: 214_000_000 }), now() + 60.0);
-    shot(&mut app, "92-downloaded");
+    let saving = |n| vec![Job { id: "a".into(), name: "Holiday photos.zip".into(), source: From::Browser, part: None, got: Some(n) }];
+    app.st.media = Some(sample_media());
+    app.st.progress.sync(From::Browser, saving(214_000_000), &[], now());
+    shot(&mut app, "92-download-music");
+    app.aside = true;
+    shot(&mut app, "921-download-name");
+    app.aside = false;
+    app.st.progress.sync(From::Browser, vec![], &[], now());
+    shot(&mut app, "922-downloaded");
+    app.st.media = None;
+    app.st.progress = Default::default();
     app.st.downloads = Default::default();
     app.st.tick(now() + 100.0, false);
     app.st.expanded = true;
@@ -3172,7 +3237,7 @@ fn snapshot(dir: &str) -> Result<()> {
     app.st.media = None;
     app.st.tick(now() + 100.0, false);
     // The bubble for installations: pulling away, apart, named, unknown, done and failed.
-    let job = |part| vec![Job { id: "a".into(), name: "Spotify".into(), source: From::Store, part }];
+    let job = |part| vec![Job { id: "a".into(), name: "Spotify".into(), source: From::Store, part, got: None }];
     app.st.progress.sync(From::Store, job(Some(0.47)), &[], now());
     for i in 0..60 {
         app.step(1.0 / 60.0);
