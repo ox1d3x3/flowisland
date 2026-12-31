@@ -299,14 +299,6 @@ impl Gfx {
         Ok(())
     }
 
-    /// Waits until the screen can take a picture. False if it still can't after a moment.
-    pub fn ready(&self) -> bool {
-        match &self.out {
-            Out::Screen(s, _) => s.ready(),
-            Out::Memory(_) => true,
-        }
-    }
-
     /// Runs `f` between BeginDraw and EndDraw. Rebuilds the device if the GPU was reset.
     pub fn frame<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Result<R> {
         unsafe {
