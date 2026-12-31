@@ -1,8 +1,25 @@
 //! How busy this PC is.
 use std::collections::{HashMap, VecDeque};
 
-/// Readings kept for the lines, one a second.
-pub const KEEP: usize = 60;
+/// Seconds the lines show.
+pub const SPAN: f64 = 60.0;
+/// The lines trail the present by this much, so that the next reading is known before it has to be drawn.
+const BEHIND: f64 = 1.3;
+/// Readings further apart than this are not joined: nobody looked in between.
+const APART: f64 = 5.0;
+
+/// What can stay on the closed island.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Load {
+    Cpu,
+    Gpu,
+    Memory,
+    Net,
+}
+
+impl Load {
+    pub const ALL: [(&'static str, Load); 4] = [("Processor", Load::Cpu), ("Graphics", Load::Gpu), ("Memory", Load::Memory), ("Network", Load::Net)];
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Reading {
@@ -30,24 +47,79 @@ pub fn part((used, all): (u64, u64)) -> f32 {
 
 #[derive(Default)]
 pub struct Stats {
-    pub last: VecDeque<Reading>,
+    last: VecDeque<(f64, Reading)>,
+    /// What the page shows: it runs after the newest reading instead of jumping to it.
+    pub eased: Reading,
+    /// Top of the network's lines.
+    pub most: f32,
 }
 
 impl Stats {
-    pub fn push(&mut self, r: Reading) {
-        if self.last.len() >= KEEP {
+    pub fn push(&mut self, r: Reading, t: f64) {
+        while self.last.front().is_some_and(|f| t - f.0 > SPAN + BEHIND + APART) {
             self.last.pop_front();
         }
-        self.last.push_back(r);
+        if self.last.back().is_none_or(|b| t - b.0 > APART) {
+            self.eased = r;
+        }
+        self.last.push_back((t, r));
     }
 
     pub fn now(&self) -> Option<&Reading> {
-        self.last.back()
+        self.last.back().map(|l| &l.1)
     }
 
-    /// The most that came in or went out in a second, so that the lines fill their space.
-    pub fn most_net(&self) -> f32 {
-        self.last.iter().map(|r| r.net.0.max(r.net.1)).fold(20_000.0, f32::max)
+    /// Moves the numbers on by `dt` seconds.
+    pub fn ease(&mut self, dt: f32) {
+        let k = 1.0 - (-dt * 7.0).exp();
+        // So that the lines fill their space.
+        let most = self.last.iter().map(|r| r.1.net.0.max(r.1.net.1)).fold(20_000.0, f32::max);
+        self.most = if self.most < 1.0 { most } else { self.most + (most - self.most) * k };
+        let Some(&(_, r)) = self.last.back() else { return };
+        let e = &mut self.eased;
+        let to = |a: &mut f32, b: f32| *a += (b - *a) * k;
+        to(&mut e.cpu, r.cpu);
+        to(&mut e.net.0, r.net.0);
+        to(&mut e.net.1, r.net.1);
+        e.gpu = r.gpu.map(|b| e.gpu.map_or(b, |a| a + (b - a) * k));
+        (e.memory, e.disk, e.up) = (r.memory, r.disk, r.up);
+    }
+
+    /// One line, in unbroken pieces of (place from left to right, value), both 0 to 1. It glides along
+    /// with the time instead of jumping at each reading.
+    pub fn line(&self, t: f64, f: impl Fn(&Reading) -> Option<f32>) -> Vec<Vec<(f32, f32)>> {
+        let (end, start) = (t - BEHIND, t - BEHIND - SPAN);
+        let place = |at: f64| ((at - start) / SPAN) as f32;
+        let mut all: Vec<Vec<(f32, f32)>> = vec![];
+        let mut before: Option<(f64, f32)> = None;
+        for (at, r) in &self.last {
+            let Some(v) = f(r) else {
+                before = None;
+                continue;
+            };
+            let joined = before.filter(|b| at - b.0 <= APART);
+            before = Some((*at, v));
+            // Where the line meets an edge of the window between two readings.
+            let cut = |b: (f64, f32), edge: f64| (place(edge), b.1 + (v - b.1) * ((edge - b.0) / (at - b.0).max(1e-6)) as f32);
+            match joined {
+                Some(b) if *at > start && b.0 < end => {
+                    if b.0 < start {
+                        all.push(vec![cut(b, start)]);
+                    }
+                    if let Some(l) = all.last_mut() {
+                        l.push(if *at > end { cut(b, end) } else { (place(*at), v) });
+                    }
+                }
+                None if (start..end).contains(at) => all.push(vec![(place(*at), v)]),
+                _ => {}
+            }
+        }
+        // The next reading is late: hold the last one.
+        if let (Some(l), Some(b)) = (all.last_mut(), before.filter(|b| b.0 < end && end - b.0 <= APART)) {
+            l.push((1.0, b.1));
+        }
+        all.retain(|l| l.len() > 1);
+        all
     }
 }
 
@@ -113,9 +185,56 @@ mod tests {
     #[test]
     fn keeps_a_minute() {
         let mut s = Stats::default();
-        for i in 0..100 {
-            s.push(Reading { net: (i as f32 * 1000.0, 0.0), ..Default::default() });
+        for i in 0..200 {
+            s.push(Reading { net: (i as f32 * 1000.0, 0.0), ..Default::default() }, i as f64);
         }
-        assert_eq!((s.last.len(), s.most_net()), (KEEP, 99_000.0));
+        s.ease(0.1);
+        assert!(s.last.len() < 70 && s.most == 199_000.0);
+        let l = s.line(199.0, |r| Some(r.net.0));
+        assert_eq!(l.len(), 1);
+        let (a, b) = (l[0][0], l[0][l[0].len() - 1]);
+        assert!(a.0.abs() < 1e-4 && (a.1 - 137_700.0).abs() < 10.0, "{a:?}");
+        assert!((b.0 - 1.0).abs() < 1e-4 && (b.1 - 197_700.0).abs() < 10.0, "{b:?}");
+    }
+
+    #[test]
+    fn lines_glide() {
+        let mut s = Stats::default();
+        for i in 0..20 {
+            s.push(Reading { cpu: (i % 5) as f32 / 5.0, ..Default::default() }, i as f64);
+        }
+        // From one picture to the next every point moves by the same small step, and the end never jumps.
+        let mut old = s.line(19.0, |r| Some(r.cpu));
+        for i in 1..240 {
+            let new = s.line(19.0 + i as f64 / 240.0, |r| Some(r.cpu));
+            let (a, b) = (old[0].last().unwrap(), new[0].last().unwrap());
+            assert!((new[0][0].0 - old[0][0].0 + 1.0 / 240.0 / 60.0).abs() < 1e-5);
+            assert!((b.0 - 1.0).abs() < 1e-5 && (b.1 - a.1).abs() < 0.01, "{a:?} {b:?}");
+            old = new;
+        }
+    }
+
+    #[test]
+    fn gaps_stay_open() {
+        let mut s = Stats::default();
+        for t in [0.0, 1.0, 2.0, 30.0, 31.0, 32.0] {
+            s.push(Reading { gpu: (t != 1.0).then_some(0.5), ..Default::default() }, t);
+        }
+        assert_eq!(s.line(33.0, |r| Some(r.cpu)).len(), 2);
+        // One value alone is no line.
+        assert_eq!(s.line(33.0, |r| r.gpu).len(), 1);
+        assert!(Stats::default().line(5.0, |r| r.gpu).is_empty());
+    }
+
+    #[test]
+    fn numbers_run_after() {
+        let mut s = Stats::default();
+        s.push(Reading { cpu: 0.2, gpu: Some(0.1), ..Default::default() }, 0.0);
+        s.push(Reading { cpu: 0.8, gpu: None, ..Default::default() }, 1.0);
+        assert_eq!(s.eased.cpu, 0.2);
+        s.ease(1.0 / 60.0);
+        assert!(s.eased.cpu > 0.2 && s.eased.cpu < 0.4 && s.eased.gpu.is_none());
+        (0..200).for_each(|_| s.ease(1.0 / 60.0));
+        assert!((s.eased.cpu - 0.8).abs() < 1e-3);
     }
 }

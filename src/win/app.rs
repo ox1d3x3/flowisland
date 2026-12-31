@@ -17,7 +17,7 @@ use crate::core::rules::{Rule, MAX_PEOPLE};
 use crate::core::sensors::Use;
 use crate::core::shelf::{add, items, Item};
 use crate::core::spring::Spring;
-use crate::core::stats::Reading;
+use crate::core::stats::{Load, Reading};
 use crate::core::state::{DeviceNews, Hud, Island, Media, Mode, Page, Raw};
 use crate::core::theme::{dominant, Hex, Mix, Palette, Rgb, DEFAULT_ACCENT, THEMES};
 use crate::core::update::{UpdateNews, RELEASES};
@@ -88,8 +88,16 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match m {
         WM_MOUSEMOVE => push(Ev::Move(xy().0, xy().1)),
         WM_MOUSELEAVE => push(Ev::Leave),
-        WM_LBUTTONDOWN => push(Ev::Down(xy().0, xy().1)),
-        WM_LBUTTONUP => push(Ev::Up(xy().0, xy().1)),
+        // At once, and whatever was pressed: a button let go before the event is looked at must not
+        // leave the mouse tied to this window, or the rest of the program seems frozen.
+        WM_LBUTTONDOWN => {
+            unsafe { SetCapture(h) };
+            push(Ev::Down(xy().0, xy().1));
+        }
+        WM_LBUTTONUP => {
+            push(Ev::Up(xy().0, xy().1)); // Before the news of the lost capture, which ends a press.
+            unsafe { let _ = ReleaseCapture(); }
+        }
         WM_CAPTURECHANGED => push(Ev::LostCapture),
         WM_RBUTTONUP => push(Ev::Menu),
         WM_MOUSEWHEEL => push(Ev::Wheel((wp.0 >> 16 & 0xffff) as i16 as f32 / 120.0, wp.0 & 4 != 0)),
@@ -371,7 +379,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, stats: None, want: stats::Want::Nothing, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -476,12 +484,10 @@ impl App {
                     self.set_level(c, (p.0 - x0) / w);
                 }
                 self.press = Some(Press { at: p, act, swipe, moved: false });
-                unsafe { SetCapture(self.hwnd) };
             }
             Ev::Up(x, y) => {
                 let p = (x / s, y / s);
                 let Some(pr) = self.press.take() else { return };
-                unsafe { let _ = ReleaseCapture(); }
                 if pr.moved && pr.swipe.is_some() {
                     self.slide.target = if self.slide.pos.abs() > SWIPE { 420.0 * self.slide.pos.signum() } else { 0.0 };
                 } else if let Some(Act::Seek(x0, w)) = pr.act {
@@ -670,7 +676,7 @@ impl App {
                 }
             }
             Msg::Shelf(seen) => self.st.shelf = items(&self.cfg.shelf, &seen),
-            Msg::Stats(r) => self.st.stats.push(r),
+            Msg::Stats(r) => self.st.stats.push(r, t),
             Msg::Files(all) => {
                 let done = self.st.downloads.sync(if self.cfg.downloads { &all } else { &[] }, t);
                 if let Some(d) = done.into_iter().next_back() {
@@ -1338,16 +1344,15 @@ impl App {
         }
         // Nobody looking, nothing to read.
         let want = match self.st.page {
-            _ if self.full => stats::Want::Nothing,
-            Page::Pc if self.st.expanded => stats::Want::All,
-            _ if self.cfg.load => stats::Want::Little,
-            _ => stats::Want::Nothing,
+            _ if self.full => stats::Want::NOTHING,
+            Page::Pc if self.st.expanded => stats::Want::every(1, true),
+            // So that the page has something to show at once.
+            _ if self.st.expanded => stats::Want::every(1, self.cfg.load_gpu),
+            _ if self.cfg.loads().next().is_some() => stats::Want::every(2, self.cfg.load_gpu),
+            _ => stats::Want::NOTHING,
         };
         if want != self.want {
             self.want = want;
-            if want == stats::Want::All {
-                self.st.stats.last.clear();
-            }
             if let Some(t) = &self.stats {
                 let _ = t.send(want);
             }
@@ -1472,6 +1477,9 @@ impl App {
         if self.press.is_none() {
             moving |= self.slide.step(dt);
         }
+        if mode == Mode::Expanded && self.st.page == Page::Pc {
+            self.st.stats.ease(dt);
+        }
         self.timers(mode, t);
         moving
     }
@@ -1512,7 +1520,9 @@ impl App {
                 self.sound(audio::Cmd::Meter(bars));
             }
             // The arrow of a download moves as well.
-            self.bars_on = bars || visible && matches!(mode, Mode::Activity | Mode::Expanded) && !self.st.downloads.active(t).is_empty();
+            // Lines that glide with the time look even at 60 pictures a second too.
+            let glides = mode == Mode::Expanded && self.st.page == Page::Pc;
+            self.bars_on = bars || visible && (glides || matches!(mode, Mode::Activity | Mode::Expanded) && !self.st.downloads.active(t).is_empty());
             let mut next = if self.full { None } else { self.st.next_deadline(t) };
             if self.st.expanded && self.pointer.is_none() {
                 let c = self.left_at + secs(self.cfg.close_after);
@@ -1640,7 +1650,10 @@ impl App {
                 item(sub, 15, "Date", c.date);
                 item(sub, 17, "Weather", c.weather);
                 item(sub, 71, "Batteries", c.island_batteries);
-                item(sub, 20, "Processor load", c.load);
+                line(sub);
+                for (i, (s, l)) in Load::ALL.iter().enumerate() {
+                    item(sub, 210 + i, s, c.loads().any(|x| x == *l));
+                }
                 let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, w!("Show on the island"));
             }
             if let (false, Ok(sub)) = (c.profiles.is_empty(), CreatePopupMenu()) {
@@ -1690,7 +1703,7 @@ impl App {
                 Do::Rule(id, name, Rule::ALL[n - 200].1)
             }
             14 => return self.open(Page::Pc),
-            20 => set(Flag::Load),
+            n @ 210..=213 => Do::Load(Load::ALL[n - 210].1),
             21 => return self.open(Page::Shelf),
             71 => set(Flag::Batteries),
             81 => Do::Check,
@@ -1771,7 +1784,6 @@ impl App {
                     Flag::Connect => &mut c.connect_alerts,
                     Flag::History => &mut c.battery_history,
                     Flag::Sensors => &mut c.sensors,
-                    Flag::Load => &mut c.load,
                     Flag::Shelf => &mut c.shelf_on,
                     Flag::Downloads => &mut c.downloads,
                     Flag::AutoUpdate => &mut c.auto_update,
@@ -1809,6 +1821,7 @@ impl App {
             Do::Solid(on) => c.true_black = on,
             Do::Idle(i) => c.idle = i,
             Do::Motion(m) => c.motion = m,
+            Do::Load(l) => *c.load_mut(l) ^= true,
             Do::Fahrenheit(f) if f != fahrenheit => c.fahrenheit = Some(f),
             Do::Display(name) => c.display = name,
             Do::Device(id) => {
@@ -2054,14 +2067,16 @@ fn sample_history(t: i64) -> History {
     h
 }
 
-fn sample_stats() -> impl Iterator<Item = Reading> {
-    (0..60).map(|i| {
+/// A minute of readings with the moment of each.
+fn sample_stats() -> impl Iterator<Item = (f64, Reading)> {
+    let t0 = now() - 62.0;
+    (0..62).map(move |i| {
         let t = i as f32;
         let wave = |a: f32, b: f32| 0.5 + 0.3 * (t * a).sin() + 0.2 * (t * b + 1.0).sin();
-        Reading {
+        (t0 + i as f64, Reading {
             cpu: 0.08 + 0.35 * wave(0.21, 0.83), gpu: Some(0.2 + 0.5 * wave(0.11, 0.47)), memory: (((14.2 + 1.2 * wave(0.05, 0.13)) * 1.074e9) as u64, 34_270_000_000),
             disk: (412_000_000_000, 999_000_000_000), net: (4.0e6 * wave(0.31, 1.1).powi(3), 6.0e5 * wave(0.4, 0.9)), up: 275_000,
-        }
+        })
     })
 }
 
@@ -2183,7 +2198,7 @@ pub fn run() -> Result<()> {
         app.device_news(sample_devices().into_iter().take(2).chain([sample_buds()]).collect(), now());
         app.st.weather = Some(sample_weather());
         app.st.history = sample_history(unix());
-        sample_stats().for_each(|r| app.st.stats.push(r));
+        sample_stats().for_each(|r| app.st.stats.push(r.1, r.0));
         if !args.iter().any(|a| a == "--calm") {
             app.test_notifications();
         }
@@ -2270,6 +2285,7 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
                 if !unsafe { GetMessageW(&mut m, None, 0, 0) }.as_bool() {
                     return Ok(());
                 }
+                watch::at(watch::MESSAGES);
                 unsafe {
                     let _ = TranslateMessage(&m);
                     DispatchMessageW(&m);
@@ -2810,7 +2826,7 @@ fn snapshot(dir: &str) -> Result<()> {
     app.st.sensors = Default::default();
     app.st.page = Page::Pc;
     shot(&mut app, "85-pc-empty");
-    sample_stats().for_each(|r| app.st.stats.push(r));
+    sample_stats().for_each(|r| app.st.stats.push(r.1, r.0));
     shot(&mut app, "86-pc");
     app.st.page = Page::Home;
     app.pointer = Some((390.0, 40.0));
@@ -2820,7 +2836,11 @@ fn snapshot(dir: &str) -> Result<()> {
     app.st.media = None;
     app.cfg.load = true;
     shot(&mut app, "88-load");
-    app.cfg.load = false;
+    (app.cfg.load_gpu, app.cfg.load_memory, app.cfg.load_net) = (true, true, true);
+    shot(&mut app, "89-loads");
+    for (_, l) in Load::ALL {
+        *app.cfg.load_mut(l) = false;
+    }
     let t = now();
     let file = |n: u64| [("FlowIsland setup.exe.crdownload".to_string(), n), ("Holiday photos.zip.crdownload".to_string(), 3 * n)];
     app.st.downloads.sync(&[], t);
