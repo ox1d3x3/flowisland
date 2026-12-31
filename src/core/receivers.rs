@@ -138,6 +138,7 @@ pub fn name(vid: u16, product: &str, class: Class) -> String {
         0x3367 => "Endgame Gear",
         0x14a5 => "iRocks",
         0x046a => "CHERRY",
+        0x24ae => "Rapoo",
         0x3662 => "Pwnage",
         0x41e4 | 0x3837 => "MCHOSE",
         _ => "",

@@ -110,7 +110,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 
 ### Mice
 - Click your mouse for its own page: **profile, polling rate and DPI**, without the maker's software.
-- For ATK, VXE, VGN and others with the same chip, for Logitech G, and for Razer. What it shows depends on what the mouse can do.
+- For ATK, VXE, VGN and others with the same chip, for Logitech G, Razer, ASUS ROG and TUF, Rapoo's 4K series and the Pulsar X3. What it shows depends on what the mouse can do.
 - ATK and its relatives keep a change in the profile in use. Logitech keeps its profiles as they are: a change switches to **Custom**, which lasts until the mouse is switched off.
 
 ### Headsets

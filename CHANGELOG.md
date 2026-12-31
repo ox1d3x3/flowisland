@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.13.0
+
+### Added
+- **The mouse page for more brands.** Each change is read back from the mouse, as before.
+  - ASUS ROG and TUF: profile, polling rate up to 1K and DPI, for the Chakram, Chakram X, Gladius II, Keris, Keris Wireless and AimPoint, Harpe, Spatha X, Strix Impact and Impact II, Strix Carry, Pugio, TUF M3 Gen II and M4 Air. Models behind the shared Omni receiver are not included yet.
+  - Rapoo: polling rate up to 4K and the DPI stages, for the VT and V series with 4K or HSDM. Their battery now shows for more models too.
+  - Pulsar X3: polling rate and the DPI stages of the profile in use.
+
 ## 1.12.0
 
 ### Added

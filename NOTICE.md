@@ -24,6 +24,9 @@ What the mouse page asks and changes comes from these, all under the MIT licence
 
 - ATK, VXE, VGN and relatives: [omarchy-atk-a9](https://github.com/Acid-hastam/omarchy-atk-a9)
 - Logitech: [RGHub](https://github.com/fuminux/RGHub) and [OpenLogi](https://github.com/AprilNEA/OpenLogi)
+- ASUS: [libratbag](https://github.com/libratbag/libratbag) and [control-center](https://github.com/Artwinter/control-center)
+- Rapoo: [rapoo-control](https://github.com/nico2525nn/rapoo-control)
+- Pulsar: [mousectl](https://github.com/D3m0nZOnFire/mousectl)
 
 Weather data by [Open-Meteo.com](https://open-meteo.com), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). FlowIsland rounds it for display.
 

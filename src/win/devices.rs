@@ -86,7 +86,7 @@ pub fn report() -> String {
     let known: Vec<_> = present(&all).iter().enumerate().filter(|(n, p)| {
         let places: Vec<_> = p.spots.iter().map(|s| (s.page, s.usage)).collect();
         receivers::find(p.vid, p.pid, &places).is_some() || w.table.as_ref().is_some_and(|t| t.find(*n, "").is_some())
-            || [LOGITECH, SONY].contains(&p.vid) || p.vid == RAZER && battery::razer(p.pid).is_some()
+            || Gear::of(p.vid, p.pid).is_some() || [LOGITECH, SONY].contains(&p.vid) || p.vid == RAZER && battery::razer(p.pid).is_some()
     }).map(|(_, p)| (p.vid, p.pid)).collect();
     for e in &w.entries {
         let ours = if known.contains(&(e.vid, e.pid)) { "" } else { " (unknown to FlowIsland)" };
@@ -253,7 +253,13 @@ impl Watch {
                 // Over Bluetooth Windows tells the level itself, except for controllers.
                 if let Some((name, class)) = table.find(n, &present[n].product).filter(|f| !g[0].bluetooth || f.1 == Class::Controller) {
                     let r = table.read(n, pid, &present[n].spots, |i| Some(Box::new(hid::connect(g[i], false)?)));
-                    add(g[0].container.filter(|_| g[0].bluetooth), format!("usb:{name}"), &name, class, None, r, &old);
+                    let gear = Gear::of(vid, pid).filter(|_| class == Class::Mouse && !g[0].bluetooth);
+                    add(g[0].container.filter(|_| g[0].bluetooth), format!("usb:{name}"), &name, class, gear, r, &old);
+                    seen.push((vid, pid));
+                } else if let Some((gear, e)) = Gear::of(vid, pid).filter(|_| !g[0].bluetooth).and_then(|w| g.iter().find(|e| w.listens_at(e.page, e.usage, e.interface)).map(|e| (w, e))) {
+                    let r = hid::connect(e, false).map_or(Reading::Silent, |mut p| gear.level(&mut p));
+                    let name = receivers::name(vid, &present[n].product, Class::Mouse);
+                    add(None, format!("usb:{name}"), &name, Class::Mouse, Some(gear), r, &old);
                     seen.push((vid, pid));
                 }
                 continue;
