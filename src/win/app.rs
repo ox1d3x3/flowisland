@@ -2,12 +2,13 @@
 use super::gfx::{Gfx, Rect};
 use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{ask, audio, clock, devices, downloads, film, headset, keep, media, notify, now, pages, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
+use super::{ask, audio, clock, devices, downloads, film, headset, installs, keep, media, notify, now, pages, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
 use crate::core::audio::{Audio, Channel, Level, Profile, MAX_PROFILES};
 use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
 use crate::core::device::{Class, Device, Event, Link};
 use crate::core::downloads::Done;
+use crate::core::progress::{End, Job, Source as From};
 use crate::core::history::History;
 use crate::core::headset::{Brand, Choice, Power, Powers, State, Status, Switch, Topic};
 use crate::core::keys::{Combo, Hotkey};
@@ -200,6 +201,15 @@ struct App {
     h: Spring,
     top: Spring,
     bubble: Spring,
+    /// The bubble for installations: how far out, how wide, and whether it still hangs on the island.
+    pod: Spring,
+    pod_w: Spring,
+    hangs: bool,
+    /// The pointer is on that bubble, not on the island.
+    aside: bool,
+    /// Since when a sample of it runs.
+    sample: Option<f64>,
+    installs: Option<Sender<installs::Cmd>>,
     content: Spring,
     light: Spring,
     alpha: Spring,
@@ -399,7 +409,7 @@ impl App {
         let mut app = Self {
             hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
-            bubble: Spring::new(0.0, 0.45, 0.25), content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
+            bubble: Spring::new(0.0, 0.45, 0.25), pod: Spring::new(0.0, 0.8, 0.3), pod_w: Spring::new(34.0, 0.4, 0.1), hangs: true, aside: false, sample: None, installs: None, content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
             tone: Spring::new(back.is_light() as u8 as f32, 0.45, 0.0), back, second: accent,
             vol: Spring::new(0.0, 0.22, 0.0), beat: f32::NAN, peak: Default::default(), metering: false, ghost: (0.0, Rect::default()), side: 0.0, turned: 0.0, animate: shell::animations(),
@@ -416,6 +426,8 @@ impl App {
         let (k, b) = self.cfg.motion.feel();
         self.top.tune(0.4 * k, 0.2 * b);
         self.bubble.tune(0.45 * k, 0.25 * b);
+        self.pod.tune(0.8 * k, 0.3 * b);
+        self.pod_w.tune(0.4 * k, 0.1 * b);
         self.content.tune(0.30 * k, 0.0);
         self.light.tune(0.3 * k, 0.0);
         self.scroll.tune(0.25 * k, 0.0);
@@ -506,6 +518,11 @@ impl App {
                     self.rests = Some(now());
                 }
                 self.pointer = Some(p);
+                // The bubble beside the island is no reason to open the island.
+                let aside = matches!(self.hit(p), Some(Hit { act: Act::Updates(_), .. }));
+                if std::mem::replace(&mut self.aside, aside) != aside {
+                    self.rests = (!aside).then(now);
+                }
                 // Reaching for the small volume message opens the full card.
                 if matches!(self.st.hud(), Some(Hud::Volume { .. })) && self.mode == Mode::Hud {
                     self.st.show_volume(now());
@@ -543,6 +560,7 @@ impl App {
             }
             Ev::Leave => {
                 self.pointer = None;
+                self.aside = false;
                 self.rests = None;
                 self.left_at = now();
                 self.wake_up();
@@ -766,6 +784,10 @@ impl App {
                 if !self.st.downloads.list.is_empty() {
                     self.active_at = t;
                 }
+            }
+            Msg::Installs(from, list, ends) => {
+                trace::note(|| format!("installing: {from:?}, {} under way, {} ended otherwise", list.len(), ends.len()));
+                self.st.progress.sync(from, if self.cfg.progress { list } else { vec![] }, &ends, t);
             }
             Msg::Sensors(list) => {
                 self.in_use = list;
@@ -1164,6 +1186,17 @@ impl App {
                 self.st.timer_len = m as f64 * 60.0;
                 self.st.timer_end = Some(t + self.st.timer_len);
             }
+            Act::Updates(from) => match from {
+                From::Store => shell::open("ms-windows-store://downloadsandupdates".into()),
+                From::Windows => shell::open("ms-settings:windowsupdate".into()),
+                From::FlowIsland => {
+                    self.open_settings();
+                    if let Some(p) = &mut self.panel {
+                        p.turn(settings::Tab::About);
+                    }
+                }
+                From::Sample => {}
+            },
             Act::CancelTimer => self.st.timer_end = None,
             Act::ClearAll => {
                 let ids: Vec<u32> = self.st.notices.iter().map(|n| n.raw.id).collect();
@@ -1298,7 +1331,7 @@ impl App {
             self.dirty = true;
         }
         // Nothing is on screen and nobody is using it, so a restart goes unnoticed.
-        let quiet = self.mode == Mode::Idle && self.panel.is_none() && !self.full && self.pointer.is_none() && self.press.is_none() && self.menu.is_none() && t - self.active_at > UPDATE_AFTER;
+        let quiet = self.mode == Mode::Idle && self.panel.is_none() && !self.full && self.pointer.is_none() && self.press.is_none() && self.menu.is_none() && !self.st.progress.busy() && t - self.active_at > UPDATE_AFTER;
         if quiet && self.cfg.auto_update && matches!(self.update, Some(UpdateNews::Ready(_))) {
             self.quit(Leave::Restart);
         }
@@ -1389,6 +1422,13 @@ impl App {
         if self.st.expanded && !hold && t - self.left_at > secs(self.cfg.close_after) {
             self.st.expanded = false;
         }
+        self.st.progress.tidy(t);
+        if let Some(from) = self.sample {
+            let part = ((t - from) / 9.0) as f32;
+            let job = Job { id: "sample".into(), name: "Sample app".into(), source: From::Sample, part: Some(part) };
+            self.st.progress.sync(From::Sample, if part < 1.0 { vec![job] } else { vec![] }, &[], t);
+            self.sample = self.sample.filter(|_| part < 1.0);
+        }
         // A resting pointer opens the whole island, to choose from.
         if self.cfg.hover && !self.full && self.press.is_none() && self.rests.is_some_and(|r| t - r >= secs(self.cfg.hover_delay)) {
             self.rests = None;
@@ -1477,7 +1517,7 @@ impl App {
         }
         self.content.target = 1.0;
         let (mut w, h) = view::measure(&self.g, &self.st, &self.cfg, mode, &self.rows, (&self.clock, &self.date, self.fahrenheit()), t);
-        if self.pointer.is_some() && matches!(mode, Mode::Idle | Mode::Activity | Mode::Hud) {
+        if self.pointer.is_some() && !self.aside && matches!(mode, Mode::Idle | Mode::Activity | Mode::Hud) {
             w += 8.0;
         }
         // Gives a little under a press.
@@ -1499,8 +1539,17 @@ impl App {
         self.w.target = w;
         self.h.target = h;
         self.bubble.target = (mode == Mode::Activity && self.st.live_media(t) && self.st.timer_end.is_some()) as u8 as f32;
-        self.light.target = self.pointer.is_some() as u8 as f32;
-        let idle = mode == Mode::Idle && self.pointer.is_none() && t - self.active_at > self.cfg.idle_after as f64;
+        self.pod.target = (self.st.progress.busy() && !self.full && mode != Mode::Welcome) as u8 as f32;
+        if self.pod.target > 0.0 {
+            let room = CANVAS_W - 11.0 - (CANVAS_W + w) / 2.0 - self.bubble.target * 40.0;
+            let least = view::pod_width(&self.g, &self.st, h, false);
+            self.pod_w.target = if self.aside { view::pod_width(&self.g, &self.st, h, true).min(room).max(least) } else { least };
+            if self.pod.pos < 0.02 {
+                self.pod_w.snap(self.pod_w.target);
+            }
+        }
+        self.light.target = (self.pointer.is_some() && !self.aside) as u8 as f32;
+        let idle = mode == Mode::Idle && self.pointer.is_none() && !self.st.progress.busy() && t - self.active_at > self.cfg.idle_after as f64;
         // Batteries that should always show and a microphone in use keep the island dimly visible.
         let pinned = !view::tags(&self.st, &self.cfg).is_empty() || !self.st.sensors.list.is_empty();
         self.alpha.target = match self.cfg.idle {
@@ -1547,12 +1596,16 @@ impl App {
                 self.g.forget();
             }
         }
-        for s in [&mut self.w, &mut self.h, &mut self.top, &mut self.bubble, &mut self.content, &mut self.light, &mut self.alpha, &mut self.scroll, &mut self.tone, &mut self.vol] {
+        for s in [&mut self.w, &mut self.h, &mut self.top, &mut self.bubble, &mut self.pod, &mut self.pod_w, &mut self.content, &mut self.light, &mut self.alpha, &mut self.scroll, &mut self.tone, &mut self.vol] {
             if !self.animate {
                 s.snap(s.target);
             }
             moving |= s.step(dt);
         }
+        // It hangs on until it is far enough away, and joins again when it comes back.
+        let gap = view::pod_rect(self.rect(), self.cfg.notch, self.bubble.pos, (self.pod.pos, self.pod_w.pos)).1;
+        self.hangs = gap < view::SNAP && (self.hangs || self.pod.target == 0.0) || self.pod.pos < 0.02;
+        moving |= self.st.progress.busy() && self.st.progress.ease(if self.animate { dt } else { 9.0 });
         if self.press.is_none() {
             moving |= self.slide.step(dt);
         }
@@ -1611,7 +1664,7 @@ impl App {
             // The arrow of a download moves as well.
             // Lines that glide with the time look even at 60 pictures a second too.
             let glides = mode == Mode::Expanded && self.st.page == Page::Pc;
-            self.bars_on = bars || visible && (glides || matches!(mode, Mode::Activity | Mode::Expanded) && !self.st.downloads.active(t).is_empty());
+            self.bars_on = bars || visible && (glides || matches!(mode, Mode::Activity | Mode::Expanded) && !self.st.downloads.active(t).is_empty() || self.pod.target > 0.0 && (self.sample.is_some() || !self.st.progress.list.is_empty() && self.st.progress.part().is_none()));
             let mut next = if self.full { None } else { self.st.next_deadline(t) };
             if self.st.expanded && self.pointer.is_none() {
                 let c = self.left_at + secs(self.cfg.close_after);
@@ -1641,7 +1694,7 @@ impl App {
         }
         let r = self.rect();
         let v = View {
-            st: &self.st, cfg: &self.cfg, mode: self.mode, rows: &self.rows, r, bubble: self.bubble.pos, pal: self.palette(),
+            st: &self.st, cfg: &self.cfg, mode: self.mode, rows: &self.rows, r, bubble: self.bubble.pos, pod: (self.pod.pos, self.pod_w.pos, self.hangs), pal: self.palette(),
             content: self.content.pos, ghost: (self.ghost.0 * self.ghost.0, self.ghost.1), side: self.side, vol: self.vol.pos, beat: self.beat, pointer: self.pointer, light: self.light.pos,
             swipe: self.sliding.as_ref().map(|i| (i[0], self.slide.pos)), scroll: self.scroll.pos,
             now: now(), unix: unix(), clock: &self.clock, date: &self.date, fahrenheit: self.fahrenheit(), battery: self.battery,
@@ -1687,6 +1740,12 @@ impl App {
         }
         if self.bubble.pos > 0.02 || self.bubble.target > 0.0 {
             all.w += all.h.min(44.0) + 20.0;
+        }
+        if self.pod.pos > 0.02 || self.pod.target > 0.0 {
+            let wide = self.pod_w.pos.max(self.pod_w.target);
+            let mut b = view::pod_rect(all, self.cfg.notch, 0.0, (1.0, wide)).0;
+            b.w += if self.g.still { 0.0 } else { 26.0 };
+            all = around(all, b);
         }
         let side = if self.cfg.notch { 10.0 } else { 1.5 };
         let px = |v: f32| (v * s).round() as i32;
@@ -1868,6 +1927,7 @@ impl App {
                     Flag::Sensors => &mut c.sensors,
                     Flag::Shelf => &mut c.shelf_on,
                     Flag::Downloads => &mut c.downloads,
+                    Flag::Progress => &mut c.progress,
                     Flag::AutoUpdate => &mut c.auto_update,
                     Flag::Detailed => &mut c.detailed_log,
                     Flag::Schedule => &mut c.quiet.schedule,
@@ -2029,6 +2089,15 @@ impl App {
             }
         }
         trace::set(c.detailed_log);
+        if c.progress != before.progress {
+            if let Some(t) = &self.installs {
+                let _ = t.send(installs::Cmd::On(c.progress));
+            }
+            if !c.progress {
+                self.st.progress = Default::default();
+                self.sample = None;
+            }
+        }
         if c.auto_update != before.auto_update {
             if let Some(t) = &self.updates {
                 let _ = t.send(update::Cmd::Auto(c.auto_update));
@@ -2059,6 +2128,7 @@ impl App {
 
     /// Local samples only; they never enter Notification Center.
     fn test_notifications(&mut self) {
+        self.sample = self.cfg.progress.then(now);
         let mut list: Vec<Raw> = self.st.notices.iter().map(|n| n.raw.clone()).collect();
         list.retain(|r| r.id < SAMPLE_ID);
         self.st.dismiss(&(SAMPLE_ID..SAMPLE_ID + 8).collect::<Vec<_>>());
@@ -2334,6 +2404,9 @@ pub fn run() -> Result<()> {
         if !args.iter().any(|a| a == "--calm") {
             app.test_notifications();
         }
+        if args.iter().any(|a| a == "--installing") {
+            app.sample = Some(now());
+        }
     } else {
         app.st.history = History::load(&app.path.with_file_name("batteries.json"));
         app.notify = Some(notify::start(ui.clone()));
@@ -2342,6 +2415,7 @@ pub fn run() -> Result<()> {
         (app.audio, app.peak) = (Some(sound), peak);
         sensors::start(ui.clone());
         downloads::start(ui.clone());
+        app.installs = Some(installs::start(ui.clone(), app.cfg.progress));
         app.stats = Some(stats::start(ui.clone()));
         app.devices = Some(devices::start(ui.clone(), app.cfg.devices));
         app.weather = Some(weather::start(ui.clone(), app.cfg.weather, app.cfg.place.clone()));
@@ -2544,7 +2618,7 @@ impl Film {
 /// A report without personal details, shown to the user beside a page where it can be sent. Nothing leaves this PC by itself.
 fn for_sending(cfg: &Config) {
     let who: Vec<String> = ["USERNAME", "COMPUTERNAME"].iter().filter_map(|n| std::env::var(n).ok()).collect();
-    let mut s = String::from("This is for FlowIsland's public page of problems. Towns, people, files and app names are left out. Look through it before you send it.\n\n");
+    let mut s = String::from("This is for the public page of FlowIsland problems. Towns, people, files and app names are left out. Look through it before you send it.\n\n");
     s += &report_text(cfg);
     s += &format!("\nSettings\n{}\n", crate::core::privacy::settings(cfg));
     for (title, p) in [("Log", shell::data_dir().join("log.txt"))].into_iter().chain(keep::trace_files().map(|p| ("Detailed log", p))) {
@@ -3026,6 +3100,34 @@ fn snapshot(dir: &str) -> Result<()> {
     app.st.dragged = false;
     app.st.page = Page::Home;
     shot(&mut app, "96-panel-shelf");
+    app.st.expanded = false;
+    app.st.page = Page::Home;
+    app.st.shelf.clear();
+    app.st.media = None;
+    app.st.tick(now() + 100.0, false);
+    // The bubble for installations: pulling away, apart, named, unknown, done and failed.
+    let job = |part| vec![Job { id: "a".into(), name: "Spotify".into(), source: From::Store, part }];
+    app.st.progress.sync(From::Store, job(Some(0.47)), &[], now());
+    for i in 0..60 {
+        app.step(1.0 / 60.0);
+        if i % 4 == 1 && only.contains("pod") {
+            app.draw();
+            let _ = std::fs::write(format!("{dir}/pod{i:02}-{}x{}.bgra", app.g.px.0, app.g.px.1), app.g.pixels());
+        }
+    }
+    shot(&mut app, "98-installing");
+    app.pointer = Some((490.0, 20.0));
+    app.aside = true;
+    shot(&mut app, "981-installing-name");
+    (app.pointer, app.aside) = (None, false);
+    app.st.progress.sync(From::Store, job(None), &[], now());
+    shot(&mut app, "982-installing-unknown");
+    app.st.progress.sync(From::Store, vec![], &[], now());
+    shot(&mut app, "983-installed");
+    app.st.progress.sync(From::Store, job(None), &[], now());
+    app.st.progress.sync(From::Store, vec![], &[("a".into(), End::Failed)], now());
+    shot(&mut app, "984-install-failed");
+    app.st.progress = Default::default();
     app.st.shelf.clear();
     app.st.expanded = false;
     // Rules, quiet hours, profiles and shortcuts.

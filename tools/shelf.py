@@ -46,7 +46,12 @@ def drag(a, b, name):
 
 
 form = subprocess.Popen(["powershell", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File", str(pathlib.Path(__file__).with_name("shelf.ps1")), str(file), str(got)])
-time.sleep(5)
+# The window to drag from can take its time on a busy machine, and without it nothing is dragged.
+began = time.time()
+while not u.FindWindowW(None, "FlowIsland shelf test") and time.time() - began < 60:
+    time.sleep(0.2)
+print(f"the window to drag from was there after {time.time() - began:.1f}s")
+time.sleep(2)
 p = subprocess.Popen([exe, "--seconds", "24"])
 time.sleep(5)
 mine = (160, 520)

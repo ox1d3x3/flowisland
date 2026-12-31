@@ -5,6 +5,7 @@ use crate::core::audio::{same_device, Channel, Endpoint, Level, Line};
 use crate::core::config::Config;
 use crate::core::device::{Class, Device, Link};
 use crate::core::headset::{self, Set, State, Status};
+use crate::core::progress::Source;
 use crate::core::shelf::count;
 use crate::core::stats::{bytes, Load};
 use crate::core::state::{DeviceNews, Group, Hud, Island, Media, Mode, Notice, Page};
@@ -75,6 +76,8 @@ pub enum Act {
     Wish(Set),
     Timer(u32),
     CancelTimer,
+    /// Shows what is being installed, where that is done.
+    Updates(Source),
     ClearAll,
     Group(String),
     FixAccess,
@@ -123,6 +126,8 @@ pub struct View<'a> {
     pub rows: &'a [Row],
     pub r: Rect,
     pub bubble: f32,
+    /// How far the bubble for installations is out, its width, and whether it still hangs on the island.
+    pub pod: (f32, f32, bool),
     pub pal: Palette,
     pub content: f32,
     /// Opacity of the picture before the last change, and the area it covered.
@@ -260,7 +265,7 @@ fn idle_items(g: &Gfx, st: &Island, cfg: &Config, (clock, date, f): (&str, &str,
     let loads = cfg.loads().map(|l| (Item::Load(l), 20.0 + g.text_width(if l == Load::Net { "999 KB/s" } else { "100%" }, Font::Small)));
     for l in loads {
         // The island can only grow so wide.
-        if idle_width(&v) + GAP + l.1 < CANVAS_W - 80.0 {
+        if idle_width(&v) + GAP + l.1 < CANVAS_W - if st.progress.busy() { 180.0 } else { 80.0 } {
             v.push(l);
         }
     }
@@ -375,9 +380,135 @@ pub fn bubble_rect(v: &View) -> Rect {
     Rect::new(x, v.r.y + if v.cfg.notch { 5.0 * v.bubble } else { 0.0 }, d, d)
 }
 
+/// Room between the island and the bubble for installations.
+const APART: f32 = 8.0;
+/// The two let go of each other when they are this far apart.
+pub const SNAP: f32 = 7.0;
+
+/// Where the bubble for installations is when it is `out` (0 to 1) and `w` wide, and how far from its neighbour.
+pub fn pod_rect(r: Rect, notch: bool, bubble: f32, (out, w): (f32, f32)) -> (Rect, f32) {
+    let h = r.h.min(34.0);
+    let side = if notch { 9.0 } else { 0.0 };
+    // To the right of the timer, where there is one.
+    let from = r.x + r.w + (r.h + 6.0 + side) * bubble;
+    let gap = (w + APART + side * (1.0 - bubble)) * out - w;
+    let x = (from + gap).min(CANVAS_W - w - 3.0);
+    (Rect::new(x, r.y + if notch { 5.0 * out.min(1.0) } else { 0.0 }, w, h), gap)
+}
+
+/// Its width for what it says now.
+pub fn pod_width(g: &Gfx, st: &Island, h: f32, named: bool) -> f32 {
+    let mut w = h.min(34.0);
+    if st.progress.list.is_empty() {
+        return w;
+    }
+    if st.progress.part().is_some() {
+        w += g.text_width("100%", Font::Pill) + 6.0;
+    }
+    if let Some(n) = pod_name(st).filter(|_| named) {
+        w += g.text_width(&n, Font::Small).min(130.0) + 9.0;
+    }
+    w
+}
+
+fn pod_name(st: &Island) -> Option<String> {
+    let (j, more) = st.progress.first()?;
+    Some(if more > 0 { format!("{} and {more} more", j.name) } else { j.name.clone() })
+}
+
+fn pod(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) -> Result<()> {
+    let (b, _) = pod_rect(v.r, v.cfg.notch, v.bubble, (v.pod.0, v.pod.1));
+    let p = &v.st.progress;
+    let end = p.finished(v.now);
+    let s = g.shape(b, b.h / 2.0, false)?;
+    g.fill_shape(&s, v.pal.bg, 1.0);
+    g.fade_down(&s, b, v.pal.fg, &[(0.0, 0.16 * v.pal.tone), (1.0, 0.22 * v.pal.tone)], Some(1.2))?;
+    let c = match end {
+        Some((false, _)) => v.pal.fix(RED),
+        Some(_) => v.pal.fix(GREEN),
+        None => v.pal.accent,
+    };
+    g.fade_down(&s, b, c, &[(0.35, 0.0), (1.0, 0.6)], Some(1.4))?;
+    // What it says comes once it is on its way out.
+    let a = ((v.pod.0 - 0.55) / 0.35).clamp(0.0, 1.0);
+    if a > 0.01 {
+        let (x, y) = (b.x + b.h / 2.0, b.y + b.h / 2.0);
+        let r = b.h / 2.0 - 7.0;
+        g.ring(x, y, r, 1.0, 2.4, v.pal.fg, 0.16 * a);
+        match end {
+            Some((well, _)) => {
+                g.ring(x, y, r, 1.0, 2.4, c, a);
+                if well {
+                    g.path(&[(x - 4.0, y + 0.2), (x - 1.1, y + 3.0), (x + 4.2, y - 3.0)], 2.0, c, a);
+                } else {
+                    g.path(&[(x, y - 4.2), (x, y + 0.8)], 2.0, c, a);
+                    g.dot(x, y + 4.2, 1.2, c, a);
+                }
+            }
+            None => {
+                if p.part().is_some() {
+                    g.ring(x, y, r, p.eased.max(0.02), 2.4, c, a);
+                } else {
+                    // Nobody tells how far it is, so it only shows that it goes on.
+                    let from = (v.now * 0.9).fract() as f32 * std::f32::consts::TAU;
+                    let arc: Vec<_> = (0..=20).map(|i| (from + i as f32 * 0.085).sin_cos()).map(|(s, c)| (x + r * s, y - r * c)).collect();
+                    g.path(&arc, 2.4, c, a);
+                }
+                g.path(&[(x, y - 3.6), (x, y + 3.4)], 1.6, v.pal.fg, 0.9 * a);
+                g.path(&[(x - 2.7, y + 0.9), (x, y + 3.6), (x + 2.7, y + 0.9)], 1.6, v.pal.fg, 0.9 * a);
+                g.clipped(&s, |g| {
+                    let mut left = b.x + b.h - 1.0;
+                    if p.part().is_some() {
+                        let w = g.text_width("100%", Font::Pill);
+                        g.text(&format!("{:.0}%", (p.eased * 100.0).floor()), Font::Pill, Rect::new(left, b.y, w + 2.0, b.h), v.pal.fg, a, Align::Left);
+                        left += w + 6.0;
+                    }
+                    let w = b.x + b.w - 11.0 - left;
+                    if let Some(n) = pod_name(v.st).filter(|_| w > 8.0) {
+                        // Comes in as the bubble widens.
+                        let full = g.text_width(&n, Font::Small).min(130.0);
+                        g.text(&n, Font::Small, Rect::new(left, b.y, full.max(w), b.h), v.pal.fg, 0.7 * a * (w / full).clamp(0.0, 1.0).powi(2), Align::Left);
+                    }
+                });
+            }
+        }
+    }
+    if let Some(j) = p.first().map(|f| f.0).or(end.map(|e| e.1)) {
+        hits.push(Hit { r: b, act: Act::Updates(j.source), swipe: None });
+    }
+    Ok(())
+}
+
+/// What still ties the bubble to the island while it pulls away: a neck that gets thinner in the middle.
+fn neck(g: &Gfx, v: &View) {
+    let (b, gap) = pod_rect(v.r, v.cfg.notch, v.bubble, (v.pod.0, v.pod.1));
+    if !v.pod.2 || v.bubble > 0.02 || gap <= -b.h / 2.0 || gap >= SNAP {
+        return;
+    }
+    let cy = b.y + b.h / 2.0;
+    let half = b.h * 0.34;
+    // How far the edge of a round corner lies inside at this height.
+    let inside = |top: f32, r: f32| {
+        let d = (r - (cy - half - top)).clamp(0.0, r);
+        r - (r * r - d * d).sqrt()
+    };
+    let x0 = v.r.x + v.r.w - if v.cfg.notch { 0.0 } else { inside(v.r.y, radius(&v.r, v.cfg)) } - 1.5;
+    let x1 = b.x + inside(b.y, b.h / 2.0) + 1.5;
+    if x1 <= x0 {
+        return;
+    }
+    let thin = half * (1.0 - gap.max(0.0) / SNAP).powf(0.7);
+    let side = |up: f32| (0..=14).map(move |i| i as f32 / 14.0).map(move |u| (x0 + (x1 - x0) * u, cy + up * (thin + (half - thin) * (2.0 * u - 1.0).powi(2))));
+    let all: Vec<_> = side(-1.0).chain(side(1.0).collect::<Vec<_>>().into_iter().rev()).collect();
+    g.area(&all, v.pal.bg, 1.0);
+}
+
 pub fn draw(g: &mut Gfx, v: &View) -> Result<Vec<Hit>> {
     let mut hits = Vec::new();
     let r = v.r;
+    if v.pod.0 > 0.02 {
+        pod(g, v, &mut hits)?;
+    }
     if v.bubble > 0.02 {
         let b = bubble_rect(v);
         let s = g.shape(b, b.h / 2.0, false)?;
@@ -414,6 +545,10 @@ pub fn draw(g: &mut Gfx, v: &View) -> Result<Vec<Hit>> {
     }
     let edge = ((if live { 0.55 } else { 0.10 } + 0.25 * v.light) * v.cfg.light as f32 / 100.0).min(1.0);
     g.fade_down(&shape, r, v.pal.second, &[(0.35, 0.0), (1.0, edge)], Some(1.4))?;
+
+    if v.pod.0 > 0.02 {
+        neck(g, v);
+    }
 
     hits.push(Hit { r, act: Act::Toggle, swipe: None });
     // What was here before fades while the shape changes around it.

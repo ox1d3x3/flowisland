@@ -84,6 +84,7 @@ pub enum Flag {
     History,
     Sensors,
     Downloads,
+    Progress,
     Shelf,
     AutoUpdate,
     Detailed,
@@ -428,6 +429,12 @@ impl Panel {
 
     pub fn pixels(&self) -> ((i32, i32), Vec<u8>) {
         (self.g.px, self.g.pixels())
+    }
+
+    /// Turns to this page.
+    pub fn turn(&mut self, tab: Tab) {
+        self.s.show(tab);
+        self.dirty = true;
     }
 
     pub fn show(&mut self) {
@@ -793,7 +800,7 @@ impl Pen<'_> {
         let mut one = |st: &Island, mode: Mode, x: Option<f32>, y: f32, cfg: &Config| {
             let (w, h) = view::measure(self.g, st, cfg, mode, &[], words, t);
             let v = View {
-                st, cfg, mode, rows: &[], r: Rect::new(x.unwrap_or(r.x + (r.w - w) / 2.0), y, w, h), bubble: 0.0, pal, content: 1.0, ghost: (0.0, Rect::default()), side: 0.0,
+                st, cfg, mode, rows: &[], r: Rect::new(x.unwrap_or(r.x + (r.w - w) / 2.0), y, w, h), bubble: 0.0, pod: (0.0, 34.0, false), pal, content: 1.0, ghost: (0.0, Rect::default()), side: 0.0,
                 vol: 0.62, beat: f32::NAN, pointer: None, light: 0.0, swipe: None, scroll: 0.0, now: t, unix: unix(), clock: i.clock, date: i.date, fahrenheit: i.fahrenheit, battery: None,
             };
             let _ = view::draw(self.g, &v);
@@ -884,6 +891,7 @@ impl Pen<'_> {
                     row("Volume changes", "", flag(c.volume, Flag::Volume)),
                     row("Apps using the microphone or camera", "With a dot on the island for as long as they do", flag(c.sensors, Flag::Sensors)),
                     row("Downloads", "What a browser is saving in your Downloads folder", flag(c.downloads, Flag::Downloads)),
+                    row("App and Windows updates", "A bubble beside the island shows how far they are", flag(c.progress, Flag::Progress)),
                     row("Devices connecting and disconnecting", "", flag(c.connect_alerts, Flag::Connect)),
                     row("Warn when a battery is below", "", Ctl::Dial(Dial::LowBattery)),
                 ]);
