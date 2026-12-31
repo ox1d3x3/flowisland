@@ -120,6 +120,9 @@ impl Audio {
 pub fn short_name(full: &str) -> &str {
     let Some((kind, rest)) = full.split_once(" (") else { return full };
     let inner = rest.strip_suffix(')').unwrap_or(rest);
+    // Windows adds "3- " to a device it has seen on another port, and some drivers add the profile.
+    let inner = inner.split_once("- ").filter(|p| !p.0.is_empty() && p.0.bytes().all(|b| b.is_ascii_digit())).map_or(inner, |p| p.1);
+    let inner = inner.strip_suffix("( Stereo )").unwrap_or(inner).trim();
     let generic = ["realtek", "high definition audio", "usb audio device", "nvidia", "amd ", "intel"].iter().any(|g| inner.to_lowercase().contains(g));
     if generic || inner.is_empty() { kind } else { inner }
 }
@@ -145,6 +148,8 @@ mod tests {
         assert_eq!(short_name("Speakers (Realtek(R) Audio)"), "Speakers");
         assert_eq!(short_name("DELL U2723QE (NVIDIA High Definition Audio)"), "DELL U2723QE");
         assert_eq!(short_name("Plain"), "Plain");
+        assert_eq!(short_name("Headphones (Ear (2)( Stereo ))"), "Ear (2)");
+        assert_eq!(short_name("Microphone (3- USB PnP Audio Device)"), "USB PnP Audio Device");
     }
     #[test]
     fn matching() {

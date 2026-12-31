@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.1
+
+### Fixed
+- The laptop's battery was missing from the island until its percentage first changed. It now shows from the start.
+
+- Update checks try again without the Windows proxy settings when those lead nowhere, and sooner after a failure.
+
+### Added
+- Batteries of Nothing and CMF earbuds, which Windows doesn't show. The level is that of the emptier side.
+- The date beside the time on the closed island. It can be switched off in the menu.
+- Battery levels of any device Windows keeps one for, not only those paired by Bluetooth address.
+- **Show every battery** in the menu, and connected devices without a known level are listed there too.
+
 ## 1.0.0
 
 ### Added

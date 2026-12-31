@@ -120,10 +120,10 @@ pub fn list_height(n: usize) -> f32 {
 }
 
 /// Target size for a mode.
-pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], clock: &str, now: f64) -> (f32, f32) {
+pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (clock, date): (&str, &str), now: f64) -> (f32, f32) {
     let tags: f32 = tags(st, cfg).iter().map(|d| tag_width(g, d)).sum();
     let (w, h) = match mode {
-        Mode::Idle => (if st.notices.is_empty() { 34.0 } else { 58.0 } + tags + g.text_width(clock, Font::Pill), 30.0),
+        Mode::Idle => (if st.notices.is_empty() { 34.0 } else { 58.0 } + tags + g.text_width(clock, Font::Pill) + date_width(g, cfg, date), 30.0),
         Mode::Activity if st.live_media(now) => (196.0 + tags, 34.0),
         Mode::Activity => (112.0 + tags, 34.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Device(..))) => (292.0, 58.0),
@@ -158,6 +158,11 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], clo
         }
     };
     if cfg.notch { (w.max(184.0), h) } else { (w, h) }
+}
+
+/// Room for the date on the closed island, with the gap before it.
+fn date_width(g: &Gfx, cfg: &Config, date: &str) -> f32 {
+    if cfg.date { 9.0 + g.text_width(date, Font::Small) } else { 0.0 }
 }
 
 /// Devices whose level stays on the closed island, this PC last unless it is low.
@@ -413,16 +418,26 @@ fn idle(g: &mut Gfx, v: &View) {
         r.w -= used;
     }
     if v.st.notices.is_empty() {
-        g.text(v.clock, Font::Pill, r, v.pal.fg, 0.82, Align::Centre);
+        let w = g.text_width(v.clock, Font::Pill) + date_width(g, v.cfg, v.date);
+        time_and_date(g, v, r.x + (r.w - w) / 2.0);
         return;
     }
-    // Clock and count sit together in the middle, or at the ends of the notch.
+    // Time and count sit together in the middle, or at the ends of the notch.
     let n = v.st.notices.len();
     let tag = if n > 9 { "9+".to_string() } else { n.to_string() };
     let (cx, cy) = (r.x + r.w - 17.0, r.y + r.h / 2.0);
-    g.text(v.clock, Font::Pill, Rect::new(r.x + 15.0, r.y, r.w - 44.0 - used, r.h), v.pal.fg, 0.82, Align::Left);
+    time_and_date(g, v, r.x + 15.0);
     g.dot(cx, cy, 8.5, v.pal.accent, 0.22);
     g.text(&tag, Font::Small, Rect::new(cx - 12.0, r.y, 24.0, r.h), v.pal.accent, 1.0, Align::Centre);
+}
+
+fn time_and_date(g: &mut Gfx, v: &View, x: f32) {
+    let w = g.text_width(v.clock, Font::Pill);
+    g.text(v.clock, Font::Pill, Rect::new(x, v.r.y, w + 2.0, v.r.h), v.pal.fg, 0.86, Align::Left);
+    if v.cfg.date {
+        let d = date_width(g, v.cfg, v.date);
+        g.text(v.date, Font::Small, Rect::new(x + w + 9.0, v.r.y + 0.5, d - 7.0, v.r.h), v.pal.fg, 0.6, Align::Left);
+    }
 }
 
 fn bars(g: &mut Gfx, x: f32, cy: f32, v: &View, playing: bool) {

@@ -1,9 +1,10 @@
 //! Finds wireless devices and their batteries, on a thread of its own.
-use super::pnp::{guid, ids, node, property, text};
-use super::{hid, Msg, Ui};
+use super::pnp::{all_ids, guid, ids, node, property, text};
+use super::{hid, nothing, Msg, Ui};
 use crate::core::battery::{self, Reading, Slot, DIRECT, LOGITECH, RAZER, SONY};
 use crate::core::device::{class_from_cod, class_from_name, Class, Device, Link};
-use std::collections::HashMap;
+use crate::core::nothing::looks_like;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use windows::core::GUID;
@@ -20,7 +21,8 @@ const BATTERY: DEVPROPKEY = key(0x104ea319_6ee2_4701_bd47_8ddbf425bbe5, 2);
 const CONNECTED: DEVPROPKEY = key(0x83da6326_97a6_4088_9453_a1923f573b29, 15);
 
 const BLUETOOTH: &str = "{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}";
-const SYSTEM: &str = "{4d36e97d-e325-11ce-bfc1-08002be10318}";
+/// Everything built into the PC shares this container.
+const THIS_PC: GUID = GUID::from_u128(0x00000000_0000_0000_ffff_ffffffffffff);
 const KEYBOARDS: &str = "{4d36e96b-e325-11ce-bfc1-08002be10318}";
 const MICE: &str = "{4d36e96f-e325-11ce-bfc1-08002be10318}";
 
@@ -43,8 +45,11 @@ pub fn start(ui: Ui, enabled: bool) -> Sender<Cmd> {
         let mut on = enabled;
         let mut changed = true;
         loop {
-            if on && !ui.send(Msg::Devices(w.look(std::mem::take(&mut changed)))) {
-                return;
+            if on {
+                // Earbuds take a moment to answer, so show what is known first.
+                if !ui.send(Msg::Devices(w.look(std::mem::take(&mut changed)))) || (w.ask_buds() && !ui.send(Msg::Devices(w.look(false)))) {
+                    return;
+                }
             }
             let first = if on { rx.recv_timeout(LOOK) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) };
             let mut next = match first {
@@ -69,7 +74,9 @@ pub fn start(ui: Ui, enabled: bool) -> Sender<Cmd> {
 /// Everything found, in words, for bug reports. Leaves out addresses and serial numbers.
 pub fn report() -> String {
     let mut w = Watch::default();
-    let list = w.look(true);
+    w.look(true);
+    w.ask_buds();
+    let list = w.look(false);
     let mut s = String::from("Receivers and cables (vendor:product page:usage interface)\n");
     for e in &w.entries {
         s += &format!("  {:04x}:{:04x} {:04x}:{:04x} {:?}{}\n", e.vid, e.pid, e.page, e.usage, e.interface, if e.bluetooth { " bluetooth" } else { "" });
@@ -78,7 +85,16 @@ pub fn report() -> String {
     for d in list {
         s += &format!("  {} ({:?}): {:?}, level {:?}, charging {}\n", d.name, d.class, d.link, d.battery, d.charging);
     }
+    for b in w.buds.values() {
+        s += &format!("  Asked earbuds directly: {:?}\n", b.said);
+    }
     s
+}
+
+/// Earbuds that only answer on their own service.
+struct Buds {
+    said: Result<(u8, bool), String>,
+    next: Instant,
 }
 
 struct Found {
@@ -93,6 +109,10 @@ struct Watch {
     usb: Vec<Found>,
     read_at: Option<Instant>,
     slots: HashMap<String, (Vec<Slot>, Instant)>,
+    /// By Bluetooth address, while they are connected.
+    buds: HashMap<String, Buds>,
+    /// Connected ones that have not been asked yet are in here too.
+    buds_here: HashSet<String>,
 }
 
 impl Watch {
@@ -106,7 +126,15 @@ impl Watch {
             self.read_at = Some(Instant::now());
             self.usb = self.read(changed);
         }
-        let mut all = bluetooth();
+        let (mut all, ours) = windows_knows();
+        self.buds_here = ours;
+        self.buds.retain(|mac, _| self.buds_here.contains(mac));
+        for f in &mut all {
+            let said = f.d.id.strip_prefix("bt:").and_then(|mac| self.buds.get(mac)).and_then(|b| b.said.as_ref().ok());
+            if let Some((level, charging)) = said {
+                (f.d.battery, f.d.charging) = (Some(*level), *charging);
+            }
+        }
         for u in &self.usb {
             // A controller on Bluetooth is listed by Windows too, but without its level.
             match all.iter_mut().find(|b| u.container.is_some() && b.container == u.container) {
@@ -125,6 +153,29 @@ impl Watch {
             all.extend(xbox());
         }
         all
+    }
+
+    /// Asks connected Nothing earbuds when it is time. True if there is something new.
+    fn ask_buds(&mut self) -> bool {
+        let mut new = false;
+        for mac in &self.buds_here {
+            let old = self.buds.get(mac);
+            if old.is_some_and(|b| Instant::now() < b.next) {
+                continue;
+            }
+            let Ok(address) = u64::from_str_radix(mac, 16) else { continue };
+            let said = nothing::read(address);
+            // A failure keeps the last level and is not repeated as often.
+            let wait = if said.is_ok() { 120 } else { 300 };
+            if let Err(e) = &said {
+                if old.is_none_or(|o| o.said.is_ok()) {
+                    super::log(&format!("earbuds: {e}"));
+                }
+            }
+            new |= said.is_ok() && old.is_none_or(|o| o.said != said);
+            self.buds.insert(mac.clone(), Buds { said, next: Instant::now() + Duration::from_secs(wait) });
+        }
+        new
     }
 
     fn read(&mut self, changed: bool) -> Vec<Found> {
@@ -206,8 +257,11 @@ fn address(id: &str) -> Option<&str> {
     rest.get(..12)
 }
 
-/// Paired Bluetooth devices, with the level Windows itself keeps for them.
-fn bluetooth() -> Vec<Found> {
+/// Paired Bluetooth devices and anything else Windows itself keeps a level for.
+/// Also gives the addresses of connected Nothing earbuds.
+fn windows_knows() -> (Vec<Found>, HashSet<String>) {
+    let mut ours: HashSet<String> = HashSet::new();
+    let service = format!("{:?}", nothing::SERVICE).to_uppercase();
     let mut out: Vec<(String, Found)> = Vec::new();
     let mut parts: HashMap<[u8; 16], u8> = HashMap::new();
     for (class, bit) in [(KEYBOARDS, 1), (MICE, 2)] {
@@ -243,16 +297,32 @@ fn bluetooth() -> Vec<Found> {
             None => out.push((mac.to_string(), f)),
         }
     }
-    // Classic headsets: Windows keeps the level on their hands-free service instead.
-    for id in ids(SYSTEM) {
+    // Windows may keep a level on any part of a device: a headset's hands-free service, or the
+    // keyboard behind a Bluetooth address. So look at everything, whatever it calls itself.
+    let mut more: Vec<Found> = Vec::new();
+    for id in all_ids() {
         let id = id.to_uppercase();
-        if !id.starts_with("BTHENUM\\") {
+        if id.contains(&service) {
+            ours.extend(out.iter().filter(|o| id.contains(&o.0)).map(|o| o.0.clone()));
+        }
+        let Some(n) = node(&id) else { continue };
+        let Some(level) = property(n, &BATTERY).and_then(|b| b.first().copied()).filter(|b| *b <= 100) else { continue };
+        let container = guid(n, &DEVPKEY_Device_ContainerId).filter(|c| *c != THIS_PC && *c != GUID::zeroed());
+        let owner = out.iter_mut().find(|o| id.contains(&o.0) || (container.is_some() && o.1.container == container));
+        if let Some((_, o)) = owner {
+            o.d.battery = o.d.battery.or(Some(level));
             continue;
         }
-        let Some(o) = out.iter_mut().find(|o| o.1.d.battery.is_none() && id.contains(&format!("&{}_C", o.0))) else { continue };
-        o.1.d.battery = node(&id).and_then(|n| property(n, &BATTERY)).and_then(|b| b.first().copied()).filter(|b| *b <= 100);
+        // Not a Bluetooth device, but it has a level all the same.
+        let (Some(c), Some(name)) = (container, property(n, &DEVPKEY_NAME).map(|b| text(&b)).filter(|s| !s.trim().is_empty())) else { continue };
+        if !more.iter().any(|f| f.container == container) {
+            let d = Device { id: format!("dev:{c:?}"), class: class_from_name(&name), name, battery: Some(level), charging: false, link: Link::On };
+            more.push(Found { d, container });
+        }
     }
-    out.into_iter().map(|o| o.1).collect()
+    ours.extend(out.iter().filter(|o| looks_like(&o.1.d.name)).map(|o| o.0.clone()));
+    ours.retain(|mac| out.iter().any(|o| o.0 == *mac && o.1.d.link == Link::On));
+    (out.into_iter().map(|o| o.1).chain(more).collect(), ours)
 }
 
 /// Controllers on Microsoft's own wireless receiver.

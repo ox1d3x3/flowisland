@@ -87,7 +87,7 @@ Notifications, music, volume, timers and wireless batteries<br>in one small, flu
 
 ### Wireless devices
 - Battery levels for mice, keyboards, headsets and controllers, over Bluetooth and many USB receivers.
-- Up to four levels stay on the closed island, also while music plays. A laptop's own battery is one of them. Untick any you don't want there.
+- Up to four levels stay on the closed island, also while music plays. A laptop's own battery is one of them. Untick any you don't want there, or choose **Show every battery**. Connected devices whose level Windows and FlowIsland can't read are greyed out in the same menu.
 - Separate icons for mice, keyboards, headphones, earbuds, speakers, controllers, phones, watches, pens and laptops. A low battery moves to the front and turns red; a charging one is green with a bolt.
 - A message when a device connects or disconnects, and a warning at 20%. A mouse that falls asleep is dimmed, not reported as disconnected.
 
@@ -139,6 +139,7 @@ Right-click the island.
 |---|---|---|
 | Mac-style notch | On or off | Off |
 | OLED pixel shift | On or off | On |
+| Show the date | On or off | On |
 | Theme | Black, White, Match Windows | Black |
 | Colour | From music and apps, Windows accent, None | From music and apps |
 | Background | Solid, Glass | Solid |
@@ -171,7 +172,7 @@ Right-click › **Updates** has **Check now**, **What's new** and the switch for
 
 ## Supported devices
 
-Bluetooth devices, and receivers from **Logitech, Razer, SteelSeries, HyperX, Corsair, Sony and Xbox**.
+Bluetooth devices, and Nothing and CMF earbuds, and receivers from **Logitech, Razer, SteelSeries, HyperX, Corsair, Sony and Xbox**.
 
 <details>
 <summary><b>Full list</b></summary>
@@ -179,6 +180,7 @@ Bluetooth devices, and receivers from **Logitech, Razer, SteelSeries, HyperX, Co
 | Connection | Devices |
 |---|---|
 | Bluetooth | Any paired device whose battery Windows shows in its own settings. Others appear without a level. |
+| Nothing, CMF | Earbuds, over their own Bluetooth service. The emptier side is shown. |
 | Logitech | Mice and keyboards with HID++ 2.0 on Bolt, Unifying and Lightspeed receivers; G533, G535, G633, G733, G933, G PRO and PRO X Wireless headsets |
 | Razer | About 100 product ids for wireless mice and keyboards, including Viper, DeathAdder, Basilisk, Naga, Cobra and BlackWidow models |
 | SteelSeries | Arctis 1, 7, 7+ and 9; Arctis Nova 3P, 5, 7 and Pro Wireless |
@@ -197,9 +199,11 @@ The receivers are read with publicly documented protocols. **Not every model has
 
 **Everything pops up twice.** Turn on Do not disturb in Windows.
 
-**A device is missing or shows no level.** Turn it on and use it for a moment, then wait a minute. Close the maker's own software if it is open, as it can hold the device. To see what FlowIsland finds, run `FlowIsland.exe --report` in the program's folder, then open `report.txt` in `%LOCALAPPDATA%\FlowIsland`. It lists product ids, device names and sound devices, but no addresses or serial numbers.
+**A device is missing or shows no level.** Turn it on and use it for a moment, then wait a minute. Close the maker's own software if it is open, as it can hold the device. To see what FlowIsland finds, run `FlowIsland.exe --report` in the program's folder, then open `report.txt` in `%LOCALAPPDATA%\FlowIsland`. It lists product ids, device names, sound devices and whether GitHub can be reached, but no addresses or serial numbers.
 
 **The volume of an app is not listed.** Apps appear once they have played sound on the current output.
+
+**Updates can't connect.** A firewall or security program may be blocking `FlowIsland.exe`; allow it to reach GitHub. The last lines of `report.txt` say what went wrong. You can always download a new version by hand.
 
 **Something else.** `log.txt` in the same folder says what went wrong.
 

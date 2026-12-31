@@ -30,6 +30,7 @@ pub fn start(ui: Ui, auto: bool, failed: String, from: Option<String>) -> Sender
     std::thread::spawn(move || {
         let mut auto = auto;
         let mut told = String::new();
+        let mut early = true;
         let mut wait = Duration::from_secs(if from.is_some() { 1 } else { 60 });
         let base = from.unwrap_or_else(|| RELEASES.into());
         loop {
@@ -54,7 +55,8 @@ pub fn start(ui: Ui, auto: bool, failed: String, from: Option<String>) -> Sender
                 Ok(n) => n,
                 Err(e) => {
                     super::log(&format!("update: {e}"));
-                    wait = Duration::from_secs(3600);
+                    // Often the network is only just coming up. After that, once an hour is enough.
+                    wait = Duration::from_secs(if std::mem::replace(&mut early, false) { 300 } else { 3600 });
                     UpdateNews::Failed
                 }
             };
@@ -203,8 +205,27 @@ impl Drop for Handle {
     }
 }
 
-/// Fetches an address. None when there is nothing there.
+/// Whether GitHub can be reached, for the report.
+pub fn probe() -> String {
+    match get(&format!("{RELEASES}latest/download/update.json"), 64 << 10) {
+        Ok(Some(b)) => format!("reached GitHub, latest is {}", String::from_utf8_lossy(&b).trim()),
+        Ok(None) => "reached GitHub, no release found".into(),
+        Err(e) => e,
+    }
+}
+
+/// Fetches an address. None when there is nothing there. Uses the proxy Windows is set to, and
+/// if that leads nowhere tries without, since old proxy settings often stay behind.
 fn get(url: &str, max: usize) -> Res<Option<Vec<u8>>> {
+    fetch(url, max, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY).or_else(|a| {
+        fetch(url, max, WINHTTP_ACCESS_TYPE_NO_PROXY).map_err(|b| {
+            let hint = if b.contains("0x80072EFD") { ". A firewall or security program may be blocking FlowIsland" } else { "" };
+            format!("with the Windows proxy settings: {a}; without: {b}{hint}")
+        })
+    })
+}
+
+fn fetch(url: &str, max: usize, access: WINHTTP_ACCESS_TYPE) -> Res<Option<Vec<u8>>> {
     if !safe(url) {
         return Err("not a safe address".into());
     }
@@ -218,7 +239,7 @@ fn get(url: &str, max: usize) -> Res<Option<Vec<u8>>> {
     let err = |e: Error| e.to_string();
     unsafe {
         let agent = HSTRING::from(format!("FlowIsland/{VERSION}"));
-        let s = Handle::new(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
+        let s = Handle::new(WinHttpOpen(&agent, access, PCWSTR::null(), PCWSTR::null(), 0))?;
         WinHttpSetTimeouts(s.0, 15_000, 15_000, 30_000, 30_000).map_err(err)?;
         let c = Handle::new(WinHttpConnect(s.0, &HSTRING::from(host), port, 0))?;
         // Redirects are followed, but never from an encrypted address to an open one.
