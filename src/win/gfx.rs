@@ -1,6 +1,7 @@
 //! Thin Direct2D layer. Draws straight to the graphics card where Windows allows it, or
 //! into memory for a layered window and for saved pictures.
 use super::screen::{Screen, PIXEL};
+use super::watch;
 use crate::core::state::Image;
 use crate::core::theme::Rgb;
 use std::cell::RefCell;
@@ -298,11 +299,11 @@ impl Gfx {
         Ok(())
     }
 
-    /// Waits for the screen's next refresh. False if there is nothing to wait for.
-    pub fn wait(&self) -> bool {
+    /// Waits until the screen can take a picture. False if it still can't after a moment.
+    pub fn ready(&self) -> bool {
         match &self.out {
-            Out::Screen(s, _) => { s.wait(); true }
-            Out::Memory(_) => false,
+            Out::Screen(s, _) => s.ready(),
+            Out::Memory(_) => true,
         }
     }
 
@@ -324,6 +325,7 @@ impl Gfx {
             self.images.retain(|_, i| i.2);
             keep_used(&self.textures);
             keep_used(&self.layouts);
+            watch::at(watch::FINISH);
             if let Err(e) = self.rt.EndDraw(None, None) {
                 self.rebuild()?;
                 return Err(e);
@@ -361,7 +363,7 @@ impl Gfx {
     /// Shows the picture, of which only the first `rows` pixel rows are used.
     pub fn present(&mut self, hwnd: HWND, x: i32, y: i32, rows: i32, alpha: f32) -> Result<()> {
         let r = match &self.out {
-            Out::Screen(s, _) => s.present(alpha),
+            Out::Screen(s, _) => s.present(rows.max(1) as u32, alpha),
             Out::Memory(m) => unsafe {
                 let _ = GdiFlush();
                 let size = SIZE { cx: self.px.0, cy: rows.clamp(1, self.px.1) };

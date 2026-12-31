@@ -111,7 +111,8 @@ pub struct Config {
     /// Distance from the top edge.
     pub gap: u32,
     /// Milliseconds the pointer rests on the island before it opens.
-    pub hover_after: u32,
+    /// Milliseconds. In 1.2.0 this was `hover_after`, whose usual 220 felt slow.
+    pub hover_delay: u32,
     /// Milliseconds after the pointer leaves before the panel closes.
     pub close_after: u32,
     /// Seconds without activity before the island dims or hides.
@@ -147,7 +148,7 @@ impl Dial {
             Dial::Light => (0, 200, 10),
             Dial::Corners => (8, 28, 1),
             Dial::Gap => (0, 40, 1),
-            Dial::HoverAfter => (100, 1000, 20),
+            Dial::HoverAfter => (40, 1000, 20),
             Dial::CloseAfter => (200, 3000, 100),
             Dial::IdleAfter => (5, 120, 5),
             Dial::IdleLight => (10, 90, 2),
@@ -201,7 +202,7 @@ impl Default for Config {
             light: 100,
             corners: 28,
             gap: 8,
-            hover_after: 220,
+            hover_delay: 80,
             close_after: 700,
             idle_after: 20,
             idle_light: 42,
@@ -247,7 +248,7 @@ impl Config {
             Dial::Light => self.light,
             Dial::Corners => self.corners,
             Dial::Gap => self.gap,
-            Dial::HoverAfter => self.hover_after,
+            Dial::HoverAfter => self.hover_delay,
             Dial::CloseAfter => self.close_after,
             Dial::IdleAfter => self.idle_after,
             Dial::IdleLight => self.idle_light,
@@ -263,7 +264,7 @@ impl Config {
             Dial::Light => self.light = v,
             Dial::Corners => self.corners = v,
             Dial::Gap => self.gap = v,
-            Dial::HoverAfter => self.hover_after = v,
+            Dial::HoverAfter => self.hover_delay = v,
             Dial::CloseAfter => self.close_after = v,
             Dial::IdleAfter => self.idle_after = v,
             Dial::IdleLight => self.idle_light = v,
@@ -310,12 +311,12 @@ mod tests {
         fs::write(&p, r#"{"notch":true,"scale_percent":9000,"hide_fullscreen":true}"#).unwrap();
         let c = Config::load(&p);
         assert!(!c.minimise_fullscreen && c.look == Look::Black && !c.mono && c.notch && c.time && c.date && c.weather && c.hover && c.place.is_none() && c.sound && c.glow && c.devices && c.island_batteries && c.auto_update && c.low_battery == 20 && c.scale_percent == 150);
-        assert!(c.theme.is_none() && c.source() == Source::Media && c.gap == 8 && c.motion == Motion::Fluid && c.hover_after == 220);
+        assert!(c.theme.is_none() && c.source() == Source::Media && c.gap == 8 && c.motion == Motion::Fluid && c.hover_delay == 80);
         // Colours survive, and a damaged one costs nothing else.
-        fs::write(&p, r##"{"notch":true,"theme":{"back":"#0B1020","accent":"oops","second":"#B28DFF"},"gap":900,"hover_after":0}"##).unwrap();
+        fs::write(&p, r##"{"notch":true,"theme":{"back":"#0B1020","accent":"oops","second":"#B28DFF"},"gap":900,"hover_delay":0}"##).unwrap();
         let c = Config::load(&p);
         assert_eq!(c.theme, Some(Mix { back: Hex(0x0B1020), accent: Hex(0), second: Hex(0xB28DFF) }));
-        assert!(c.notch && c.gap == 40 && c.hover_after == 100 && c.source() == Source::Theme);
+        assert!(c.notch && c.gap == 40 && c.hover_delay == 40 && c.source() == Source::Theme);
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

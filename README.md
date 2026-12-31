@@ -26,6 +26,10 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 
 <br>
 
+<img src="docs/demo.webp" width="820" alt="The island opening on hover, a headset connecting, a security code, music, volume and themes">
+
+<br>
+
 ![The panel, the Sound page and the white theme](docs/preview.png)
 
 </div>
@@ -80,8 +84,8 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 
 ### On the closed island
 - Time, date, weather and batteries, in that order. Choose which to show; the island grows and shrinks to fit.
-- Click one to see more: a calendar with week numbers, today's weather with the next hours and days, or every device with its level.
 - **Open on hover.** Rest the pointer on the island for a moment and it opens. Switch it off if you prefer to click.
+- From the open island, choose the date for a calendar with week numbers, the weather for the next hours and days, or a battery for every device with its level.
 
 ![The volume card, batteries on the closed island, a notification, device messages, and music with a timer](docs/states.png)
 
@@ -137,8 +141,8 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 
 | Do this | To |
 |---|---|
-| Rest the pointer on the island | Open what is under it, or the panel |
-| Click the time, date, weather or batteries | Open the calendar, the weather or your devices |
+| Rest the pointer on the island | Open the panel |
+| Click the date, the weather or a battery in the panel | Open the calendar, the weather or your devices |
 | Click the island | Open or close the panel |
 | Click a headset | Open its page |
 | Turn the wheel over the closed island | Change the volume and open the volume card |
@@ -167,7 +171,7 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 | | Size | 75% to 150% | 100% |
 | | Distance from the top | 0 to 40 | 8 |
 | | Display | Any connected one | The main one |
-| **Behaviour** | Open on hover | On or off, after 0.1 to 1 second | On, 0.22 seconds |
+| **Behaviour** | Open on hover | On or off, after 0.04 to 1 second | On, 0.08 seconds |
 | | Close after the pointer leaves | 0.2 to 3 seconds | 0.7 seconds |
 | | When idle | Stays bright, Dims, Hides; after 5 to 120 seconds; how bright | Dims to 42% after 20 seconds |
 | | Minimise in full screen | On or off | Off |

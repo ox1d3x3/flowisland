@@ -1,7 +1,8 @@
 //! Where finished pictures go. Normally that is a swap chain which Windows' compositor
 //! shows directly, at the refresh rate of whatever monitor the island is on.
+use std::cell::Cell;
 use windows::core::{Interface, Result};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, HWND};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, HWND, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
@@ -17,6 +18,8 @@ struct Chain {
     swap: IDXGISwapChain2,
     /// Signalled when Windows is ready for the next picture.
     ready: HANDLE,
+    /// When a picture was handed over that Windows has not taken yet.
+    owed: Cell<Option<f64>>,
     /// The picture is drawn here first, so that it can be kept and faded.
     canvas: ID2D1Bitmap1,
     back: ID2D1Bitmap1,
@@ -97,7 +100,7 @@ impl Screen {
             let back = self.ctx.CreateBitmapFromDxgiSurface(&swap.GetBuffer::<IDXGISurface>(0)?, Some(&p))?;
             self.visual.SetContent(&swap)?;
             self.comp.Commit()?;
-            self.chain = Some(Chain { ready: swap.GetFrameLatencyWaitableObject(), swap, canvas, back, px: (w, h) });
+            self.chain = Some(Chain { ready: swap.GetFrameLatencyWaitableObject(), owed: Cell::new(None), swap, canvas, back, px: (w, h) });
             Ok(())
         }
     }
@@ -108,11 +111,19 @@ impl Screen {
         }
     }
 
-    /// Returns once Windows can take another picture, which is once per refresh.
-    pub fn wait(&self) {
-        if let Some(c) = &self.chain {
-            unsafe { WaitForSingleObject(c.ready, 100); }
+    /// Waits until Windows has taken the last picture, which is once per refresh. Drawing sooner
+    /// only fills its queue, and then the drawing itself gets stuck, at times for seconds.
+    /// False if it is still not taken after a moment: come back later.
+    pub fn ready(&self) -> bool {
+        let Some(c) = &self.chain else { return true };
+        let Some(since) = c.owed.get() else { return true };
+        let taken = unsafe { WaitForSingleObject(c.ready, 40) } == WAIT_OBJECT_0;
+        // Windows takes nothing while the display is off, and may not say when it is back.
+        if taken || super::now() - since > 1.0 {
+            c.owed.set(None);
+            return true;
         }
+        false
     }
 
     /// Copy of the first `rows` pixel rows of the last picture.
@@ -126,15 +137,21 @@ impl Screen {
         }
     }
 
-    pub fn present(&self, alpha: f32) -> Result<()> {
+    /// Shows the picture, of which only the first `rows` pixel rows are used.
+    pub fn present(&self, rows: u32, alpha: f32) -> Result<()> {
         let Some(c) = &self.chain else { return Ok(()) };
         unsafe {
             self.ctx.SetTarget(&c.back);
             self.ctx.BeginDraw();
             self.ctx.SetTransform(&windows_numerics::Matrix3x2::identity());
             self.ctx.Clear(Some(&D2D1_COLOR_F::default()));
-            self.ctx.DrawBitmap(&c.canvas, None, alpha, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+            let used = D2D_RECT_F { left: 0.0, top: 0.0, right: c.px.0 as f32, bottom: rows.min(c.px.1) as f32 };
+            self.ctx.DrawBitmap(&c.canvas, Some(&used), alpha, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(&used), None);
             self.ctx.EndDraw(None, None)?;
+            // Windows signals more often than it takes pictures. A leftover signal would let the
+            // next picture through early, and then they pile up.
+            while WaitForSingleObject(c.ready, 0) == WAIT_OBJECT_0 {}
+            c.owed.set(Some(super::now()));
             c.swap.Present(1, DXGI_PRESENT(0)).ok()
         }
     }

@@ -46,6 +46,8 @@ jobs:
       - name: Look at the real screen
         shell: pwsh
         run: |
+          # This machine has animations switched off, unlike most PCs.
+          python -c "import ctypes; ctypes.windll.user32.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 0)"
           $p = Start-Process target/release/FlowIsland.exe -ArgumentList '--demo --seconds 14' -PassThru
           python tools/on_screen.py shots
           if ($LASTEXITCODE) { throw 'the island is not on the screen' }
@@ -59,6 +61,12 @@ jobs:
           python tools/settings.py shots
           if ($LASTEXITCODE) { throw 'the settings window does not work' }
           $p.WaitForExit(60000) | Out-Null
+          $p = Start-Process target/release/FlowIsland.exe -ArgumentList '--demo --calm --settings --seconds 32' -PassThru
+          python tools/monkey.py 7 22
+          if ($LASTEXITCODE) { throw 'the settings window stops answering' }
+          $p.WaitForExit(60000) | Out-Null
+          python tools/smooth.py "$env:LOCALAPPDATA/FlowIsland/log.txt"
+          if ($LASTEXITCODE) { throw 'motion is not even' }
           Remove-Item "$env:LOCALAPPDATA/FlowIsland/settings.json" -ErrorAction SilentlyContinue
       - name: Update from a local stand-in for GitHub
         shell: pwsh

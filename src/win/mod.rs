@@ -16,6 +16,7 @@ mod shell;
 mod system;
 mod update;
 mod view;
+mod watch;
 mod weather;
 
 pub use shell::log;
@@ -25,6 +26,7 @@ use crate::core::device::Device;
 use crate::core::headset::Status;
 use crate::core::state::{Image, Media, Raw};
 use crate::core::update::UpdateNews;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{sync_channel, Sender};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -51,6 +53,8 @@ pub enum Msg {
     Devices(Vec<Device>),
     /// About the headset whose page is open, by device id.
     Headset(String, Status),
+    /// The town typed in, or none.
+    Place(Option<String>),
     /// `asked` when the user chose to check.
     Update { news: UpdateNews, asked: bool },
 }
@@ -72,10 +76,22 @@ impl Ui {
     }
 }
 
+/// Set while the demo is recorded, where time passes by pictures. Zero otherwise.
+static FILMED: AtomicU64 = AtomicU64::new(0);
+
 /// Monotonic seconds since start.
 pub fn now() -> f64 {
+    let f = FILMED.load(Relaxed);
+    if f != 0 {
+        return f64::from_bits(f);
+    }
     static T: OnceLock<Instant> = OnceLock::new();
     T.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
+/// Stops the real clock at `t`.
+pub fn film(t: f64) {
+    FILMED.store(t.to_bits(), Relaxed);
 }
 
 pub fn unix() -> i64 {

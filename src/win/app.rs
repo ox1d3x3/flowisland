@@ -2,7 +2,7 @@
 use super::gfx::{Gfx, Rect};
 use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{ask, audio, devices, headset, media, notify, now, pages, settings, shell, system, unix, update, weather, Msg, Ui, WM_WAKE};
+use super::{ask, audio, devices, film, headset, media, notify, now, pages, settings, shell, system, unix, update, watch, weather, Msg, Ui, WM_WAKE};
 use crate::core::audio::{Audio, Channel, Level};
 use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
@@ -27,7 +27,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT, SND_SYSTEM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -129,6 +129,10 @@ struct App {
     path: PathBuf,
     save: bool,
     rx: Receiver<Msg>,
+    /// For what has to be done elsewhere.
+    ui: Option<Ui>,
+    /// The question for a town is on the screen.
+    asking: bool,
     notify: Option<Sender<notify::Cmd>>,
     media: Option<Sender<media::Cmd>>,
     audio: Option<Sender<audio::Cmd>>,
@@ -331,7 +335,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, save: false, rx, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, save: false, rx, ui: None, asking: false, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -548,6 +552,15 @@ impl App {
                 }
             }
             Msg::Mic(_) if self.sliding_volume(Channel::Mic) => {}
+            Msg::Place(name) => {
+                self.asking = false;
+                if let Some(name) = name {
+                    (self.st.no_weather, self.st.weather) = (None, None);
+                    self.ask_weather(weather::Cmd::Find(name));
+                    self.cfg.weather = true;
+                    self.open(Page::Weather);
+                }
+            }
             Msg::Mic(l) => self.st.audio.mic = Some(l),
             Msg::Audio(mut a) => {
                 // While a slider is held it leads, and what Windows reports is a moment old.
@@ -652,14 +665,11 @@ impl App {
     }
 
     fn choose_place(&mut self) {
+        let Some(ui) = self.ui.clone().filter(|_| !self.asking) else { return };
         let old = self.cfg.place.as_ref().map_or("", |p| &p.name).to_string();
-        if let Some(name) = ask::line("Weather", "Town or city:", &old) {
-            self.st.no_weather = None;
-            self.st.weather = None;
-            self.ask_weather(weather::Cmd::Find(name));
-            self.cfg.weather = true;
-            self.open(Page::Weather);
-        }
+        self.asking = true;
+        // On a thread of its own, or the island and its settings would stand still until the answer.
+        std::thread::spawn(move || ui.send(Msg::Place(ask::line("Weather", "Town or city:", &old))));
     }
 
     /// Brings the calendar up to date, or moves it.
@@ -803,7 +813,8 @@ impl App {
                 self.sound(audio::Cmd::Use(id));
             }
             Act::Page(p) => self.go(p),
-            Act::Show(p) => self.open(p),
+            // Without open on hover, the first click opens the whole island to choose from.
+            Act::Show(p) => self.open(if self.cfg.hover { p } else { Page::Home }),
             Act::Month(0) => self.turn_calendar(0),
             Act::Month(n) => self.turn_calendar(self.st.calendar.away + n),
             Act::ChoosePlace => self.choose_place(),
@@ -997,13 +1008,12 @@ impl App {
         if self.st.expanded && !hold && t - self.left_at > secs(self.cfg.close_after) {
             self.st.expanded = false;
         }
-        // A resting pointer opens what it is on: the weather, a battery, or the whole panel.
-        if self.cfg.hover && !self.full && self.press.is_none() && self.rests.is_some_and(|r| t - r >= secs(self.cfg.hover_after)) {
+        // A resting pointer opens the whole island, to choose from.
+        if self.cfg.hover && !self.full && self.press.is_none() && self.rests.is_some_and(|r| t - r >= secs(self.cfg.hover_delay)) {
             self.rests = None;
             if !self.st.expanded && matches!(self.mode, Mode::Idle | Mode::Activity) {
-                let page = self.pointer.and_then(|p| self.hit(p)).and_then(|h| if let Act::Show(p) = h.act { Some(p) } else { None });
                 self.st.open_group = None;
-                self.open(page.unwrap_or(Page::Home));
+                self.open(Page::Home);
             }
         }
         // A finished swipe removes the notification.
@@ -1191,11 +1201,11 @@ impl App {
                 next = Some(next.map_or(c, |n| n.min(c)));
             }
             if let Some(r) = self.rests.filter(|_| self.cfg.hover && matches!(mode, Mode::Idle | Mode::Activity)) {
-                let r = r + secs(self.cfg.hover_after);
+                let r = r + secs(self.cfg.hover_delay);
                 next = Some(next.map_or(r, |n| n.min(r)));
             }
             match next {
-                Some(d) => { SetTimer(Some(self.hwnd), DEADLINE, (((d - t) * 1000.0) as i64 + 12).clamp(12, 3_600_000) as u32, None); }
+                Some(d) => { SetTimer(Some(self.hwnd), DEADLINE, (((d - t) * 1000.0).ceil() as i64 + 1).clamp(1, 3_600_000) as u32, None); }
                 None => { let _ = KillTimer(Some(self.hwnd), DEADLINE); }
             }
         }
@@ -1231,9 +1241,11 @@ impl App {
         let x = (self.screen.left + self.screen.right) / 2 - self.g.px.0 / 2 + self.shift.0;
         let y = self.screen.top + if self.cfg.notch { 0 } else { self.shift.1 };
         let rows = ((r.y + r.h + 4.0).max(1.0) * s).ceil() as i32;
+        watch::at(watch::WINDOW);
         if self.g.direct() {
             self.settle_window(x, y, r);
         }
+        watch::at(watch::SHOW);
         if self.g.present(self.hwnd, x, y, rows, self.alpha.pos.clamp(0.004, 1.0)).is_err() {
             self.dirty = true;
         }
@@ -1671,6 +1683,9 @@ pub fn run() -> Result<()> {
     if let Some(i) = args.iter().position(|a| a == "--snapshot") {
         return snapshot(args.get(i + 1).map_or(".", |s| s.as_str()));
     }
+    if let Some(i) = args.iter().position(|a| a == "--film") {
+        return record(args.get(i + 1).map_or(".", |s| s.as_str()));
+    }
     if args.iter().any(|a| a == "--report") {
         return report();
     }
@@ -1698,6 +1713,7 @@ pub fn run() -> Result<()> {
     let (tx, rx) = channel();
     let mut app = App::new(hwnd, g, rx, cfg, path, demo)?;
     let ui = Ui { tx, hwnd: hwnd.0 as isize };
+    app.ui = Some(ui.clone());
     if demo {
         app.st.sync(vec![], &app.cfg.habits, now());
         app.st.set_media(Some(sample_media()), now());
@@ -1763,13 +1779,16 @@ fn finish_update(app: &mut App, v: &str) {
 fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
     let mut m = MSG::default();
     let mut moving = true;
+    let mut film = Film::default();
+    watch::start();
+    // Pictures are due every few milliseconds, also while a game keeps the processor busy.
+    unsafe { let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL); }
     app.pace.start(now());
-    let (mut frames, mut work) = (0u64, 0.0);
-    // How evenly motion was shown, for the log.
-    let (mut steady, mut late, mut since) = (0u64, 0u64, None);
     loop {
         let panel = |app: &App| app.panel.as_ref().is_some_and(|p| p.busy());
         if !moving && !app.dirty && !panel(app) {
+            watch::at(watch::ASLEEP);
+            film.cut(app);
             if app.bars_on {
                 // Follows the music at about 60 pictures a second.
                 unsafe { MsgWaitForMultipleObjectsEx(None, 15, QS_ALLINPUT, MWMO_INPUTAVAILABLE); }
@@ -1780,13 +1799,20 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
                     return Ok(());
                 }
                 unsafe {
-                let _ = TranslateMessage(&m);
-                DispatchMessageW(&m);
-            }
+                    let _ = TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
                 app.pace.start(now());
             }
-            since = None;
         }
+        // Waits for the screen first, so that what follows uses the newest input and is shown
+        // at the very next refresh, whatever the monitor's rate.
+        watch::at(watch::WAIT);
+        let island_ready = !(moving || app.dirty) || app.g.ready();
+        let panel_ready = !panel(app) || app.panel.as_ref().is_some_and(|p| p.ready());
+        watch::at(watch::MESSAGES);
+        // A mouse can send thousands of messages a second. They must not hold up the picture.
+        let from = now();
         while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
             if m.message == WM_QUIT {
                 return Ok(());
@@ -1795,55 +1821,111 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
                 let _ = TranslateMessage(&m);
                 DispatchMessageW(&m);
             }
+            if now() - from > 0.002 {
+                break;
+            }
         }
-        while let Some(e) = EVENTS.with(|q| q.borrow_mut().pop_front()) {
+        watch::at(watch::EVENTS);
+        while let Some(e) = next_event() {
             app.on(e);
         }
         if end.is_some_and(|e| now() > e) {
-            shell::log(&format!(
-                "ran {:.0}s, {frames} frames, {:.2} ms each, {} at {:.0} Hz, {late} of {steady} moving frames late",
-                now(), work * 1000.0 / frames.max(1) as f64, if app.g.direct() { "direct" } else { "through memory" }, app.hz
-            ));
+            film.tell(app, true);
             return Ok(());
         }
-        let island = moving || app.dirty;
-        if !island && !panel(app) {
+        let island = (moving || app.dirty) && island_ready;
+        let settings = panel(app) && panel_ready;
+        if !island && !settings {
             continue;
         }
-        app.dirty = false;
         let t = now();
         let dt = app.pace.step(t);
-        if !island {
-            // Only the settings window has something to show.
-            app.draw_panel(dt);
-            if !app.panel.as_ref().is_some_and(|p| p.wait()) && unsafe { DwmFlush() }.is_err() {
-                std::thread::sleep(std::time::Duration::from_millis(5));
+        if island {
+            app.dirty = false;
+            watch::at(watch::STEP);
+            moving = app.step(dt);
+            app.g.still = !moving;
+            watch::at(watch::DRAW);
+            app.draw();
+            film.shot(t, now() - t, moving);
+            // Its preview follows the island, but not the beat of the music.
+            if let Some(p) = app.panel.as_mut().filter(|_| moving || !app.bars_on) {
+                p.refresh();
             }
-            continue;
         }
-        if let Some(before) = since.replace(t) {
-            steady += 1;
-            late += (t - before > 1.5 / app.hz.max(20.0)) as u64;
-        }
-        moving = app.step(dt);
-        app.g.still = !moving;
-        app.draw();
-        // Its preview follows the island, but not the beat of the music.
-        if let Some(p) = app.panel.as_mut().filter(|_| moving || !app.bars_on) {
-            p.refresh();
-        }
-        if panel(app) {
+        if settings {
+            watch::at(watch::SETTINGS);
             app.draw_panel(dt);
         }
-        frames += 1;
-        work += now() - t;
-        if moving {
-            // One picture per refresh, whatever the monitor's rate.
+        // Where the screen doesn't set the pace, the compositor does.
+        let paced = if island { app.shown && app.g.direct() } else { app.panel.as_ref().is_some_and(|p| p.paced()) };
+        if !paced && (moving || !island) {
+            watch::at(watch::WAIT);
             let before = now();
-            if !(app.shown && app.g.wait()) && unsafe { DwmFlush() }.is_err() || now() - before < 0.0002 && now() - t < 0.001 {
-                std::thread::sleep(std::time::Duration::from_millis(2));
+            if unsafe { DwmFlush() }.is_err() || now() - before < 0.0002 && now() - t < 0.001 {
+                std::thread::sleep(std::time::Duration::from_millis(3));
             }
         }
+    }
+}
+
+/// The next thing that happened. Of several moves in a row only the last one counts.
+fn next_event() -> Option<Ev> {
+    let moves = |e: &Ev| match e {
+        Ev::Move(..) => 1,
+        Ev::Panel(settings::Ev::Move(..)) => 2,
+        _ => 0,
+    };
+    EVENTS.with(|q| {
+        let mut q = q.borrow_mut();
+        let mut e = q.pop_front()?;
+        while moves(&e) != 0 && q.front().is_some_and(|n| moves(n) == moves(&e)) {
+            e = q.pop_front()?;
+        }
+        Some(e)
+    })
+}
+
+/// How evenly motion was shown, for the log.
+#[derive(Default)]
+struct Film {
+    last: Option<f64>,
+    gaps: Vec<f32>,
+    frames: u64,
+    work: f64,
+    told: Option<f64>,
+}
+
+impl Film {
+    fn shot(&mut self, t: f64, work: f64, moving: bool) {
+        self.frames += 1;
+        self.work += work;
+        if let Some(l) = self.last.filter(|_| self.gaps.len() < 20_000) {
+            self.gaps.push((t - l) as f32);
+        }
+        self.last = moving.then_some(t);
+    }
+
+    /// Everything stands still. Writes a line now and then.
+    fn cut(&mut self, app: &App) {
+        self.last = None;
+        if self.gaps.len() > 400 && self.told.is_none_or(|t| now() - t > 1800.0) {
+            self.tell(app, false);
+        }
+    }
+
+    fn tell(&mut self, app: &App, end: bool) {
+        self.told = Some(now());
+        let (p, n) = (1.0 / app.hz.max(20.0) as f32, self.gaps.len());
+        let count = |f: &dyn Fn(f32) -> bool| self.gaps.iter().filter(|g| f(**g)).count();
+        let (late, early) = (count(&|g| g > 1.5 * p), count(&|g| g < 0.6 * p));
+        let worst = self.gaps.iter().fold(0.0f32, |a, b| a.max(*b)) * 1000.0;
+        shell::log(&format!(
+            "{}{} frames, {:.2} ms each, {}x{} {} at {:.0} Hz, {late} late and {early} early of {n} moving frames, longest {worst:.0} ms",
+            if end { format!("ran {:.0}s, ", now()) } else { "motion: ".into() },
+            self.frames, self.work * 1000.0 / self.frames.max(1) as f64, app.g.px.0, app.g.px.1, if app.g.direct() { "direct" } else { "through memory" }, app.hz
+        ));
+        *self = Film { told: self.told, ..Film::default() };
     }
 }
 
@@ -1877,6 +1959,123 @@ fn report() -> Result<()> {
     if let Err(e) = std::fs::write(&p, s) {
         shell::log(&format!("could not write the report: {e}"));
     }
+    Ok(())
+}
+
+/// Development aid: plays a short story on the real island and writes every picture, for the
+/// demo in the readme. `tools/demo.py` puts them together.
+fn record(dir: &str) -> Result<()> {
+    const FPS: f64 = 100.0 / 3.0;
+    film(1.0);
+    let hwnd = window(w!("FlowIslandFilm"), false)?;
+    let (_tx, rx) = channel();
+    let mut app = App::new(hwnd, Gfx::new(CANVAS_W, CANVAS_H, 2.0, false)?, rx, Config::default(), PathBuf::new(), true)?;
+    (app.animate, app.fahrenheit, app.clock, app.date) = (true, false, "9:41".into(), "Thu 31 Dec".into());
+    app.battery = None;
+    app.st.sync(vec![], &app.cfg.habits, now());
+    app.st.audio = Audio { outputs: vec![], mic: None, ..sample_audio() };
+    let mut near = sample_devices();
+    near.truncate(2);
+    let late = near.remove(0);
+    app.st.devices.sync(near.clone(), 20);
+    app.st.weather = Some(sample_weather());
+    let mut panel = settings::Panel::picture(1.6, preview_island())?;
+    let mut list = String::new();
+    let (mut t, mut n) = (1.0, 0u32);
+    let mut hand = (760.0f32, 420.0f32);
+    // Moves the pointer to a place on a desktop of 1000 by 620, then lets time pass.
+    // `open` is how far the settings window has come in.
+    let mut play = |app: &mut App, panel: &mut settings::Panel, to: (f32, f32), secs: f64, open: Option<(f32, f32)>, press: bool| {
+        let from = hand;
+        let frames = (secs * FPS).round() as u32;
+        let travel = if to == from { 0.0 } else { 0.45 * FPS as f32 };
+        for i in 0..frames {
+            let k = if travel > 0.0 { ((i + 1) as f32 / travel).min(1.0) } else { 1.0 };
+            let k = k * k * (3.0 - 2.0 * k);
+            hand = (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k);
+            t += 1.0 / FPS;
+            film(t);
+            // The island is in the middle of the desktop, at its top.
+            let p = (hand.0 - (1000.0 - CANVAS_W) / 2.0, hand.1);
+            let r = app.rect();
+            let over = Rect::new(r.x - 4.0, 0.0, r.w + 8.0, r.y + r.h + 4.0).has(p);
+            if over && app.pointer.is_none() {
+                app.rests = Some(t);
+            }
+            if !over && app.pointer.is_some() {
+                (app.rests, app.left_at) = (None, t);
+            }
+            app.pointer = over.then_some(p);
+            app.active_at = t;
+            app.g.still = !app.step((1.0 / FPS) as f32);
+            app.draw();
+            let r = app.rect();
+            let rows = (((r.y + r.h + 4.0) * 2.0) as usize).min(app.g.px.1 as usize);
+            let all = app.g.pixels();
+            let _ = std::fs::write(format!("{dir}/i{n:04}"), &all[..rows * app.g.px.0 as usize * 4]);
+            let mut window = -1.0;
+            if let Some((a, b)) = open {
+                window = a + (b - a) * ((i + 1) as f32 / (0.4 * FPS as f32)).min(1.0);
+                // The window is drawn at 0.8 of its size, 90 down and 148 in.
+                let q = ((hand.0 - 148.0) / 0.8, (hand.1 - 90.0) / 0.8);
+                panel.point(Some(q));
+                panel.draw(&app.info(), (1.0 / FPS) as f32);
+                let _ = std::fs::write(format!("{dir}/w{n:04}"), panel.pixels().1);
+            }
+            let c = view::radius(&r, &app.cfg);
+            list += &format!("{} {} {} {} {c} {} {} {} {window}\n", r.x, r.y, r.w, r.h, hand.0, hand.1, (press && k >= 1.0 && i < frames / 2 + 6) as u8);
+            n += 1;
+        }
+    };
+    let away = (700.0, 470.0);
+    app.step(1.0);
+    play(&mut app, &mut panel, away, 1.0, None, false);
+    // Rest on the island and it opens. Then choose the weather.
+    play(&mut app, &mut panel, (500.0, 24.0), 1.5, None, false);
+    if let Some(r) = app.hits.iter().find(|h| h.act == Act::Page(Page::Weather)).map(|h| h.r) {
+        let at = (r.x + r.w / 2.0 + (1000.0 - CANVAS_W) / 2.0, r.y + r.h / 2.0);
+        play(&mut app, &mut panel, at, 0.7, None, true);
+        app.act(Act::Page(Page::Weather));
+        play(&mut app, &mut panel, at, 2.2, None, false);
+    }
+    play(&mut app, &mut panel, away, 1.7, None, false);
+    // A headset connects.
+    near.insert(0, late.clone());
+    app.device_news(near.clone(), now());
+    app.st.show_hud(Hud::Device(DeviceNews::Connected, late), now());
+    play(&mut app, &mut panel, away, 2.4, None, false);
+    // A code arrives.
+    app.st.sync(samples().into_iter().filter(|r| r.title == "Security code").collect(), &app.cfg.habits, now());
+    play(&mut app, &mut panel, away, 2.4, None, false);
+    app.st.end_peek();
+    app.st.dismiss(&(SAMPLE_ID..SAMPLE_ID + 8).collect::<Vec<_>>());
+    // Music, and the whole panel.
+    app.st.set_media(Some(Media { at: now(), ..sample_media() }), now());
+    play(&mut app, &mut panel, away, 1.2, None, false);
+    play(&mut app, &mut panel, (470.0, 26.0), 3.0, None, false);
+    play(&mut app, &mut panel, away, 1.5, None, false);
+    // The wheel.
+    play(&mut app, &mut panel, (500.0, 24.0), 0.55, None, false);
+    for _ in 0..12 {
+        app.rests = None;
+        if let Some(l) = &mut app.st.audio.out {
+            l.at = (l.at + 0.02).min(1.0);
+        }
+        app.st.show_volume(now());
+        play(&mut app, &mut panel, (500.0, 24.0), 0.09, None, false);
+    }
+    play(&mut app, &mut panel, away, 1.6, None, false);
+    // Themes.
+    play(&mut app, &mut panel, away, 0.9, Some((0.0, 1.0)), false);
+    for (theme, at) in [("Neon", (640.0, 385.0)), ("Aurora", (386.0, 385.0)), ("Lavender", (512.0, 460.0)), ("Ember", (640.0, 460.0)), ("Midnight", (770.0, 305.0))] {
+        play(&mut app, &mut panel, at, 0.5, Some((1.0, 1.0)), true);
+        app.cfg.theme = THEMES.iter().find(|t| t.0 == theme).map(|t| t.1);
+        play(&mut app, &mut panel, at, 0.75, Some((1.0, 1.0)), false);
+    }
+    app.st.media = None;
+    app.cfg.theme = None;
+    play(&mut app, &mut panel, (760.0, 420.0), 1.0, Some((1.0, 0.0)), false);
+    let _ = std::fs::write(format!("{dir}/list.txt"), list);
     Ok(())
 }
 
