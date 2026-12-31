@@ -1,0 +1,21 @@
+name: Bench
+on: {push: {branches: ['bench/**']}}
+permissions: {contents: read}
+jobs:
+  quick:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --locked --release
+      - shell: pwsh
+        run: |
+          mkdir shots | Out-Null
+          python -m pip install --quiet pillow
+          python -c "import ctypes; ctypes.windll.user32.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 0)"
+          python tools/sensors.py target/release/FlowIsland.exe shots
+          python tools/downloads.py target/release/FlowIsland.exe shots
+          Start-Process target/release/FlowIsland.exe -ArgumentList "--report" -Wait
+          Select-String "How busy" "$env:LOCALAPPDATA/FlowIsland/report.txt"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: {name: shots, path: shots/*.png}
