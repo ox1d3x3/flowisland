@@ -250,8 +250,8 @@ Bug reports and device reports are welcome in [issues](https://github.com/ox1d3x
 
 ## Credits
 
-Made by Mahabub Subhany ([ox1d3x3](https://github.com/ox1d3x3)). Reading wireless batteries builds on the work of [Battery Hub](https://github.com/battery-hub/battery-hub), HeadsetControl, OpenRazer and Solaar; see [NOTICE.md](NOTICE.md).
+Made by [Ox1d3x3](https://github.com/ox1d3x3). Reading wireless batteries builds on the work of [Battery Hub](https://github.com/battery-hub/battery-hub), HeadsetControl, OpenRazer and Solaar; see [NOTICE.md](NOTICE.md).
 
 ## Licence
 
-FlowIsland is open source under the [MIT licence](LICENSE). Copyright © 2026 Mahabub Subhany.
+FlowIsland is open source under the [MIT licence](LICENSE). Copyright © 2026 Ox1d3x3.
