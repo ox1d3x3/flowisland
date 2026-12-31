@@ -126,7 +126,7 @@ impl Devices {
 pub fn class_from_name(name: &str) -> Class {
     let n = name.to_lowercase();
     let has = |w: &[&str]| w.iter().any(|w| n.contains(w));
-    let buds = ["buds", "airpods", "airdots", "earphone", "earbud", "wf-1000", "wf-c", "enco", "freeclip", "liberty", "in-ear"];
+    let buds = ["buds", "airpods", "airdots", "earphone", "earbud", "wf-1000", "wf-c", "enco", "freeclip", "liberty", "in-ear", "ear ("];
     if has(&["controller", "gamepad", "dualsense", "dualshock", "joy-con", "8bitdo"]) {
         Class::Controller
     } else if has(&["keyboard", "keys", "keychron", "blackwidow"]) {
@@ -236,6 +236,7 @@ mod tests {
         assert_eq!(class_from_name("ABC"), Class::Other);
         assert_eq!(class_from_cod(0x240414), Class::Speaker);
         assert_eq!(Class::Headset.refine("AirPods Pro"), Class::Earbuds);
+        assert_eq!(Class::Headset.refine("Ear (2)"), Class::Earbuds);
         assert_eq!(Class::Headset.refine("Cloud Buds"), Class::Earbuds);
         assert_eq!(Class::Headset.refine("WH-1000XM5"), Class::Headset);
         assert_eq!(Class::Speaker.refine("Arctis Nova 7"), Class::Headset);

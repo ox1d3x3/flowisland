@@ -9,6 +9,8 @@ The ways of reading batteries in `src/core/battery.rs` and `src/core/razer.rs` w
 
 The program includes the `windows`, `serde` and `serde_json` Rust libraries, each available under the MIT licence.
 
+`src/core/nothing.rs` follows the message format of Nothing earbuds as described by [Bharadwaj Raju](https://bharadwaj-raju.github.io/posts/nothing-ear-2-on-linux) and others. No code was taken from them.
+
 Product names belong to their owners. FlowIsland is not connected with any of them.
 
 ## Battery Hub

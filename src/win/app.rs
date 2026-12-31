@@ -651,7 +651,6 @@ impl App {
             }
             if b != self.battery {
                 self.battery = b;
-                self.st.pc = this_pc(b);
                 self.dirty = true;
             }
         }
@@ -746,6 +745,8 @@ impl App {
             }
         }
 
+        // Worked out here so that it can never lag behind or be forgotten.
+        self.st.pc = this_pc(self.battery);
         let mode = self.st.mode(t);
         let before = self.rect();
         let mut changed = mode != self.mode;
@@ -781,7 +782,7 @@ impl App {
             self.mode = mode;
         }
         self.content.target = 1.0;
-        let (mut w, h) = view::measure(&self.g, &self.st, &self.cfg, mode, &self.rows, &self.clock, t);
+        let (mut w, h) = view::measure(&self.g, &self.st, &self.cfg, mode, &self.rows, (&self.clock, &self.date), t);
         if self.pointer.is_some() && matches!(mode, Mode::Idle | Mode::Activity | Mode::Hud) {
             w += 8.0;
         }
@@ -934,6 +935,8 @@ impl App {
         let c = &self.cfg;
         // Levels the island can show, to choose from.
         let chips: Vec<(String, String)> = self.st.pc.iter().chain(&self.st.devices.list).filter(|d| d.battery.is_some()).take(40).map(|d| (d.id.clone(), d.name.replace('&', "&&"))).collect();
+        // Connected, but nobody can say how full they are.
+        let silent: Vec<String> = self.st.devices.present().filter(|d| d.battery.is_none()).take(20).map(|d| d.name.replace('&', "&&")).collect();
         let picked = unsafe {
             let Ok(m) = CreatePopupMenu() else { return };
             let item = |m: HMENU, id: usize, s: &str, on: bool| {
@@ -942,6 +945,7 @@ impl App {
             let line = |m: HMENU| { let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null()); };
             item(m, 1, "Mac-style notch", c.notch);
             item(m, 4, "OLED pixel shift", c.pixel_shift);
+            item(m, 15, "Show the date", c.date);
             let sizes: Vec<_> = SIZES.iter().map(|p| (format!("{p}%"), c.scale_percent == *p)).collect();
             let pick = |s: &str, on: bool| (s.to_string(), on);
             let groups = [
@@ -964,10 +968,14 @@ impl App {
                 item(sub, 71, "Keep batteries on the island", c.island_batteries);
                 item(sub, 72, "Tell me when devices connect", c.connect_alerts);
                 item(sub, 73, "Warn when a battery is low", c.low_battery > 0);
-                if !chips.is_empty() {
+                if !chips.is_empty() || !silent.is_empty() {
                     line(sub);
+                    item(sub, 74, "Show every battery", c.hidden_devices.is_empty());
                     for (i, (id, name)) in chips.iter().enumerate() {
                         item(sub, 100 + i, name, !c.hidden_devices.contains(id));
+                    }
+                    for name in &silent {
+                        let _ = AppendMenuW(sub, MF_STRING | MF_GRAYED, 0, &HSTRING::from(format!("{name} (no level)")));
                     }
                 }
                 let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, w!("Devices and batteries"));
@@ -1029,6 +1037,7 @@ impl App {
                 return;
             }
             14 => c.glow ^= true,
+            15 => c.date ^= true,
             70 => {
                 c.devices ^= true;
                 let on = c.devices;
@@ -1055,6 +1064,7 @@ impl App {
             83 => shell::open(format!("{RELEASES}latest")),
             71 => c.island_batteries ^= true,
             72 => c.connect_alerts ^= true,
+            74 => c.hidden_devices.clear(),
             73 => c.low_battery = if c.low_battery > 0 { 0 } else { 20 },
             n @ 100..=139 => {
                 if let Some((id, _)) = chips.get(n as usize - 100) {
@@ -1307,7 +1317,11 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
 fn report() -> Result<()> {
     let (tx, rx) = channel();
     let (sound, _) = audio::start(Ui { tx, hwnd: 0 });
-    let mut s = format!("FlowIsland {}\n{}", env!("CARGO_PKG_VERSION"), devices::report());
+    let cfg = Config::load(&shell::data_dir().join("settings.json"));
+    let mut s = format!(
+        "FlowIsland {}\nThis PC's battery {:?}\nOn the island {}, read wireless devices {}, left off {}\n{}",
+        env!("CARGO_PKG_VERSION"), system::battery(), cfg.island_batteries, cfg.devices, cfg.hidden_devices.len(), devices::report()
+    );
     let _ = sound.send(audio::Cmd::Watch(true));
     // The first answer comes before the request for app levels, the second after it.
     for _ in 0..2 {
@@ -1320,6 +1334,7 @@ fn report() -> Result<()> {
             }
         }
     }
+    s += &format!("Updates\n  {}\n", update::probe());
     let p = shell::data_dir().join("report.txt");
     let _ = std::fs::create_dir_all(shell::data_dir());
     if let Err(e) = std::fs::write(&p, s) {
@@ -1431,7 +1446,13 @@ fn snapshot(dir: &str) -> Result<()> {
     shot(&mut app, "33-update-ready");
     app.st.tick(now() + 100.0, false);
     app.cfg.island_batteries = true;
-    app.st.pc = this_pc(app.battery);
+    shot(&mut app, "25-always-idle");
+    app.cfg.notch = true;
+    shot(&mut app, "40-notch-batteries");
+    let others = std::mem::take(&mut app.st.devices);
+    shot(&mut app, "41-notch-laptop-only");
+    app.st.devices = others;
+    app.cfg.notch = false;
     shot(&mut app, "25-always-idle");
     // Part way through opening, with the last picture still fading.
     app.st.expanded = true;

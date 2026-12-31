@@ -16,15 +16,22 @@ pub fn text(b: &[u8]) -> String {
 
 /// Ids of the present devices in a setup class such as Bluetooth.
 pub fn ids(class: &str) -> Vec<String> {
-    let class = HSTRING::from(class);
-    let flags = CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT;
+    list(&HSTRING::from(class), CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT)
+}
+
+/// Ids of every present device.
+pub fn all_ids() -> Vec<String> {
+    list(&HSTRING::new(), CM_GETIDLIST_FILTER_PRESENT)
+}
+
+fn list(class: &HSTRING, flags: u32) -> Vec<String> {
     unsafe {
         let mut n = 0;
-        if CM_Get_Device_ID_List_SizeW(&mut n, &class, flags) != CR_SUCCESS {
+        if CM_Get_Device_ID_List_SizeW(&mut n, class, flags) != CR_SUCCESS {
             return vec![];
         }
         let mut b = vec![0u16; n as usize + 64];
-        if CM_Get_Device_ID_ListW(&class, &mut b, flags) != CR_SUCCESS {
+        if CM_Get_Device_ID_ListW(class, &mut b, flags) != CR_SUCCESS {
             return vec![];
         }
         strings(&b)

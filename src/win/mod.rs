@@ -4,6 +4,7 @@ mod devices;
 mod gfx;
 mod hid;
 mod media;
+mod nothing;
 mod notify;
 mod pnp;
 mod shell;

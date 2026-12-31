@@ -28,6 +28,8 @@ pub struct Config {
     /// Solid background. Off: the lower edge fades to glass.
     pub true_black: bool,
     pub pixel_shift: bool,
+    /// Date beside the time on the closed island.
+    pub date: bool,
     pub idle: IdleMode,
     pub sound: bool,
     pub volume: bool,
@@ -61,6 +63,7 @@ impl Default for Config {
             mono: false,
             true_black: true,
             pixel_shift: true,
+            date: true,
             idle: IdleMode::Dim,
             sound: true,
             volume: true,
@@ -117,7 +120,7 @@ mod tests {
         assert_eq!(Config::load(&p), Config::default());
         fs::write(&p, r#"{"notch":true,"scale_percent":9000}"#).unwrap();
         let c = Config::load(&p);
-        assert!(c.look == Look::Black && !c.mono && c.notch && c.sound && c.glow && c.devices && c.island_batteries && c.auto_update && c.low_battery == 20 && c.scale_percent == 150);
+        assert!(c.look == Look::Black && !c.mono && c.notch && c.date && c.sound && c.glow && c.devices && c.island_batteries && c.auto_update && c.low_battery == 20 && c.scale_percent == 150);
         fs::remove_dir_all(dir).unwrap();
     }
 }
