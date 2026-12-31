@@ -1,6 +1,6 @@
 use super::rank::Habits;
 use serde::{Deserialize, Serialize};
-use std::{fs, io, path::Path};
+use std::{collections::BTreeSet, fs, io, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IdleMode {
@@ -32,6 +32,17 @@ pub struct Config {
     pub sound: bool,
     pub volume: bool,
     pub hide_fullscreen: bool,
+    /// Light around the played part of the media bar.
+    pub glow: bool,
+    /// Read the batteries of wireless devices.
+    pub devices: bool,
+    /// Keep device batteries on the closed island.
+    pub battery_always: bool,
+    /// Devices left off the closed island, by id.
+    pub hidden_devices: BTreeSet<String>,
+    pub connect_alerts: bool,
+    /// Percentage for the low battery warning. 0 is off.
+    pub low_battery: u8,
     pub scale_percent: u32,
     pub welcomed: bool,
     pub habits: Habits,
@@ -50,6 +61,12 @@ impl Default for Config {
             sound: true,
             volume: true,
             hide_fullscreen: true,
+            glow: true,
+            devices: true,
+            battery_always: false,
+            hidden_devices: BTreeSet::new(),
+            connect_alerts: true,
+            low_battery: 20,
             scale_percent: 100,
             welcomed: false,
             habits: Habits::default(),
@@ -64,6 +81,7 @@ impl Config {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
         c.scale_percent = c.scale_percent.clamp(75, 150);
+        c.low_battery = c.low_battery.min(50);
         c
     }
     /// Writes to a temporary file first, so a crash cannot leave half a file.
@@ -93,7 +111,7 @@ mod tests {
         assert_eq!(Config::load(&p), Config::default());
         fs::write(&p, r#"{"notch":true,"scale_percent":9000}"#).unwrap();
         let c = Config::load(&p);
-        assert!(c.look == Look::Black && !c.mono && c.notch && c.sound && c.scale_percent == 150);
+        assert!(c.look == Look::Black && !c.mono && c.notch && c.sound && c.glow && c.devices && c.low_battery == 20 && c.scale_percent == 150);
         fs::remove_dir_all(dir).unwrap();
     }
 }

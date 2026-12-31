@@ -1,15 +1,24 @@
 //! What each state of the island looks like, and where it can be clicked.
 use super::gfx::{Align, Font, Gfx, Rect};
+use crate::core::audio::{same_device, Channel, Endpoint, Level, Line};
 use crate::core::config::Config;
-use crate::core::state::{Group, Hud, Island, Mode, Notice};
+use crate::core::device::{class_from_name, Class, Device, Link};
+use crate::core::state::{DeviceNews, Group, Hud, Island, Media, Mode, Notice, Page};
 use crate::core::theme::{Palette, Rgb};
 use windows::core::Result;
 
 pub const CANVAS_W: f32 = 460.0;
-pub const CANVAS_H: f32 = 600.0;
+pub const CANVAS_H: f32 = 660.0;
 const PAD: f32 = 18.0;
 const ROW: f32 = 58.0;
-const MAX_ROWS: f32 = 4.0;
+const MAX_ROWS: f32 = 3.0;
+const MEDIA_H: f32 = 154.0;
+const DEVICES_H: f32 = 68.0;
+const MAX_CHIPS: usize = 4;
+/// Most device levels on the closed island.
+const MAX_TAGS: usize = 3;
+/// Tallest scrolling part of the Sound page.
+const SOUND_H: f32 = 430.0;
 const WIDE: f32 = 404.0;
 const GREEN: Rgb = Rgb(0.30, 0.85, 0.45);
 const RED: Rgb = Rgb(1.0, 0.38, 0.36);
@@ -17,6 +26,8 @@ pub const TIMERS: [u32; 4] = [5, 15, 25, 45];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
+    /// Swallows a click, so that a near miss does not close the panel.
+    Nothing,
     Toggle,
     Menu,
     Open(u32),
@@ -27,6 +38,11 @@ pub enum Act {
     Prev,
     /// Left edge and width of the bar, for turning x into a position.
     Seek(f32, f32),
+    /// A volume slider, with its left edge and width.
+    Slide(Channel, f32, f32),
+    Mute(Channel),
+    UseSound(String),
+    Page(Page),
     Timer(u32),
     CancelTimer,
     ClearAll,
@@ -91,11 +107,14 @@ pub fn list_height(n: usize) -> f32 {
 }
 
 /// Target size for a mode.
-pub fn measure(g: &Gfx, st: &Island, notch: bool, mode: Mode, rows: &[Row], clock: &str, now: f64) -> (f32, f32) {
+pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], clock: &str, now: f64) -> (f32, f32) {
+    let tags: f32 = tags(st, cfg).map(|d| tag_width(g, d)).sum();
     let (w, h) = match mode {
-        Mode::Idle => (if st.notices.is_empty() { 34.0 } else { 58.0 } + g.text_width(clock, Font::Pill), 30.0),
-        Mode::Activity if st.live_media(now) => (196.0, 34.0),
-        Mode::Activity => (112.0, 34.0),
+        Mode::Idle => (if st.notices.is_empty() { 34.0 } else { 58.0 } + tags + g.text_width(clock, Font::Pill), 30.0),
+        Mode::Activity if st.live_media(now) => (196.0 + tags, 34.0),
+        Mode::Activity => (112.0 + tags, 34.0),
+        Mode::Hud if matches!(st.hud(), Some(Hud::Device(..))) => (292.0, 58.0),
+        Mode::Hud if matches!(st.hud(), Some(Hud::Output(_))) => (252.0, 34.0),
         Mode::Hud => (212.0, 34.0),
         Mode::Peek(id) => {
             let n = st.notice(id);
@@ -103,17 +122,39 @@ pub fn measure(g: &Gfx, st: &Island, notch: bool, mode: Mode, rows: &[Row], cloc
             (384.0, 66.0 + 17.0 * lines as f32)
         }
         Mode::Welcome => (WIDE, 158.0),
+        Mode::Expanded if st.page == Page::Sound => (WIDE, 52.0 + sound_height(st).1 + 14.0),
         Mode::Expanded => {
             let mut h = 52.0;
             if st.media.is_some() {
-                h += 104.0;
+                h += MEDIA_H;
+            }
+            if st.audio.out.is_some() {
+                h += 42.0;
+            }
+            if st.devices.present().next().is_some() {
+                h += DEVICES_H;
             }
             h += 44.0 + 28.0;
             h += if st.access_denied { 52.0 } else if rows.is_empty() { 44.0 } else { list_height(rows.len()) };
             (WIDE, h + 14.0)
         }
     };
-    if notch { (w.max(184.0), h) } else { (w, h) }
+    if cfg.notch { (w.max(184.0), h) } else { (w, h) }
+}
+
+/// Devices whose level stays on the closed island.
+fn tags<'a>(st: &'a Island, cfg: &'a Config) -> impl Iterator<Item = &'a Device> {
+    st.devices.shown(&cfg.hidden_devices).filter(|_| cfg.devices && cfg.battery_always).take(MAX_TAGS)
+}
+
+fn tag_width(g: &Gfx, d: &Device) -> f32 {
+    28.0 + g.text_width(&d.battery.unwrap_or(0).to_string(), Font::Small)
+}
+
+/// Full and visible height of the Sound page's list.
+pub fn sound_height(st: &Island) -> (f32, f32) {
+    let all: f32 = st.audio.lines().iter().map(Line::height).sum();
+    (all, all.min(SOUND_H))
 }
 
 fn body_lines(g: &Gfx, n: &Notice) -> usize {
@@ -213,8 +254,90 @@ fn hot(v: &View, r: Rect) -> bool {
     v.pointer.is_some_and(|p| r.has(p))
 }
 
+/// Small icon and level for each chosen device, ending at `right`. Returns the width used.
+fn device_tags(g: &mut Gfx, v: &View, right: f32) -> f32 {
+    let cy = v.r.y + v.r.h / 2.0;
+    let list: Vec<&Device> = tags(v.st, v.cfg).collect();
+    let mut x = right;
+    for d in list.iter().rev() {
+        let w = tag_width(g, d);
+        x -= w;
+        let a = if d.link == Link::Asleep { 0.45 } else { 0.9 };
+        let c = level_colour(v, d);
+        device_icon(g, d.class, x + 11.0, cy, 0.62, v.pal.fg, a);
+        g.text(&d.battery.unwrap_or(0).to_string(), Font::Small, Rect::new(x + 22.0, v.r.y, w - 22.0, v.r.h), c, a, Align::Left);
+    }
+    right - x
+}
+
+fn level_colour(v: &View, d: &Device) -> Rgb {
+    match d.battery {
+        _ if d.charging => v.pal.fix(GREEN),
+        Some(b) if b <= v.cfg.low_battery.max(10) => v.pal.fix(RED),
+        _ => v.pal.fg,
+    }
+}
+
+/// `k` 1 fits a 22 unit square.
+fn device_icon(g: &Gfx, class: Class, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
+    let w = 1.7 * k.max(0.8);
+    let at = |dx: f32, dy: f32| (x + dx * k, y + dy * k);
+    let area = |dx: f32, dy: f32, w: f32, h: f32| Rect::new(x + dx * k, y + dy * k, w * k, h * k);
+    match class {
+        Class::Mouse => {
+            g.frame_line(area(-6.0, -9.0, 12.0, 18.0), 6.0 * k, w, c, a);
+            g.line(&[at(0.0, -5.5), at(0.0, -2.0)], w, c, a);
+        }
+        Class::Keyboard => {
+            g.frame_line(area(-10.0, -6.5, 20.0, 13.0), 3.0 * k, w, c, a);
+            for i in -1..=1 {
+                let p = at(i as f32 * 5.0, -2.0);
+                g.dot(p.0, p.1, 1.2 * k, c, a);
+            }
+            g.line(&[at(-4.0, 2.8), at(4.0, 2.8)], w, c, a);
+        }
+        Class::Headset => {
+            let n = 14;
+            let arc: Vec<_> = (0..=n).map(|i| { let q = std::f32::consts::PI * (1.0 + i as f32 / n as f32); at(8.5 * q.cos(), 1.0 + 9.0 * q.sin()) }).collect();
+            g.path(&arc, w, c, a);
+            g.fill(area(-10.0, 0.5, 5.0, 8.5), 2.2 * k, c, a);
+            g.fill(area(5.0, 0.5, 5.0, 8.5), 2.2 * k, c, a);
+        }
+        Class::Controller => {
+            g.frame_line(area(-10.5, -6.0, 21.0, 12.5), 6.0 * k, w, c, a);
+            g.line(&[at(-7.0, 0.0), at(-3.0, 0.0)], w, c, a);
+            g.line(&[at(-5.0, -2.0), at(-5.0, 2.0)], w, c, a);
+            for (dx, dy) in [(4.0, 1.4), (6.6, -1.4)] {
+                let p = at(dx, dy);
+                g.dot(p.0, p.1, 1.4 * k, c, a);
+            }
+        }
+        Class::Phone => {
+            g.frame_line(area(-5.5, -9.5, 11.0, 19.0), 2.8 * k, w, c, a);
+            g.line(&[at(-1.5, 6.5), at(1.5, 6.5)], w, c, a);
+        }
+        Class::Other => g.path(&[at(-4.5, -4.5), at(4.5, 4.5), at(0.0, 9.0), at(0.0, -9.0), at(4.5, -4.5), at(-4.5, 4.5)], w, c, a),
+    }
+}
+
+/// Level as a ring with the device inside.
+fn device_ring(g: &Gfx, v: &View, d: &Device, x: f32, y: f32, r: f32) {
+    let a = if d.link == Link::On { 1.0 } else { 0.45 };
+    let c = if d.charging || d.battery.is_some_and(|b| b <= v.cfg.low_battery.max(10)) { level_colour(v, d) } else { v.pal.accent };
+    g.ring(x, y, r, 1.0, 2.6, v.pal.fg, 0.14);
+    if let Some(b) = d.battery {
+        g.ring(x, y, r, b as f32 / 100.0, 2.6, c, a);
+    }
+    device_icon(g, d.class, x, y, r / 21.0, v.pal.fg, 0.95 * a);
+}
+
 fn idle(g: &mut Gfx, v: &View) {
-    let r = v.r;
+    let mut r = v.r;
+    let count = !v.st.notices.is_empty();
+    let used = device_tags(g, v, r.x + r.w - if count { 30.0 } else { 10.0 });
+    if used > 0.0 && !count {
+        r.w -= used;
+    }
     if v.st.notices.is_empty() {
         g.text(v.clock, Font::Pill, r, v.pal.fg, 0.82, Align::Centre);
         return;
@@ -223,7 +346,7 @@ fn idle(g: &mut Gfx, v: &View) {
     let n = v.st.notices.len();
     let tag = if n > 9 { "9+".to_string() } else { n.to_string() };
     let (cx, cy) = (r.x + r.w - 17.0, r.y + r.h / 2.0);
-    g.text(v.clock, Font::Pill, Rect::new(r.x + 15.0, r.y, r.w - 44.0, r.h), v.pal.fg, 0.82, Align::Left);
+    g.text(v.clock, Font::Pill, Rect::new(r.x + 15.0, r.y, r.w - 44.0 - used, r.h), v.pal.fg, 0.82, Align::Left);
     g.dot(cx, cy, 8.5, v.pal.accent, 0.22);
     g.text(&tag, Font::Small, Rect::new(cx - 12.0, r.y, 24.0, r.h), v.pal.accent, 1.0, Align::Centre);
 }
@@ -237,7 +360,8 @@ fn bars(g: &mut Gfx, x: f32, cy: f32, v: &View, playing: bool) {
 }
 
 fn activity(g: &mut Gfx, v: &View) {
-    let (r, cy) = (v.r, v.r.y + v.r.h / 2.0);
+    let (mut r, cy) = (v.r, v.r.y + v.r.h / 2.0);
+    r.w -= device_tags(g, v, r.x + r.w - 9.0);
     if v.st.live_media(v.now) {
         let Some(m) = &v.st.media else { return };
         let art = Rect::new(r.x + 6.0, cy - 11.0, 22.0, 22.0);
@@ -260,20 +384,41 @@ fn hud(g: &mut Gfx, v: &View) {
     let label = |g: &mut Gfx, s: &str, c: Rgb| g.text(s, Font::Pill, Rect::new(r.x + 38.0, r.y, r.w - 76.0, r.h), c, 0.95, Align::Centre);
     match v.st.hud() {
         Some(Hud::Volume { level, muted }) => {
-            speaker(g, v, r.x + 21.0, cy, if muted { 0.0 } else { level });
+            speaker(g, v, r.x + 21.0, cy, if *muted { 0.0 } else { *level });
             let bar = Rect::new(r.x + 40.0, cy - 2.5, r.w - 88.0, 5.0);
             g.fill(bar, 2.5, v.pal.fg, 0.18);
-            if !muted {
-                g.fill(Rect { w: (bar.w * level).max(5.0), ..bar }, 2.5, v.pal.accent, 1.0);
+            if !*muted {
+                g.fill(Rect { w: (bar.w * *level).max(5.0), ..bar }, 2.5, v.pal.accent, 1.0);
             }
-            let s = if muted { "Mute".to_string() } else { format!("{}", (level * 100.0).round()) };
+            let s = if *muted { "Mute".to_string() } else { format!("{}", (level * 100.0).round()) };
             g.text(&s, Font::Small, Rect::new(r.x + r.w - 46.0, r.y, 32.0, r.h), v.pal.fg, 0.8, Align::Right);
         }
         Some(Hud::Power { percent, charging }) => {
+            let (percent, charging) = (*percent, *charging);
             let c = if charging { v.pal.fix(GREEN) } else if percent <= 20 { v.pal.fix(RED) } else { v.pal.fg };
             battery(g, r.x + 14.0, cy, percent, c);
             label(g, if charging { "Charging" } else if percent <= 20 { "Battery low" } else { "On battery" }, v.pal.fg);
             g.text(&format!("{percent}%"), Font::Pill, Rect::new(r.x + r.w - 52.0, r.y, 38.0, r.h), c, 1.0, Align::Right);
+        }
+        Some(Hud::Device(news, d)) => {
+            device_ring(g, v, d, r.x + 31.0, cy, 17.0);
+            let right = if d.battery.is_some() { 66.0 } else { PAD };
+            let t = Rect::new(r.x + 60.0, cy - 18.0, r.w - 60.0 - right, 18.0);
+            g.text(&d.name, Font::Title, t, v.pal.fg, 1.0, Align::Left);
+            let (s, c) = match news {
+                DeviceNews::Connected if d.charging => ("Connected, charging", v.pal.fix(GREEN)),
+                DeviceNews::Connected => ("Connected", v.pal.accent),
+                DeviceNews::Disconnected => ("Disconnected", v.pal.fg.mix(v.pal.bg, 0.4)),
+                DeviceNews::Low => ("Battery low", v.pal.fix(RED)),
+            };
+            g.text(s, Font::Body, Rect { y: cy + 1.0, h: 17.0, ..t }, c, 0.95, Align::Left);
+            if let Some(b) = d.battery {
+                g.text(&format!("{b}%"), Font::Title, Rect::new(r.x + r.w - 64.0, r.y, 64.0 - PAD, r.h), level_colour(v, d), 1.0, Align::Right);
+            }
+        }
+        Some(Hud::Output(name)) => {
+            speaker(g, v, r.x + 21.0, cy, 1.0);
+            g.text(name, Font::Pill, Rect::new(r.x + 38.0, r.y, r.w - 38.0 - PAD, r.h), v.pal.fg, 0.95, Align::Left);
         }
         Some(Hud::TimerDone) => {
             g.ring(r.x + 19.0, cy, 8.0, 1.0, 2.4, v.pal.accent, 1.0);
@@ -379,6 +524,9 @@ fn welcome(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
 }
 
 fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
+    if v.st.page == Page::Sound {
+        return sound(g, v, hits);
+    }
     let r = v.r;
     let (x, right) = (r.x + PAD, r.x + r.w - PAD);
     let w = right - x;
@@ -407,53 +555,79 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
             Some(i) => g.image(i, art, 13.0),
             None => note(g, art, v.pal.accent),
         }
-        let tw = w - 68.0 - 112.0;
+        let tw = w - 68.0;
         g.text(if md.title.is_empty() { "Playing" } else { &md.title }, Font::Title, Rect::new(x + 68.0, y + 10.0, tw, 20.0), v.pal.fg, 1.0, Align::Left);
         g.text(&md.artist, Font::Body, Rect::new(x + 68.0, y + 30.0, tw, 18.0), v.pal.fg, 0.62, Align::Left);
-        let cy = y + 30.0;
+        if md.duration > 1.0 {
+            progress(g, v, md, (x, right), y + 78.0, hits);
+        }
+        let cy = y + 118.0;
+        let mid = r.x + r.w / 2.0;
         for (i, (act, on)) in [(Act::Prev, md.can_prev), (Act::PlayPause, true), (Act::Next, md.can_next)].into_iter().enumerate() {
-            let b = Rect::new(right - 106.0 + i as f32 * 36.0, cy - 17.0, 34.0, 34.0);
-            let (cx, a) = (b.centre().0, if on { 0.95 } else { 0.25 });
-            if on && hot(v, b) {
-                g.dot(cx, cy, 17.0, v.pal.fg, 0.14);
+            let cx = mid + (i as f32 - 1.0) * 62.0;
+            let size = if i == 1 { 21.0 } else { 17.0 };
+            let b = Rect::new(cx - size, cy - size, 2.0 * size, 2.0 * size);
+            let a = if on { 0.95 } else { 0.25 };
+            let over = on && hot(v, b);
+            if i == 1 || over {
+                g.dot(cx, cy, size, v.pal.fg, if over { 0.22 } else { 0.13 });
             }
             match i {
                 1 if md.playing => {
-                    g.fill(Rect::new(cx - 6.0, cy - 7.5, 4.4, 15.0), 1.6, v.pal.fg, a);
-                    g.fill(Rect::new(cx + 1.6, cy - 7.5, 4.4, 15.0), 1.6, v.pal.fg, a);
+                    g.fill(Rect::new(cx - 6.6, cy - 8.0, 4.8, 16.0), 1.6, v.pal.fg, a);
+                    g.fill(Rect::new(cx + 1.8, cy - 8.0, 4.8, 16.0), 1.6, v.pal.fg, a);
                 }
-                1 => g.poly(&[(cx - 4.5, cy - 7.0), (cx + 7.0, cy), (cx - 4.5, cy + 7.0)], v.pal.fg, a),
+                1 => g.poly(&[(cx - 4.5, cy - 7.5), (cx + 7.5, cy), (cx - 4.5, cy + 7.5)], v.pal.fg, a),
                 _ => {
                     let s = if i == 0 { -1.0 } else { 1.0 };
-                    g.poly(&[(cx - 5.0 * s, cy - 5.0), (cx + 2.5 * s, cy), (cx - 5.0 * s, cy + 5.0)], v.pal.fg, a);
-                    g.line(&[(cx + 5.8 * s, cy - 5.0), (cx + 5.8 * s, cy + 5.0)], 2.0, v.pal.fg, a);
+                    g.poly(&[(cx - 5.0 * s, cy - 6.0), (cx + 3.5 * s, cy), (cx - 5.0 * s, cy + 6.0)], v.pal.fg, a);
+                    g.line(&[(cx + 7.0 * s, cy - 6.0), (cx + 7.0 * s, cy + 6.0)], 2.2, v.pal.fg, a);
                 }
             }
             if on {
                 hits.push(Hit { r: b, act, swipe: None });
             }
         }
-        if md.duration > 1.0 {
-            let p = md.now_at(v.now);
-            let by = y + 78.0;
-            let bar = Rect::new(x + 42.0, by - 2.0, w - 84.0, 4.0);
-            let grab = Rect::new(bar.x, by - 9.0, bar.w, 18.0);
-            let h = md.can_seek && hot(v, grab);
-            let bar = if h { Rect::new(bar.x, by - 3.5, bar.w, 7.0) } else { bar };
-            let t = (p / md.duration) as f32;
-            g.fill(bar, 4.0, v.pal.fg, 0.16);
-            g.fill(Rect { w: (bar.w * t).max(bar.h), ..bar }, 4.0, v.pal.accent, 1.0);
-            if h {
-                g.dot(bar.x + bar.w * t, by, 11.0, v.pal.accent, 0.28);
-                g.dot(bar.x + bar.w * t, by, 5.5, v.pal.fg, 1.0);
+        y += MEDIA_H;
+    }
+
+    if let Some(l) = v.st.audio.out {
+        slider(g, v, Channel::Out, l, Rect::new(x, y, w - 42.0, 32.0), hits);
+        // Where the sound goes: opens the Sound page.
+        let b = Rect::new(right - 32.0, y, 32.0, 32.0);
+        let c = b.centre();
+        g.dot(c.0, c.1, 15.0, v.pal.fg, if hot(v, b) { 0.22 } else { 0.11 });
+        device_icon(g, Class::Headset, c.0, c.1 - 0.5, 0.72, v.pal.fg, 0.95);
+        hits.push(Hit { r: b, act: Act::Page(Page::Sound), swipe: None });
+        y += 42.0;
+    }
+
+    let n = v.st.devices.present().count();
+    if n > 0 {
+        let shown = n.min(MAX_CHIPS);
+        let cw = w / shown as f32;
+        for (i, d) in v.st.devices.present().take(shown).enumerate() {
+            let cx = x + cw * i as f32;
+            let text = Rect::new(cx + 44.0, y + 6.0, cw - 48.0, 17.0);
+            device_ring(g, v, d, cx + 20.0, y + 24.0, 17.0);
+            // Four devices leave no room for a name beside the ring.
+            if shown <= 3 {
+                g.text(&d.name, Font::Small, text, v.pal.fg, 0.8, Align::Left);
             }
-            g.text(&hms(p), Font::Small, Rect::new(x, by - 9.0, 38.0, 18.0), v.pal.fg, 0.6, Align::Left);
-            g.text(&hms(md.duration), Font::Small, Rect::new(right - 38.0, by - 9.0, 38.0, 18.0), v.pal.fg, 0.6, Align::Right);
-            if md.can_seek {
-                hits.push(Hit { r: grab, act: Act::Seek(bar.x, bar.w), swipe: None });
+            let s = match d.battery {
+                Some(b) => format!("{b}%"),
+                None if shown <= 3 => "Connected".into(),
+                None => "–".into(),
+            };
+            let t = if shown <= 3 { Rect { y: y + 23.0, h: 18.0, ..text } } else { Rect::new(cx + 44.0, y, cw - 44.0, 48.0) };
+            let a = if d.link == Link::On { 0.95 } else { 0.5 };
+            if d.battery.is_some() {
+                g.text(&s, Font::Title, t, level_colour(v, d), a, Align::Left);
+            } else {
+                g.text(&s, Font::Small, t, v.pal.fg, 0.5, Align::Left);
             }
         }
-        y += 104.0;
+        y += DEVICES_H;
     }
 
     let cy = y + 16.0;
@@ -546,6 +720,153 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         let full = v.rows.len() as f32 * ROW;
         let h = port.h * port.h / full;
         g.fill(Rect::new(r.x + r.w - 6.0, port.y + v.scroll / full * port.h, 2.5, h), 1.2, v.pal.fg, 0.28);
+    }
+}
+
+fn progress(g: &mut Gfx, v: &View, md: &Media, (x, right): (f32, f32), by: f32, hits: &mut Vec<Hit>) {
+    let p = md.now_at(v.now);
+    let bar = Rect::new(x + 42.0, by - 2.5, right - x - 84.0, 5.0);
+    let grab = Rect::new(bar.x, by - 10.0, bar.w, 20.0);
+    let h = md.can_seek && hot(v, grab);
+    let bar = if h { Rect::new(bar.x, by - 3.5, bar.w, 7.0) } else { bar };
+    let t = (p / md.duration) as f32;
+    g.fill(bar, 4.0, v.pal.fg, 0.16);
+    let played = Rect { w: (bar.w * t).max(bar.h), ..bar };
+    if v.cfg.glow {
+        let power = if h { 1.0 } else if md.playing { 0.85 } else { 0.4 };
+        // White cannot shine on white, so the head keeps the colour there.
+        let head = Rgb(1.0, 1.0, 1.0).mix(v.pal.accent, v.pal.tone);
+        g.comet(played, v.pal.accent, head, power);
+    } else {
+        g.fill(played, 4.0, v.pal.accent, 1.0);
+    }
+    if h {
+        g.dot(bar.x + bar.w * t, by, 5.5, v.pal.fg, 1.0);
+    }
+    g.text(&hms(p), Font::Small, Rect::new(x, by - 9.0, 38.0, 18.0), v.pal.fg, 0.6, Align::Left);
+    g.text(&hms(md.duration), Font::Small, Rect::new(right - 38.0, by - 9.0, 38.0, 18.0), v.pal.fg, 0.6, Align::Right);
+    if md.can_seek {
+        hits.push(Hit { r: grab, act: Act::Seek(bar.x, bar.w), swipe: None });
+    }
+}
+
+/// Mute button, bar and percentage inside `r`.
+fn slider(g: &mut Gfx, v: &View, ch: Channel, l: Level, r: Rect, hits: &mut Vec<Hit>) {
+    let cy = r.y + r.h / 2.0;
+    let b = Rect::new(r.x - 4.0, cy - 14.0, 28.0, 28.0);
+    if hot(v, b) {
+        g.dot(b.x + 14.0, cy, 14.0, v.pal.fg, 0.14);
+    }
+    let at = if l.muted { 0.0 } else { l.at };
+    if ch == Channel::Mic { microphone(g, v, b.x + 14.0, cy, l.muted) } else { speaker(g, v, b.x + 12.0, cy, at) }
+    hits.push(Hit { r: b, act: Act::Mute(ch), swipe: None });
+    let bar = Rect::new(r.x + 34.0, cy - 2.5, r.w - 76.0, 5.0);
+    let grab = Rect::new(bar.x - 6.0, cy - 12.0, bar.w + 12.0, 24.0);
+    let bar = if hot(v, grab) { Rect::new(bar.x, cy - 3.5, bar.w, 7.0) } else { bar };
+    g.fill(bar, 4.0, v.pal.fg, 0.16);
+    if l.at > 0.0 {
+        g.fill(Rect { w: (bar.w * l.at).max(bar.h), ..bar }, 4.0, v.pal.accent, if l.muted { 0.3 } else { 1.0 });
+    }
+    g.dot(bar.x + bar.w * l.at, cy, 6.0, v.pal.fg, if l.muted { 0.5 } else { 1.0 });
+    let s = if l.muted { "Mute".to_string() } else { format!("{}%", (l.at * 100.0).round()) };
+    g.text(&s, Font::Small, Rect::new(r.x + r.w - 36.0, r.y, 36.0, r.h), v.pal.fg, 0.7, Align::Right);
+    hits.push(Hit { r: grab, act: Act::Slide(ch, bar.x, bar.w), swipe: None });
+}
+
+fn sound(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
+    let r = v.r;
+    let (x, right) = (r.x + PAD, r.x + r.w - PAD);
+    let w = right - x;
+    let b = Rect::new(x - 6.0, r.y + 12.0, 28.0, 28.0);
+    let (cx, cy) = b.centre();
+    if hot(v, b) {
+        g.dot(cx, cy, 14.0, v.pal.fg, 0.14);
+    }
+    g.path(&[(cx + 2.5, cy - 5.5), (cx - 3.0, cy), (cx + 2.5, cy + 5.5)], 2.0, v.pal.fg, 0.9);
+    hits.push(Hit { r: Rect { w: 90.0, ..b }, act: Act::Page(Page::Home), swipe: None });
+    g.text("Sound", Font::Clock, Rect::new(x + 28.0, r.y + 12.0, 200.0, 28.0), v.pal.fg, 1.0, Align::Left);
+
+    let (full, seen) = sound_height(v.st);
+    let port = Rect::new(r.x, r.y + 50.0, r.w, seen);
+    let a = &v.st.audio;
+    hits.push(Hit { r: port, act: Act::Nothing, swipe: None });
+    g.clip_rect(port, |g| {
+        let mut y = port.y - v.scroll;
+        for line in a.lines() {
+            let row = Rect::new(x, y, w, line.height());
+            y += row.h;
+            // Lines only partly in view are drawn but cannot be pressed at a place that is cut off.
+            if y <= port.y || row.y >= port.y + port.h {
+                continue;
+            }
+            let mut mine = Vec::new();
+            match &line {
+                Line::Heading(s) => g.text(s, Font::Small, Rect { y: row.y + 8.0, h: 18.0, ..row }, v.pal.accent, 0.95, Align::Left),
+                Line::Slider(ch) => {
+                    let Some(l) = a.level(*ch) else { continue };
+                    if let Channel::App(p) = ch {
+                        let name = a.apps.iter().find(|s| s.pid == *p).map_or("", |s| &s.name);
+                        g.text(name, Font::Body, Rect { w: 112.0, ..row }, v.pal.fg, 0.85, Align::Left);
+                        slider(g, v, *ch, l, Rect { x: x + 122.0, w: w - 122.0, ..row }, &mut mine);
+                    } else {
+                        slider(g, v, *ch, l, row, &mut mine);
+                    }
+                }
+                Line::Output(i) => choice(g, v, &a.outputs[*i], row, false, &mut mine),
+                Line::Input(i) => choice(g, v, &a.inputs[*i], row, true, &mut mine),
+            }
+            hits.extend(mine.into_iter().filter_map(|mut h| {
+                let top = h.r.y.max(port.y);
+                h.r.h = (h.r.y + h.r.h).min(port.y + port.h) - top;
+                h.r.y = top;
+                (h.r.h > 4.0).then_some(h)
+            }));
+        }
+    });
+    if full > seen + 1.0 {
+        let h = port.h * port.h / full;
+        g.fill(Rect::new(r.x + r.w - 6.0, port.y + v.scroll / full * port.h, 2.5, h), 1.2, v.pal.fg, 0.28);
+    }
+}
+
+/// One sound device. A tick marks the one in use.
+fn choice(g: &mut Gfx, v: &View, e: &Endpoint, r: Rect, mic: bool, hits: &mut Vec<Hit>) {
+    let b = Rect::new(r.x - 8.0, r.y + 1.0, r.w + 16.0, r.h - 2.0);
+    let cy = r.y + r.h / 2.0;
+    if e.default || hot(v, b) {
+        g.fill(b, 12.0, if e.default { v.pal.accent } else { v.pal.fg }, if e.default { 0.16 } else { 0.08 });
+    }
+    if mic {
+        microphone(g, v, r.x + 10.0, cy, false);
+    } else if class_from_name(&e.name) == Class::Headset || e.name.to_lowercase().contains("head") {
+        device_icon(g, Class::Headset, r.x + 10.0, cy, 0.68, v.pal.fg, 0.9);
+    } else {
+        speaker(g, v, r.x + 9.0, cy, 1.0);
+    }
+    // The same headset is usually in the device list, with its level.
+    let level = v.st.devices.present().find(|d| d.class == Class::Headset && d.battery.is_some() && same_device(&e.name, &d.name));
+    let mut tw = r.w - 34.0 - 28.0;
+    if let Some(d) = level {
+        g.text(&format!("{}%", d.battery.unwrap_or(0)), Font::Small, Rect::new(r.x + r.w - 68.0, r.y, 40.0, r.h), level_colour(v, d), 0.8, Align::Right);
+        tw -= 44.0;
+    }
+    g.text(&e.name, Font::Body, Rect::new(r.x + 34.0, r.y, tw, r.h), v.pal.fg, if e.default { 1.0 } else { 0.8 }, Align::Left);
+    if e.default {
+        let t = r.x + r.w - 10.0;
+        g.path(&[(t - 5.0, cy), (t - 1.0, cy + 4.0), (t + 6.0, cy - 5.0)], 2.0, v.pal.accent, 1.0);
+    } else {
+        hits.push(Hit { r: b, act: Act::UseSound(e.id.clone()), swipe: None });
+    }
+}
+
+fn microphone(g: &Gfx, v: &View, x: f32, cy: f32, muted: bool) {
+    let a = if muted { 0.5 } else { 0.95 };
+    g.fill(Rect::new(x - 2.8, cy - 8.0, 5.6, 10.0), 2.8, v.pal.fg, a);
+    let arc: Vec<_> = (0..=8).map(|i| { let q = std::f32::consts::PI * i as f32 / 8.0; (x + 5.6 * q.cos(), cy - 0.5 + 5.2 * q.sin()) }).collect();
+    g.path(&arc, 1.5, v.pal.fg, a);
+    g.line(&[(x, cy + 5.0), (x, cy + 7.8)], 1.5, v.pal.fg, a);
+    if muted {
+        g.line(&[(x - 7.0, cy - 7.0), (x + 7.0, cy + 7.0)], 1.8, v.pal.fix(RED), 1.0);
     }
 }
 

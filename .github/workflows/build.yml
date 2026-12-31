@@ -38,6 +38,8 @@ jobs:
             if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "did not exit" }
             if ($p.ExitCode -ne 0) { throw "exit code $($p.ExitCode)" }
           }
+          Start-Process target/release/FlowIsland.exe -ArgumentList '--report' -Wait
+          Get-Content "$env:LOCALAPPDATA/FlowIsland/report.txt"
           $log = Get-Content "$env:LOCALAPPDATA/FlowIsland/log.txt"
           $log
           if ($log -match 'crash|stopped') { throw 'see log' }
@@ -45,7 +47,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory FlowIsland | Out-Null
-          Copy-Item target/release/FlowIsland.exe, README.md FlowIsland
+          Copy-Item target/release/FlowIsland.exe, README.md, NOTICE.md, CHANGELOG.md FlowIsland
 
       - uses: actions/upload-artifact@v7
         with:

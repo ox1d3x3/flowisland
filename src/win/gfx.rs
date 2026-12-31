@@ -248,6 +248,42 @@ impl Gfx {
         unsafe { self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: q, radiusY: q }, self.ink(c, a)) }
     }
 
+    /// Outline of a rounded rectangle.
+    pub fn frame_line(&self, r: Rect, radius: f32, width: f32, c: Rgb, a: f32) {
+        unsafe { self.rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius }, self.ink(c, a), width, None) }
+    }
+
+    /// The played part of a media bar: tinted at the start, white at the head, with light
+    /// that opens towards the head like a comet. `power` is 0 to 1.
+    pub fn comet(&self, bar: Rect, c: Rgb, head: Rgb, power: f32) {
+        let r = bar.h / 2.0;
+        let paint = |to: Rect, radius: f32, b: Result<ID2D1BitmapBrush>| {
+            if let Ok(b) = b {
+                unsafe { self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: to.d2d(), radiusX: radius, radiusY: radius }, &b) }
+            }
+        };
+        if power > 0.01 && bar.w > 1.0 {
+            // Short bars get a smaller light, so it never leads the music.
+            let reach = (15.0 + bar.h).min(4.0 + bar.w * 0.4);
+            let ahead = reach * 0.6;
+            let to = Rect::new(bar.x, bar.y + r - reach, bar.w + ahead, 2.0 * reach);
+            let at = bar.w / to.w;
+            let a = power * self.fade;
+            paint(to, 0.0, self.soft((128, 48), to, c, |u, v| {
+                let s = (u / at).min(1.0);
+                let past = ((u - at) / (1.0 - at)).max(0.0);
+                // Opens along the bar, is widest past the middle and closes at the head.
+                let open = 0.34 + 0.5 * (std::f32::consts::PI * s.powf(1.5)).sin();
+                let d = (2.0 * v - 1.0) / open;
+                let edge = 1.0 - (2.0 * v - 1.0).powi(4);
+                a * edge * (s * 6.0).min(1.0) * (0.3 + 0.7 * s) * (-3.0 * d * d - 5.0 * past * past).exp() * (1.0 - past)
+            }));
+        }
+        let tint = c.mix(head, 0.25);
+        let f = self.fade;
+        paint(bar, r, self.soft_rgb((64, 1), bar, |u, _| (tint.mix(head, u.powf(1.6)), f)));
+    }
+
     pub fn dot(&self, x: f32, y: f32, r: f32, c: Rgb, a: f32) {
         unsafe { self.rt.FillEllipse(&D2D1_ELLIPSE { point: v(x, y), radiusX: r, radiusY: r }, self.ink(c, a)) }
     }
@@ -255,6 +291,24 @@ impl Gfx {
     pub fn line(&self, p: &[(f32, f32)], width: f32, c: Rgb, a: f32) {
         for q in p.windows(2) {
             unsafe { let _ = self.rt.DrawLine(v(q[0].0, q[0].1), v(q[1].0, q[1].1), self.ink(c, a), width, &self.round); }
+        }
+    }
+
+    /// Connected line, drawn once so that joints do not darken.
+    pub fn path(&self, p: &[(f32, f32)], width: f32, c: Rgb, a: f32) {
+        let make = || unsafe {
+            let g = self.factory.CreatePathGeometry()?;
+            let s = g.Open()?;
+            s.BeginFigure(v(p[0].0, p[0].1), D2D1_FIGURE_BEGIN_HOLLOW);
+            for q in &p[1..] {
+                s.AddLine(v(q.0, q.1));
+            }
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+            s.Close()?;
+            Result::Ok(g)
+        };
+        if let Ok(g) = make() {
+            unsafe { let _ = self.rt.DrawGeometry(&g, self.ink(c, a), width, &self.round); }
         }
     }
 
@@ -383,10 +437,15 @@ impl Gfx {
 
     /// Small premultiplied texture whose opacity follows `f(u, v)`, stretched over an area.
     fn soft(&self, n: (u32, u32), to: Rect, c: Rgb, f: impl Fn(f32, f32) -> f32) -> Result<ID2D1BitmapBrush> {
+        self.soft_rgb(n, to, |u, v| (c, f(u, v)))
+    }
+
+    fn soft_rgb(&self, n: (u32, u32), to: Rect, f: impl Fn(f32, f32) -> (Rgb, f32)) -> Result<ID2D1BitmapBrush> {
         let mut px = Vec::with_capacity((n.0 * n.1 * 4) as usize);
         for y in 0..n.1 {
             for x in 0..n.0 {
-                let a = f((x as f32 + 0.5) / n.0 as f32, (y as f32 + 0.5) / n.1 as f32).clamp(0.0, 1.0) * 255.0;
+                let (c, a) = f((x as f32 + 0.5) / n.0 as f32, (y as f32 + 0.5) / n.1 as f32);
+                let a = a.clamp(0.0, 1.0) * 255.0;
                 px.extend([c.2 * a, c.1 * a, c.0 * a, a].map(|v| v.round() as u8));
             }
         }

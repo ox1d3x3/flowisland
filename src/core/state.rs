@@ -1,4 +1,6 @@
 //! What the island knows and what it should be showing. No drawing, no Windows calls.
+use super::audio::Audio;
+use super::device::{Device, Devices};
 use super::rank::{classify, find_code, score, Habits, Kind};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -64,10 +66,20 @@ impl Media {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceNews {
+    Connected,
+    Disconnected,
+    Low,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Hud {
     Volume { level: f32, muted: bool },
     Power { percent: u8, charging: bool },
+    Device(DeviceNews, Device),
+    /// Sound now plays here.
+    Output(String),
     TimerDone,
     Copied,
 }
@@ -80,6 +92,14 @@ pub enum Mode {
     Peek(u32),
     Welcome,
     Expanded,
+}
+
+/// What the open panel shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Page {
+    #[default]
+    Home,
+    Sound,
 }
 
 pub struct Group {
@@ -104,6 +124,9 @@ pub struct Island {
     pub welcome: bool,
     pub access_denied: bool,
     pub open_group: Option<String>,
+    pub page: Page,
+    pub devices: Devices,
+    pub audio: Audio,
     peek: Option<(u32, f64)>,
     queue: VecDeque<u32>,
     hud: Option<(Hud, f64)>,
@@ -178,7 +201,7 @@ impl Island {
                 self.peek = None;
             }
         }
-        if self.hud.is_some_and(|(_, until)| now >= until) {
+        if self.hud.as_ref().is_some_and(|(_, until)| now >= *until) {
             self.hud = None;
         }
         if self.timer_end.is_some_and(|t| now >= t) {
@@ -203,7 +226,7 @@ impl Island {
     /// When `tick` next needs to run, if ever.
     pub fn next_deadline(&self, now: f64) -> Option<f64> {
         let pause = self.paused_at.map(|p| p + PAUSED_LINGER).filter(|t| *t > now);
-        [self.peek.map(|p| p.1), self.hud.map(|h| h.1), self.timer_end, pause]
+        [self.peek.map(|p| p.1), self.hud.as_ref().map(|h| h.1), self.timer_end, pause]
             .into_iter()
             .flatten()
             .min_by(f64::total_cmp)
@@ -229,12 +252,22 @@ impl Island {
         self.media.as_ref().is_some_and(|m| m.playing || self.paused_at.is_some_and(|p| now < p + PAUSED_LINGER))
     }
 
-    pub fn hud(&self) -> Option<Hud> {
-        self.hud.map(|h| h.0)
+    pub fn hud(&self) -> Option<&Hud> {
+        self.hud.as_ref().map(|h| &h.0)
     }
 
     pub fn show_hud(&mut self, hud: Hud, now: f64) {
-        self.hud = Some((hud, now + if matches!(hud, Hud::Power { .. }) { 3.0 } else { 1.6 }));
+        // A headset connecting also moves the sound to it. One message says both.
+        if matches!(hud, Hud::Output(_)) && matches!(self.hud(), Some(Hud::Device(..))) {
+            return;
+        }
+        let secs = match hud {
+            Hud::Device(..) => 4.0,
+            Hud::Power { .. } => 3.0,
+            Hud::Output(_) => 2.2,
+            _ => 1.6,
+        };
+        self.hud = Some((hud, now + secs));
     }
 
     pub fn set_media(&mut self, m: Option<Media>, now: f64) {
@@ -380,6 +413,17 @@ mod tests {
     }
 
     #[test]
+    fn device_news_is_not_replaced_by_the_new_output() {
+        let (mut i, _) = started();
+        i.show_hud(Hud::Device(DeviceNews::Connected, Device::default()), 0.0);
+        i.show_hud(Hud::Output("x".into()), 0.5);
+        assert!(matches!(i.hud(), Some(Hud::Device(..))));
+        i.tick(5.0, false);
+        i.show_hud(Hud::Output("x".into()), 5.0);
+        assert_eq!(i.mode(5.0), Mode::Hud);
+    }
+
+    #[test]
     fn media_timer_and_deadlines() {
         let (mut i, _) = started();
         i.set_media(Some(Media { playing: true, duration: 100.0, rate: 1.0, ..Default::default() }), 0.0);
@@ -391,7 +435,7 @@ mod tests {
         assert_eq!(i.mode(41.0), Mode::Idle);
         i.timer_end = Some(50.0);
         i.tick(50.0, false);
-        assert_eq!(i.hud(), Some(Hud::TimerDone));
+        assert_eq!(i.hud(), Some(&Hud::TimerDone));
         i.tick(60.0, false);
         assert_eq!(i.next_deadline(60.0), None);
     }

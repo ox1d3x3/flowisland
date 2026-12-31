@@ -24,7 +24,12 @@
 - **Full screen:** hides; missed notifications remain in the list.
 - **Replacing pop-ups:** the user turns on Do Not Disturb (Windows has no public API for it). First run explains this and opens the right settings page.
 
+- **Wireless devices:** Bluetooth levels and connections come from Windows; USB receivers are asked directly, only for known product ids. Silence means asleep, not disconnected.
+- **Sound:** output, microphone and per-app volume, and choosing the default device.
+
 ## Builder calls
+- Choosing the default sound device uses `IPolicyConfig`, which Microsoft does not document. If it ever goes away, only that action stops working; the failure is logged.
+- Device conversations live in `core/battery.rs` behind a small trait, so they are tested without hardware.
 - Glows are drawn from small generated textures and notch corners from Bezier curves, so they render the same everywhere.
 - Drawing goes to a layered window via Direct2D instead of DirectComposition: clicks pass through transparent pixels natively, and this path can be exercised under Wine.
 - Use the live notification event when Windows allows it, otherwise check once a second. This avoids needing a certificate to run the app.

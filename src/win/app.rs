@@ -1,11 +1,13 @@
 //! The window, input, timing and settings menu. Runs on one thread.
 use super::gfx::{Gfx, Rect};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{media, notify, now, shell, system, unix, Msg, Ui, WM_WAKE};
+use super::{audio, devices, media, notify, now, shell, system, unix, Msg, Ui, WM_WAKE};
+use crate::core::audio::{Audio, Channel, Level};
 use crate::core::config::{Config, IdleMode, Look};
+use crate::core::device::{Class, Device, Event, Link};
 use crate::core::rank::Kind;
 use crate::core::spring::Spring;
-use crate::core::state::{Hud, Island, Media, Mode, Raw};
+use crate::core::state::{DeviceNews, Hud, Island, Media, Mode, Page, Raw};
 use crate::core::theme::{dominant, Palette, Rgb, DEFAULT_ACCENT};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -51,6 +53,8 @@ enum Ev {
     Wake,
     Taskbar,
     Colour,
+    Hardware,
+    Woke,
 }
 
 thread_local! {
@@ -79,7 +83,8 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_TRAY if matches!(lp.0 as u32, WM_RBUTTONUP | WM_LBUTTONUP | WM_CONTEXTMENU) => push(Ev::Menu),
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => push(Ev::Display),
         WM_DWMCOLORIZATIONCOLORCHANGED => push(Ev::Colour),
-        WM_POWERBROADCAST => push(Ev::Tick),
+        WM_POWERBROADCAST => { push(Ev::Tick); push(Ev::Woke) }
+        WM_DEVICECHANGE => { push(Ev::Hardware); return LRESULT(1) }
         WM_WAKE => push(Ev::Wake),
         WM_CLOSE | WM_ENDSESSION => unsafe { PostQuitMessage(0) },
         _ => {
@@ -109,6 +114,8 @@ struct App {
     rx: Receiver<Msg>,
     notify: Option<Sender<notify::Cmd>>,
     media: Option<Sender<media::Cmd>>,
+    audio: Option<Sender<audio::Cmd>>,
+    devices: Option<Sender<devices::Cmd>>,
     monitor: HMONITOR,
     screen: RECT,
     rows: Vec<Row>,
@@ -126,6 +133,7 @@ struct App {
     windows_light: bool,
     sliding: Option<Vec<u32>>,
     mode: Mode,
+    page: Page,
     accent: Rgb,
     accent_to: Rgb,
     system_accent: Rgb,
@@ -136,7 +144,10 @@ struct App {
     clock: String,
     date: String,
     battery: Option<(u8, bool)>,
-    volume: Option<(f32, bool)>,
+    /// Id of the sound output last seen, to notice when it changes.
+    output: Option<String>,
+    /// Last volume announced. Kept apart from the sliders, which run ahead of Windows.
+    volume: Option<Level>,
     full: bool,
     foreground: isize,
     shift: (i32, i32),
@@ -187,13 +198,13 @@ impl App {
         st.tick(0.0, false);
         let top = if cfg.notch { 0.0 } else { 8.0 };
         Ok(Self {
-            hwnd, g, st, path, save: false, rx, notify: None, media: None, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, save: false, rx, notify: None, media: None, audio: None, devices: None, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
             tone: Spring::new((cfg.look == Look::White || (cfg.look == Look::Windows && shell::windows_is_light())) as u8 as f32, 0.45, 0.0),
-            windows_light: shell::windows_is_light(), sliding: None, mode: Mode::Idle, accent, accent_to: accent, system_accent: accent, pointer: None, left_at: 0.0,
-            active_at: now(), press: None, clock, date, battery: system::battery(), volume: None, full: false, foreground: 0,
+            windows_light: shell::windows_is_light(), sliding: None, mode: Mode::Idle, page: Page::Home, accent, accent_to: accent, system_accent: accent, pointer: None, left_at: 0.0,
+            active_at: now(), press: None, clock, date, battery: system::battery(), output: None, volume: None, full: false, foreground: 0,
             shift: (0, 0), shift_at: now(), shown: false, dirty: true, tick_ms: 0, bars_on: false, demo, cfg,
         })
     }
@@ -229,9 +240,13 @@ impl App {
                     if dx.abs() > 6.0 {
                         pr.moved = true;
                     }
+                    let slide = if let Some(Act::Slide(c, x0, w)) = pr.act { Some((c, (p.0 - x0) / w)) } else { None };
                     if pr.moved && pr.swipe.is_some() {
                         self.sliding = pr.swipe.clone();
                         self.slide.snap(dx);
+                    }
+                    if let Some((c, v)) = slide {
+                        self.set_level(c, v);
                     }
                 }
                 self.wake_up();
@@ -245,6 +260,9 @@ impl App {
                 let p = (x / s, y / s);
                 let h = self.hit(p).map(|h| (h.act.clone(), h.swipe.clone()));
                 let (act, swipe) = h.map_or((None, None), |h| (Some(h.0), h.1));
+                if let Some(Act::Slide(c, x0, w)) = act {
+                    self.set_level(c, (p.0 - x0) / w);
+                }
                 self.press = Some(Press { at: p, act, swipe, moved: false });
                 unsafe { SetCapture(self.hwnd) };
             }
@@ -271,7 +289,9 @@ impl App {
                 }
             }
             Ev::Wheel(d) => {
-                if self.st.expanded {
+                if !self.st.expanded {
+                    self.sound(audio::Cmd::Nudge(d * 0.02));
+                } else {
                     self.scroll.target -= d * 58.0;
                     self.clamp_scroll();
                     self.wake_up();
@@ -285,6 +305,7 @@ impl App {
                 self.system_accent = system_accent();
                 self.dirty = true;
             }
+            Ev::Hardware | Ev::Woke => self.look_for_devices(),
             Ev::Taskbar => shell::tray(self.hwnd, WM_TRAY, true),
             Ev::Wake => {
                 while let Ok(m) = self.rx.try_recv() {
@@ -315,13 +336,50 @@ impl App {
                 }
                 self.st.set_media(m, t);
             }
-            Msg::Volume { level, muted } => {
-                let changed = self.volume.is_none_or(|(l, m)| (l - level).abs() > 0.004 || m != muted);
-                self.volume = Some((level, muted));
-                if changed && self.cfg.volume {
-                    self.st.show_hud(Hud::Volume { level, muted }, t);
+            Msg::Volume(l) => {
+                let was = self.volume.replace(l);
+                if self.st.audio.out.is_some() && !self.sliding_volume(Channel::Out) {
+                    self.st.audio.out = Some(l);
+                }
+                let changed = was.is_none_or(|w| (w.at - l.at).abs() > 0.004 || w.muted != l.muted);
+                if changed && self.cfg.volume && !self.st.expanded {
+                    self.st.show_hud(Hud::Volume { level: l.at, muted: l.muted }, t);
                     self.active_at = t;
                 }
+            }
+            Msg::Mic(_) if self.sliding_volume(Channel::Mic) => {}
+            Msg::Mic(l) => self.st.audio.mic = Some(l),
+            Msg::Audio(mut a) => {
+                // While a slider is held it leads, and what Windows reports is a moment old.
+                if let Some(Act::Slide(c, ..)) = self.press.as_ref().and_then(|p| p.act.clone()) {
+                    if let (Some(l), Some(m)) = (a.level_mut(c), self.st.audio.level(c)) {
+                        *l = m;
+                    }
+                }
+                let now_on = a.output().map(|e| (e.id.clone(), e.name.clone()));
+                if let Some((id, name)) = now_on {
+                    let before = self.output.replace(id.clone());
+                    if before.as_ref() != Some(&id) {
+                        self.volume = a.out;
+                    }
+                    let moved = before.is_some_and(|o| o != id);
+                    if moved && !self.st.expanded {
+                        self.st.show_hud(Hud::Output(name), t);
+                        self.active_at = t;
+                    }
+                }
+                let same = |x: &[crate::core::audio::Endpoint], y: &[crate::core::audio::Endpoint]| x.iter().map(|e| &e.id).eq(y.iter().map(|e| &e.id));
+                // Headphones often appear here before Windows lists them as connected.
+                if !same(&a.outputs, &self.st.audio.outputs) || !same(&a.inputs, &self.st.audio.inputs) {
+                    self.look_for_devices();
+                }
+                self.st.audio = a;
+                self.clamp_scroll();
+            }
+            Msg::Devices(list) => {
+                // A reading that was under way when the feature was switched off.
+                let list = if self.cfg.devices { list } else { vec![] };
+                self.device_news(list, t);
             }
         }
         self.dirty = true;
@@ -330,6 +388,51 @@ impl App {
     fn tell(&self, c: media::Cmd) {
         if let Some(t) = &self.media {
             let _ = t.send(c);
+        }
+    }
+
+    fn sliding_volume(&self, c: Channel) -> bool {
+        matches!(self.press.as_ref().and_then(|p| p.act.as_ref()), Some(Act::Slide(s, ..)) if *s == c)
+    }
+
+    fn sound(&self, c: audio::Cmd) {
+        if let Some(t) = &self.audio {
+            let _ = t.send(c);
+        }
+    }
+
+    fn look_for_devices(&self) {
+        if let Some(t) = &self.devices {
+            let _ = t.send(devices::Cmd::Changed);
+        }
+    }
+
+    fn device_news(&mut self, list: Vec<Device>, t: f64) {
+        // One message at a time; the last is the most important.
+        let mut news = self.st.devices.sync(list, self.cfg.low_battery);
+        news.sort_by_key(|e| match e {
+            Event::Disconnected(_) => 0,
+            Event::Connected(_) => 1,
+            Event::Low(_) => 2,
+        });
+        for e in news {
+            let hud = match e {
+                Event::Connected(d) if self.cfg.connect_alerts => Hud::Device(DeviceNews::Connected, d),
+                Event::Disconnected(d) if self.cfg.connect_alerts => Hud::Device(DeviceNews::Disconnected, d),
+                Event::Low(d) => Hud::Device(DeviceNews::Low, d),
+                _ => continue,
+            };
+            self.st.show_hud(hud, t);
+            self.active_at = t;
+        }
+    }
+
+    /// Moves a slider. The screen follows at once and Windows a moment later.
+    fn set_level(&mut self, c: Channel, v: f32) {
+        let v = v.clamp(0.0, 1.0);
+        if let Some(l) = self.st.audio.level_mut(c) {
+            *l = Level { at: v, muted: l.muted && v == 0.0 };
+            self.sound(audio::Cmd::Set(c, v));
         }
     }
 
@@ -366,7 +469,7 @@ impl App {
                     return;
                 }
                 self.st.expanded = !self.st.expanded;
-                self.scroll.snap(0.0);
+                self.go(Page::Home);
                 self.st.open_group = None;
                 self.left_at = t;
             }
@@ -402,7 +505,23 @@ impl App {
             }
             Act::Next => self.tell(media::Cmd::Next),
             Act::Prev => self.tell(media::Cmd::Prev),
-            Act::Seek(..) => {}
+            Act::Nothing | Act::Seek(..) | Act::Slide(..) => {}
+            Act::Mute(c) => {
+                if let Some(l) = self.st.audio.level_mut(c) {
+                    l.muted ^= true;
+                    let on = l.muted;
+                    self.sound(audio::Cmd::Mute(c, on));
+                }
+            }
+            Act::UseSound(id) => {
+                for list in [&mut self.st.audio.outputs, &mut self.st.audio.inputs] {
+                    if list.iter().any(|e| e.id == id) {
+                        list.iter_mut().for_each(|e| e.default = e.id == id);
+                    }
+                }
+                self.sound(audio::Cmd::Use(id));
+            }
+            Act::Page(p) => self.go(p),
             Act::Timer(m) => {
                 self.st.timer_len = m as f64 * 60.0;
                 self.st.timer_end = Some(t + self.st.timer_len);
@@ -422,6 +541,11 @@ impl App {
             }
         }
         self.wake_up();
+    }
+
+    fn go(&mut self, p: Page) {
+        self.st.page = p;
+        self.scroll.snap(0.0);
     }
 
     fn tick(&mut self) {
@@ -490,7 +614,12 @@ impl App {
     }
 
     fn clamp_scroll(&mut self) {
-        let max = (self.rows.len() as f32 * 58.0 - view::list_height(self.rows.len())).max(0.0);
+        let max = if self.st.page == Page::Sound {
+            let (all, seen) = view::sound_height(&self.st);
+            all - seen
+        } else {
+            (self.rows.len() as f32 * 58.0 - view::list_height(self.rows.len())).max(0.0)
+        };
         self.scroll.target = self.scroll.target.clamp(0.0, max);
     }
 
@@ -520,6 +649,12 @@ impl App {
         }
 
         let mode = self.st.mode(t);
+        let page = if mode == Mode::Expanded { self.st.page } else { Page::Home };
+        if page != self.page {
+            self.page = page;
+            self.content.snap(0.0);
+            self.sound(audio::Cmd::Watch(page == Page::Sound));
+        }
         self.rows = if mode == Mode::Expanded { view::rows(&self.st.groups(&self.cfg.habits, unix())) } else { vec![] };
         self.clamp_scroll();
         if mode != self.mode {
@@ -534,7 +669,7 @@ impl App {
             self.mode = mode;
         }
         self.content.target = 1.0;
-        let (mut w, h) = view::measure(&self.g, &self.st, self.cfg.notch, mode, &self.rows, &self.clock, t);
+        let (mut w, h) = view::measure(&self.g, &self.st, &self.cfg, mode, &self.rows, &self.clock, t);
         if self.pointer.is_some() && matches!(mode, Mode::Idle | Mode::Activity | Mode::Hud) {
             w += 8.0;
         }
@@ -544,11 +679,14 @@ impl App {
         self.bubble.target = (mode == Mode::Activity && self.st.live_media(t) && self.st.timer_end.is_some()) as u8 as f32;
         self.light.target = self.pointer.is_some() as u8 as f32;
         let idle = mode == Mode::Idle && self.pointer.is_none() && t - self.active_at > IDLE_AFTER;
+        // Batteries that should always show keep the island dimly visible.
+        let pinned = self.cfg.devices && self.cfg.battery_always && self.st.devices.shown(&self.cfg.hidden_devices).next().is_some();
         self.alpha.target = match self.cfg.idle {
             _ if self.full => 0.0,
             IdleMode::Dim if idle => 0.42,
             // Not quite zero, so the pointer can still find it.
-            IdleMode::Hide if idle => 0.012,
+            IdleMode::Hide if idle && !pinned => 0.012,
+            IdleMode::Hide if idle => 0.42,
             _ => 1.0,
         };
 
@@ -649,6 +787,8 @@ impl App {
 
     fn menu(&mut self) {
         let c = &self.cfg;
+        // Levels the island can show, to choose from.
+        let chips: Vec<(String, String)> = self.st.devices.list.iter().filter(|d| d.battery.is_some()).take(40).map(|d| (d.id.clone(), d.name.replace('&', "&&"))).collect();
         let picked = unsafe {
             let Ok(m) = CreatePopupMenu() else { return };
             let item = |m: HMENU, id: usize, s: &str, on: bool| {
@@ -674,6 +814,22 @@ impl App {
                 let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, &HSTRING::from(name));
             }
             line(m);
+            if let Ok(sub) = CreatePopupMenu() {
+                item(sub, 70, "Read wireless devices", c.devices);
+                item(sub, 71, "Always show batteries on the island", c.battery_always);
+                item(sub, 72, "Tell me when devices connect", c.connect_alerts);
+                item(sub, 73, "Warn when a battery is low", c.low_battery > 0);
+                if !chips.is_empty() {
+                    line(sub);
+                    for (i, (id, name)) in chips.iter().enumerate() {
+                        item(sub, 100 + i, name, !c.hidden_devices.contains(id));
+                    }
+                }
+                let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, w!("Wireless devices"));
+            }
+            item(m, 13, "Sound…", false);
+            line(m);
+            item(m, 14, "Glow on the media bar", c.glow);
             item(m, 5, "Notification sound", c.sound);
             item(m, 6, "Show volume changes", c.volume);
             item(m, 7, "Hide in full screen", c.hide_fullscreen);
@@ -710,6 +866,32 @@ impl App {
             10 => self.test_notifications(),
             11 => c.habits.clear(),
             12 => unsafe { PostQuitMessage(0) },
+            13 => {
+                self.st.expanded = !self.st.welcome;
+                self.st.page = Page::Sound;
+                self.scroll.snap(0.0);
+            }
+            14 => c.glow ^= true,
+            70 => {
+                c.devices ^= true;
+                let on = c.devices;
+                if let Some(t) = &self.devices {
+                    let _ = t.send(devices::Cmd::Enable(on));
+                }
+                if !on {
+                    self.st.devices = Default::default();
+                }
+            }
+            71 => c.battery_always ^= true,
+            72 => c.connect_alerts ^= true,
+            73 => c.low_battery = if c.low_battery > 0 { 0 } else { 20 },
+            n @ 100..=139 => {
+                if let Some((id, _)) = chips.get(n as usize - 100) {
+                    if !c.hidden_devices.remove(id) {
+                        c.hidden_devices.insert(id.clone());
+                    }
+                }
+            }
             20 => c.idle = IdleMode::Bright,
             21 => c.idle = IdleMode::Dim,
             22 => c.idle = IdleMode::Hide,
@@ -769,6 +951,32 @@ fn sample_media() -> Media {
     }
 }
 
+fn sample_devices() -> Vec<Device> {
+    let d = |id: &str, name: &str, class, battery, charging, link| Device { id: id.into(), name: name.into(), class, battery: Some(battery), charging, link };
+    vec![
+        d("a", "Arctis Nova 7", Class::Headset, 76, false, Link::On),
+        d("b", "MX Master 3S", Class::Mouse, 14, false, Link::On),
+        d("c", "Keychron K3", Class::Keyboard, 58, true, Link::On),
+    ]
+}
+
+fn sample_audio() -> Audio {
+    use crate::core::audio::{AppSound, Endpoint};
+    let e = |id: &str, name: &str, default| Endpoint { id: id.into(), name: name.into(), default };
+    let l = |at, muted| Level { at, muted };
+    Audio {
+        outputs: vec![e("1", "Speakers", false), e("2", "Arctis Nova 7", true), e("3", "DELL U2723QE", false)],
+        inputs: vec![e("4", "Arctis Nova 7", true), e("5", "Webcam", false)],
+        out: Some(l(0.62, false)),
+        mic: Some(l(0.8, true)),
+        apps: vec![
+            AppSound { pid: 1, name: "Spotify".into(), level: l(0.7, false) },
+            AppSound { pid: 2, name: "Microsoft Edge".into(), level: l(1.0, false) },
+            AppSound { pid: 0, name: "System sounds".into(), level: l(0.35, false) },
+        ],
+    }
+}
+
 fn window(name: PCWSTR) -> Result<HWND> {
     unsafe {
         let inst: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -795,6 +1003,9 @@ pub fn run() -> Result<()> {
     if let Some(i) = args.iter().position(|a| a == "--snapshot") {
         return snapshot(args.get(i + 1).map_or(".", |s| s.as_str()));
     }
+    if args.iter().any(|a| a == "--report") {
+        return report();
+    }
     // One copy at a time.
     let _lock = unsafe { CreateMutexW(None, false, w!("FlowIsland.single"))? };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
@@ -809,11 +1020,14 @@ pub fn run() -> Result<()> {
     if demo {
         app.st.sync(vec![], &app.cfg.habits, now());
         app.st.set_media(Some(sample_media()), now());
+        app.st.audio = sample_audio();
+        app.device_news(sample_devices(), now());
         app.test_notifications();
     } else {
         app.notify = Some(notify::start(ui.clone()));
         app.media = Some(media::start(ui.clone()));
-        system::start_volume(ui.clone());
+        app.audio = Some(audio::start(ui.clone()));
+        app.devices = Some(devices::start(ui.clone(), app.cfg.devices));
     }
     shell::tray(hwnd, WM_TRAY, true);
     let end = args.iter().position(|a| a == "--seconds").and_then(|i| args.get(i + 1)?.parse::<f64>().ok());
@@ -874,6 +1088,31 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
             }
         }
     }
+}
+
+/// Writes what the app can see to `report.txt` beside the settings, for bug reports.
+fn report() -> Result<()> {
+    let (tx, rx) = channel();
+    let sound = audio::start(Ui { tx, hwnd: 0 });
+    let mut s = format!("FlowIsland {}\n{}", env!("CARGO_PKG_VERSION"), devices::report());
+    let _ = sound.send(audio::Cmd::Watch(true));
+    // The first answer comes before the request for app levels, the second after it.
+    for _ in 0..2 {
+        while let Ok(m) = rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            if let Msg::Audio(a) = m {
+                if !a.outputs.is_empty() || !a.inputs.is_empty() {
+                    s += &format!("Sound\n  out {:?} {:?}\n  in {:?} {:?}\n  {} apps\n", a.out, a.outputs.iter().map(|e| (&e.name, e.default)).collect::<Vec<_>>(), a.mic, a.inputs.iter().map(|e| (&e.name, e.default)).collect::<Vec<_>>(), a.apps.len());
+                }
+                break;
+            }
+        }
+    }
+    let p = shell::data_dir().join("report.txt");
+    let _ = std::fs::create_dir_all(shell::data_dir());
+    if let Err(e) = std::fs::write(&p, s) {
+        shell::log(&format!("could not write the report: {e}"));
+    }
+    Ok(())
 }
 
 /// Development aid: writes each state as raw BGRA so the design can be reviewed.
@@ -944,6 +1183,47 @@ fn snapshot(dir: &str) -> Result<()> {
     app.pointer = None;
     app.st.dismiss(&(p..p + 8).collect::<Vec<_>>());
     shot(&mut app, "15-expanded-empty");
+    // Wireless devices and sound.
+    app.cfg.notch = false;
+    app.cfg.true_black = true;
+    app.st.expanded = false;
+    app.st.audio = sample_audio();
+    app.st.devices.sync(sample_devices(), 20);
+    let d = sample_devices();
+    app.st.show_hud(Hud::Device(DeviceNews::Connected, d[0].clone()), now() + 60.0);
+    shot(&mut app, "22-device-connected");
+    app.st.show_hud(Hud::Device(DeviceNews::Low, d[1].clone()), now() + 60.0);
+    shot(&mut app, "23-device-low");
+    app.st.tick(now() + 100.0, false);
+    app.st.show_hud(Hud::Output("Arctis Nova 7".into()), now() + 60.0);
+    shot(&mut app, "24-output");
+    app.st.tick(now() + 100.0, false);
+    app.cfg.battery_always = true;
+    shot(&mut app, "25-always-idle");
+    app.st.set_media(Some(sample_media()), now());
+    shot(&mut app, "26-always-music");
+    app.st.expanded = true;
+    shot(&mut app, "27-panel");
+    app.st.sync(vec![], &app.cfg.habits, now());
+    app.st.sync(samples(), &app.cfg.habits, now());
+    app.cfg.true_black = false;
+    app.pointer = Some((230.0, 141.0));
+    shot(&mut app, "28-panel-full-glass");
+    app.cfg.true_black = true;
+    app.st.page = Page::Sound;
+    app.pointer = Some((150.0, 130.0));
+    shot(&mut app, "29-sound");
+    app.cfg.look = Look::White;
+    shot(&mut app, "30-white-sound");
+    app.st.page = Page::Home;
+    app.pointer = None;
+    shot(&mut app, "31-white-panel");
+    app.st.dismiss(&(p..p + 8).collect::<Vec<_>>());
+    app.st.sync(vec![], &app.cfg.habits, now());
+    app.st.media = None;
+    app.st.audio = Audio::default();
+    app.st.devices = Default::default();
+    app.cfg.battery_always = false;
     // The same states in the white theme.
     app.cfg.look = Look::White;
     app.cfg.notch = false;
