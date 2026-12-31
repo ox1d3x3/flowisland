@@ -1,8 +1,10 @@
 //! Small Windows helpers: tray icon, clipboard, launching, start-up, log.
+use crate::core::screen::{covered, Window};
 use std::io::Write;
 use std::path::PathBuf;
 use windows::core::{w, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -125,34 +127,55 @@ pub fn tray(hwnd: HWND, msg: u32, add: bool) {
     }
 }
 
-/// True when a game, video or presentation covers the island's screen.
+/// True when a full-screen app, game, video or presentation covers the island's display.
 pub fn fullscreen_on(me: HWND, monitor: HMONITOR) -> bool {
     unsafe {
-        if let Ok(s) = SHQueryUserNotificationState() {
-            if s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE {
-                return true;
-            }
-        }
-        let f = GetForegroundWindow();
-        if f.is_invalid() || f == me || f == GetDesktopWindow() || f == GetShellWindow() || MonitorFromWindow(f, MONITOR_DEFAULTTONULL) != monitor {
-            return false;
-        }
-        let mut name = [0u16; 64];
-        let n = GetClassNameW(f, &mut name).max(0) as usize;
-        let name = String::from_utf16_lossy(&name[..n]);
-        if matches!(name.as_str(), "WorkerW" | "Progman" | "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow" | "ForegroundStaging") {
-            return false;
-        }
-        // A maximised window with a hidden taskbar also covers the screen.
-        if IsZoomed(f).as_bool() && GetWindowLongPtrW(f, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0 {
-            return false;
-        }
-        let mut r = RECT::default();
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if GetWindowRect(f, &mut r).is_err() || !GetMonitorInfoW(monitor, &mut mi).as_bool() {
+        if !GetMonitorInfoW(monitor, &mut mi).as_bool() {
             return false;
         }
-        let m = mi.rcMonitor;
-        r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+        if SHQueryUserNotificationState().is_ok_and(|s| s == QUNS_PRESENTATION_MODE) {
+            return true;
+        }
+        let mut found: (HWND, HMONITOR, RECT, Vec<Window>) = (me, monitor, mi.rcMonitor, Vec::new());
+        let _ = EnumWindows(Some(add_window), LPARAM(&mut found as *mut _ as isize));
+        covered(found.3)
     }
+}
+
+/// Called for every window from the top down.
+unsafe extern "system" fn add_window(h: HWND, p: LPARAM) -> BOOL {
+    let (me, monitor, screen, out) = &mut *(p.0 as *mut (HWND, HMONITOR, RECT, Vec<Window>));
+    // A maximised window sticks out a little onto the next display, so ask Windows where it belongs.
+    if h == *me || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || MonitorFromWindow(h, MONITOR_DEFAULTTONULL) != *monitor {
+        return BOOL(1);
+    }
+    let style = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+    let mut name = [0u16; 64];
+    let n = GetClassNameW(h, &mut name).max(0) as usize;
+    let name = String::from_utf16_lossy(&name[..n]);
+    let desktop = matches!(name.as_str(), "WorkerW" | "Progman");
+    // The taskbar, Start, Alt+Tab, and layers that programs lay over the whole display.
+    let shell = matches!(name.as_str(), "Windows.UI.Core.CoreWindow" | "XamlExplorerHostIslandWindow" | "ForegroundStaging");
+    if !desktop && (shell || style & (WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE).0 != 0) {
+        return BOOL(1);
+    }
+    // Apps that Windows keeps ready, or that are on another virtual desktop.
+    let mut cloaked = 0u32;
+    if DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as _, 4).is_ok() && cloaked != 0 {
+        return BOOL(1);
+    }
+    let mut r = RECT::default();
+    if GetWindowRect(h, &mut r).is_err() || r.right - r.left < 40 || r.bottom - r.top < 40 {
+        return BOOL(1);
+    }
+    let caption = GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
+    let w = Window {
+        covers: r.left <= screen.left && r.top <= screen.top && r.right >= screen.right && r.bottom >= screen.bottom,
+        framed: IsZoomed(h).as_bool() && caption,
+        topmost: style & WS_EX_TOPMOST.0 != 0,
+        desktop,
+    };
+    out.push(w);
+    BOOL(!(desktop || w.covers || !w.topmost) as i32) // The answer is known, so look no further.
 }

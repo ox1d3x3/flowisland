@@ -246,7 +246,9 @@ impl App {
 
     fn rect(&self) -> Rect {
         let w = self.w.pos.clamp(20.0, CANVAS_W - 20.0);
-        Rect::new((CANVAS_W - w) / 2.0, self.top.pos.max(0.0), w, self.h.pos.clamp(20.0, CANVAS_H - 12.0))
+        // Only while minimising may it leave through the top edge.
+        let top = if self.full || self.top.pos < -3.0 { self.top.pos } else { self.top.pos.max(0.0) };
+        Rect::new((CANVAS_W - w) / 2.0, top, w, self.h.pos.clamp(20.0, CANVAS_H - 12.0))
     }
 
     fn hit(&self, p: (f32, f32)) -> Option<&Hit> {
@@ -654,7 +656,7 @@ impl App {
                 self.dirty = true;
             }
         }
-        let full = self.cfg.hide_fullscreen && shell::fullscreen_on(self.hwnd, self.monitor);
+        let full = self.cfg.minimise_fullscreen && shell::fullscreen_on(self.hwnd, self.monitor);
         if full != self.full {
             self.full = full;
             self.st.expanded &= !full;
@@ -764,7 +766,7 @@ impl App {
             self.sound(audio::Cmd::Watch(page == Page::Sound));
         }
         if changed {
-            self.g.remember(((before.y + before.h + 2.0) * self.g.scale) as i32);
+            self.g.remember(((before.y + before.h + 2.0).max(1.0) * self.g.scale) as i32);
             self.ghost = (1.0, before);
         }
         self.rows = if mode == Mode::Expanded { view::rows(&self.st.groups(&self.cfg.habits, unix())) } else { vec![] };
@@ -793,9 +795,16 @@ impl App {
         } else {
             h
         };
+        self.top.target = if self.cfg.notch { 0.0 } else { 8.0 };
+        // Minimised: draws itself together and slips out through the top edge.
+        let (w, h) = if self.full {
+            self.top.target = -34.0;
+            (72.0, 24.0)
+        } else {
+            (w, h)
+        };
         self.w.target = w;
         self.h.target = h;
-        self.top.target = if self.cfg.notch { 0.0 } else { 8.0 };
         self.bubble.target = (mode == Mode::Activity && self.st.live_media(t) && self.st.timer_end.is_some()) as u8 as f32;
         self.light.target = self.pointer.is_some() as u8 as f32;
         let idle = mode == Mode::Idle && self.pointer.is_none() && t - self.active_at > IDLE_AFTER;
@@ -924,7 +933,7 @@ impl App {
         let s = self.g.scale;
         let x = (self.screen.left + self.screen.right) / 2 - self.g.px.0 / 2 + self.shift.0;
         let y = self.screen.top + if self.cfg.notch { 0 } else { self.shift.1 };
-        let rows = ((r.y + r.h + 4.0) * s).ceil() as i32;
+        let rows = ((r.y + r.h + 4.0).max(1.0) * s).ceil() as i32;
         let _ = self.g.present(self.hwnd, x, y, rows, (self.alpha.pos * 255.0).round().clamp(1.0, 255.0) as u8);
         if !std::mem::replace(&mut self.shown, true) {
             unsafe { let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE); }
@@ -985,7 +994,7 @@ impl App {
             item(m, 14, "Glow on the media bar", c.glow);
             item(m, 5, "Notification sound", c.sound);
             item(m, 6, "Show volume changes", c.volume);
-            item(m, 7, "Hide in full screen", c.hide_fullscreen);
+            item(m, 7, "Minimise in full screen", c.minimise_fullscreen);
             item(m, 8, "Start with Windows", shell::runs_at_startup());
             line(m);
             item(m, 9, "Turn off Windows pop-ups…", false);
@@ -1023,7 +1032,7 @@ impl App {
             4 => { c.pixel_shift ^= true; self.shift = (0, 0) }
             5 => c.sound ^= true,
             6 => c.volume ^= true,
-            7 => c.hide_fullscreen ^= true,
+            7 => c.minimise_fullscreen ^= true,
             8 => shell::set_startup(!shell::runs_at_startup()),
             9 => shell::open("ms-settings:notifications".into()),
             10 => self.test_notifications(),
