@@ -1,32 +1,77 @@
 <div align="center">
 
+<img src="docs/icon.png" width="88" alt="">
+
 # FlowIsland
 
-**A live island for Windows 11.** Notifications, music, sound, timers and wireless batteries in one small shape at the top of the screen.
+**A live island for Windows 11**
 
-[![Build](https://github.com/ox1d3x3/flowisland/actions/workflows/build.yml/badge.svg)](https://github.com/ox1d3x3/flowisland/actions/workflows/build.yml)
-![Windows 11](https://img.shields.io/badge/Windows-11-0078D6)
-![Rust](https://img.shields.io/badge/Rust-native-B7410E)
+Notifications, music, volume, timers and wireless batteries<br>in one small, fluid shape at the top of your screen.
 
-[Install](#install) · [Features](#features) · [Controls](#controls) · [Settings](#settings) · [Supported devices](#supported-devices) · [Troubleshooting](#troubleshooting) · [Roadmap](#roadmap)
+[![Release](https://img.shields.io/github/v/release/ox1d3x3/flowisland?style=flat-square&label=release&color=2f81f7)](https://github.com/ox1d3x3/flowisland/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/ox1d3x3/flowisland/FlowIsland-app.zip?style=flat-square&displayAssetName=false&label=downloads&color=2ea043)](https://github.com/ox1d3x3/flowisland/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/ox1d3x3/flowisland/build.yml?branch=main&style=flat-square&label=CI)](https://github.com/ox1d3x3/flowisland/actions/workflows/build.yml)
+[![Last commit](https://img.shields.io/github/last-commit/ox1d3x3/flowisland/main?style=flat-square&label=updated)](https://github.com/ox1d3x3/flowisland/commits/main)
+[![Open issues](https://img.shields.io/github/issues/ox1d3x3/flowisland?style=flat-square&label=issues)](https://github.com/ox1d3x3/flowisland/issues)
+[![Stars](https://img.shields.io/github/stars/ox1d3x3/flowisland?style=flat-square&label=stars)](https://github.com/ox1d3x3/flowisland/stargazers)
+
+![Windows 11](https://img.shields.io/badge/Windows%2011-0078D6?style=flat-square)
+![Built with Rust](https://img.shields.io/badge/built%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white)
+![No installer](https://img.shields.io/badge/no%20installer-1%20MB-555?style=flat-square)
+
+### [Download for Windows 11](https://github.com/ox1d3x3/flowisland/releases/latest/download/FlowIsland-app.zip)
+
+[What's new](CHANGELOG.md) · [Report a bug](https://github.com/ox1d3x3/flowisland/issues/new) · [All releases](https://github.com/ox1d3x3/flowisland/releases)
+
+<br>
 
 ![The panel, the Sound page and the white theme](docs/preview.png)
 
 </div>
 
-FlowIsland is a single program of about 1 MB, written in Rust. It needs no installer, no administrator rights and no browser engine. It draws only when something changes, and it keeps itself up to date.
+## Why FlowIsland
+
+| | |
+|---|---|
+| **One place for everything** | Notifications, music, volume, timers and batteries share one shape that grows when you need it. |
+| **Sorted for you** | Calls, codes and reminders come first, promotions last. It learns from what you open, on your PC only. |
+| **Light** | One program of about 1 MB, using about 11 MB of memory in our Windows tests. It draws only when something changes. |
+| **Looks after itself** | Checks every update before installing it, and goes back if a new version can't run. |
+| **Private** | No account and no tracking. The only connection is to GitHub, for updates. |
+
+<details>
+<summary><b>Contents</b></summary>
+
+- [Install](#install)
+- [Features](#features)
+- [Controls](#controls)
+- [Settings](#settings)
+- [Updates](#updates)
+- [Supported devices](#supported-devices)
+- [Troubleshooting](#troubleshooting)
+- [Limits](#limits)
+- [Privacy](#privacy)
+- [Roadmap](#roadmap)
+- [Build from source](#build-from-source)
+- [Contributing](#contributing)
+- [Credits](#credits)
+
+</details>
 
 ## Install
 
-1. Download `FlowIsland-app.zip` from the [latest release](https://github.com/ox1d3x3/flowisland/releases/latest) and unzip it.
+**Needs:** Windows 11. No installer and no administrator rights.
+
+1. Download [`FlowIsland-app.zip`](https://github.com/ox1d3x3/flowisland/releases/latest/download/FlowIsland-app.zip) and unzip it to a folder you can write to, such as one in Documents.
 2. Open `FlowIsland.exe`. It is not code-signed, so Windows may show **Windows protected your PC**. Choose **More info**, then **Run anyway**.
 3. Allow access to notifications if Windows asks.
 4. Turn on **Do not disturb** when the island suggests it. This stops Windows' own pop-ups. Notifications still arrive in the island and in Notification Center.
 
-To start it with Windows, right-click the island and choose **Start with Windows**.
-
-**Update:** FlowIsland does this itself, see [Updates](#updates). To do it by hand, quit, replace the file and open it again. Your settings are kept.
-**Remove:** turn off **Start with Windows**, quit, then delete the program and `%LOCALAPPDATA%\FlowIsland`.
+| To | Do this |
+|---|---|
+| **Update** | FlowIsland does this itself, see [Updates](#updates). To do it by hand, quit, replace the file and open it again. Your settings are kept. |
+| **Start with Windows** | Right-click the island and choose **Start with Windows**. |
+| **Remove** | Turn off **Start with Windows**, quit, then delete the program and `%LOCALAPPDATA%\FlowIsland`. |
 
 ## Features
 
@@ -123,6 +168,11 @@ Right-click › **Updates** has **Check now**, **What's new** and the switch for
 
 ## Supported devices
 
+Bluetooth devices, and receivers from **Logitech, Razer, SteelSeries, HyperX, Corsair, Sony and Xbox**.
+
+<details>
+<summary><b>Full list</b></summary>
+
 | Connection | Devices |
 |---|---|
 | Bluetooth | Any paired device whose battery Windows shows in its own settings. Others appear without a level. |
@@ -133,6 +183,8 @@ Right-click › **Updates** has **Check now**, **What's new** and the switch for
 | Corsair | HS80, Virtuoso and Void wireless headsets; Slipstream receivers; K65 Plus Wireless |
 | Sony | DualSense, DualSense Edge and DualShock 4 by USB. By Bluetooth, only while a game or Steam uses their full mode. |
 | Xbox | Wireless controllers, in the four steps Windows reports |
+
+</details>
 
 The receivers are read with publicly documented protocols. **Not every model has been tried with FlowIsland yet.** If yours is missing or wrong, [open an issue](https://github.com/ox1d3x3/flowisland/issues) with the report described below.
 
@@ -188,6 +240,10 @@ From Linux with mingw-w64: `rustup target add x86_64-pc-windows-gnu`, then `carg
 ### Releases
 
 Every push to `main` is built and tested on Windows, including a full update from one version to another. If the version in `Cargo.toml` has no release yet, one is published with the matching part of `CHANGELOG.md` as its notes, and installed copies pick it up. To release, raise the version, add its section to the changelog and merge.
+
+## Contributing
+
+Bug reports and device reports are welcome in [issues](https://github.com/ox1d3x3/flowisland/issues). For a device that is missing or shows a wrong level, attach `report.txt` as described under [Troubleshooting](#troubleshooting). For code, run `cargo test --lib` first and add a line to the changelog.
 
 ## Credits
 
