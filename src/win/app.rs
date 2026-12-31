@@ -8,7 +8,7 @@ use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
 use crate::core::device::{Class, Device, Event, Link};
 use crate::core::downloads::Done;
-use crate::core::progress::{Job, Source as From};
+use crate::core::progress::{End, Job, Source as From};
 use crate::core::history::History;
 use crate::core::headset::{Brand, Choice, Power, Powers, State, Status, Switch, Topic};
 use crate::core::keys::{Combo, Hotkey};
@@ -785,9 +785,9 @@ impl App {
                     self.active_at = t;
                 }
             }
-            Msg::Installs(from, list, failed) => {
-                trace::note(|| format!("installing: {from:?}, {} under way, {} failed", list.len(), failed.len()));
-                self.st.progress.sync(from, if self.cfg.progress { list } else { vec![] }, &failed, t);
+            Msg::Installs(from, list, ends) => {
+                trace::note(|| format!("installing: {from:?}, {} under way, {} ended otherwise", list.len(), ends.len()));
+                self.st.progress.sync(from, if self.cfg.progress { list } else { vec![] }, &ends, t);
             }
             Msg::Sensors(list) => {
                 self.in_use = list;
@@ -3125,7 +3125,7 @@ fn snapshot(dir: &str) -> Result<()> {
     app.st.progress.sync(From::Store, vec![], &[], now());
     shot(&mut app, "983-installed");
     app.st.progress.sync(From::Store, job(None), &[], now());
-    app.st.progress.sync(From::Store, vec![], &["a".into()], now());
+    app.st.progress.sync(From::Store, vec![], &[("a".into(), End::Failed)], now());
     shot(&mut app, "984-install-failed");
     app.st.progress = Default::default();
     app.st.shelf.clear();
