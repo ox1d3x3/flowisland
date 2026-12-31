@@ -1688,7 +1688,7 @@ pub fn run() -> Result<()> {
     let demo = args.iter().any(|a| a == "--demo");
     let path = shell::data_dir().join("settings.json");
     let cfg = Config::load(&path);
-    let scale = display_for(&cfg.display).2 * cfg.scale_percent as f32 / 100.0;
+    let scale = display_for(&cfg.display).2 * cfg.scale_percent as f32 / 100.0 * std::env::var("FI_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0f32);
     let mut g = Gfx::new(CANVAS_W, CANVAS_H, scale, !args.iter().any(|a| a == "--memory"))?;
     let mut hwnd = window(w!("FlowIslandWindow"), g.direct())?;
     if let Err(e) = g.attach(hwnd) {

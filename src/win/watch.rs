@@ -25,7 +25,7 @@ fn micros() -> u64 {
 }
 
 fn write(s: &str) {
-    if LINES.fetch_add(1, Relaxed) < 40 {
+    if LINES.fetch_add(1, Relaxed) < 400 {
         super::log(s);
     }
 }
@@ -36,7 +36,7 @@ pub fn at(stage: usize) {
     let was = STAGE.load(Relaxed);
     STAGE.store(if stage == FINISH && was == SETTINGS { FINISH_SETTINGS } else { stage }, Relaxed);
     let ms = t.saturating_sub(SINCE.swap(t, Relaxed)) / 1000;
-    if was != ASLEEP && ms >= 80 {
+    if was != ASLEEP && ms >= 24 {
         write(&format!("slow: {} took {ms} ms", NAMES[was]));
     }
 }
