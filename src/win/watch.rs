@@ -1,0 +1,57 @@
+//! Notices when drawing gets stuck and writes down where, so that trouble on one PC can be
+//! understood from its log.
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
+
+const NAMES: [&str; 11] = ["sleep", "waiting for the screen", "messages", "events", "step", "drawing", "finishing the picture", "moving the window", "showing the picture", "drawing settings", "finishing settings"];
+pub const ASLEEP: usize = 0;
+pub const WAIT: usize = 1;
+pub const MESSAGES: usize = 2;
+pub const EVENTS: usize = 3;
+pub const STEP: usize = 4;
+pub const DRAW: usize = 5;
+pub const FINISH: usize = 6;
+pub const WINDOW: usize = 7;
+pub const SHOW: usize = 8;
+pub const SETTINGS: usize = 9;
+const FINISH_SETTINGS: usize = 10;
+
+static STAGE: AtomicUsize = AtomicUsize::new(ASLEEP);
+static SINCE: AtomicU64 = AtomicU64::new(0);
+/// Lines written, so that a bad day does not fill the log.
+static LINES: AtomicU32 = AtomicU32::new(0);
+
+fn micros() -> u64 {
+    (super::now() * 1e6) as u64
+}
+
+fn write(s: &str) {
+    if LINES.fetch_add(1, Relaxed) < 40 {
+        super::log(s);
+    }
+}
+
+/// The main thread begins this.
+pub fn at(stage: usize) {
+    let t = micros();
+    let was = STAGE.load(Relaxed);
+    STAGE.store(if stage == FINISH && was == SETTINGS { FINISH_SETTINGS } else { stage }, Relaxed);
+    let ms = t.saturating_sub(SINCE.swap(t, Relaxed)) / 1000;
+    if was != ASLEEP && ms >= 80 {
+        write(&format!("slow: {} took {ms} ms", NAMES[was]));
+    }
+}
+
+/// Tells of a stop that has not ended, since the program may be closed before it does.
+pub fn start() {
+    std::thread::spawn(|| {
+        let mut told = 0;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let (stage, since) = (STAGE.load(Relaxed), SINCE.load(Relaxed));
+            if stage != ASLEEP && since != told && micros().saturating_sub(since) > 2_000_000 {
+                told = since;
+                write(&format!("stuck: {}", NAMES[stage]));
+            }
+        }
+    });
+}

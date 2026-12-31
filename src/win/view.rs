@@ -506,7 +506,7 @@ fn idle(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     }
     for (item, w) in items {
         let area = Rect::new(x - GAP / 2.0, r.y, w + GAP, r.h);
-        if hot(v, area) {
+        if v.cfg.hover && hot(v, area) {
             g.fill(Rect::new(area.x, r.y + 3.5, area.w, r.h - 7.0), 11.5, v.pal.fg, 0.12 * v.light);
         }
         let text = Rect::new(x, r.y, w + 2.0, r.h);

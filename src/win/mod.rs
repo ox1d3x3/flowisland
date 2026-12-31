@@ -16,6 +16,7 @@ mod shell;
 mod system;
 mod update;
 mod view;
+mod watch;
 mod weather;
 
 pub use shell::log;
