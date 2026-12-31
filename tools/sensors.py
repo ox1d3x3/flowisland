@@ -27,7 +27,7 @@ def dots():
     im = ImageGrab.grab()
     w = im.width
     px = im.crop((w // 4, 0, w * 3 // 4, 90)).convert("RGB").getdata()
-    return im, sum(abs(r - 255) < 6 and abs(g - 158) < 8 and abs(b - 46) < 10 for r, g, b in px)
+    return im, sum(r > 120 and 0.52 < g / r < 0.72 and b / r < 0.35 for r, g, b in px)  # The island may be dimmed.
 
 
 tell("LastUsedTimeStart", False), tell("LastUsedTimeStop", True)
