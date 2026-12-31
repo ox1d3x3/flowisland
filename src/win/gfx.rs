@@ -43,6 +43,7 @@ impl Rect {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Font {
+    Huge,
     Clock,
     Title,
     Body,
@@ -58,7 +59,8 @@ pub enum Align {
     Right,
 }
 
-const FONTS: [(Font, PCWSTR, DWRITE_FONT_WEIGHT, f32); 6] = [
+const FONTS: [(Font, PCWSTR, DWRITE_FONT_WEIGHT, f32); 7] = [
+    (Font::Huge, w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_LIGHT, 46.0),
     (Font::Clock, w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_BOLD, 21.0),
     (Font::Title, w!("Segoe UI Variable Text"), DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.5),
     (Font::Body, w!("Segoe UI Variable Text"), DWRITE_FONT_WEIGHT_NORMAL, 12.5),
@@ -531,6 +533,15 @@ impl Gfx {
 
     /// Filled polygon with softly rounded corners.
     pub fn poly(&self, p: &[(f32, f32)], c: Rgb, a: f32) {
+        self.polygon(p, c, a, true)
+    }
+
+    /// Filled outline, exactly as given.
+    pub fn area(&self, p: &[(f32, f32)], c: Rgb, a: f32) {
+        self.polygon(p, c, a, false)
+    }
+
+    fn polygon(&self, p: &[(f32, f32)], c: Rgb, a: f32, soft: bool) {
         let make = || unsafe {
             let g = self.factory.CreatePathGeometry()?;
             let s = g.Open()?;
@@ -545,7 +556,9 @@ impl Gfx {
         if let Ok(g) = make() {
             unsafe {
                 let _ = self.rt.FillGeometry(&g, self.ink(c, a), None);
-                let _ = self.rt.DrawGeometry(&g, self.ink(c, a), 1.6, &self.round);
+                if soft {
+                    let _ = self.rt.DrawGeometry(&g, self.ink(c, a), 1.6, &self.round);
+                }
             }
         }
     }

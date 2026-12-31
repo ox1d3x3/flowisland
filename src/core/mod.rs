@@ -1,5 +1,6 @@
 pub mod audio;
 pub mod battery;
+pub mod calendar;
 pub mod config;
 pub mod device;
 pub mod headset;
@@ -12,3 +13,4 @@ pub mod spring;
 pub mod state;
 pub mod theme;
 pub mod update;
+pub mod weather;

@@ -1,4 +1,5 @@
 use super::rank::Habits;
+use super::weather::Place;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fs, io, path::Path};
 
@@ -28,8 +29,18 @@ pub struct Config {
     /// Solid background. Off: the lower edge fades to glass.
     pub true_black: bool,
     pub pixel_shift: bool,
-    /// Date beside the time on the closed island.
+    /// What the closed island shows while nothing is going on, with `date`, `weather` and
+    /// `island_batteries`.
+    pub time: bool,
     pub date: bool,
+    /// Off also stops asking for it.
+    pub weather: bool,
+    /// None is wherever Windows says this PC is.
+    pub place: Option<Place>,
+    /// None follows the region Windows is set to.
+    pub fahrenheit: Option<bool>,
+    /// Resting the pointer on the island opens it.
+    pub hover: bool,
     pub idle: IdleMode,
     pub sound: bool,
     pub volume: bool,
@@ -65,7 +76,12 @@ impl Default for Config {
             mono: false,
             true_black: true,
             pixel_shift: true,
+            time: true,
             date: true,
+            weather: true,
+            place: None,
+            fahrenheit: None,
+            hover: true,
             idle: IdleMode::Dim,
             sound: true,
             volume: true,
@@ -122,7 +138,7 @@ mod tests {
         assert_eq!(Config::load(&p), Config::default());
         fs::write(&p, r#"{"notch":true,"scale_percent":9000,"hide_fullscreen":true}"#).unwrap();
         let c = Config::load(&p);
-        assert!(!c.minimise_fullscreen && c.look == Look::Black && !c.mono && c.notch && c.date && c.sound && c.glow && c.devices && c.island_batteries && c.auto_update && c.low_battery == 20 && c.scale_percent == 150);
+        assert!(!c.minimise_fullscreen && c.look == Look::Black && !c.mono && c.notch && c.time && c.date && c.weather && c.hover && c.place.is_none() && c.sound && c.glow && c.devices && c.island_batteries && c.auto_update && c.low_battery == 20 && c.scale_percent == 150);
         fs::remove_dir_all(dir).unwrap();
     }
 }

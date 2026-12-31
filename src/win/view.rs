@@ -1,5 +1,6 @@
 //! What each state of the island looks like, and where it can be clicked.
 use super::gfx::{Align, Font, Gfx, Rect};
+use super::pages;
 use crate::core::audio::{same_device, Channel, Endpoint, Level, Line};
 use crate::core::config::Config;
 use crate::core::device::{Class, Device, Link};
@@ -7,11 +8,12 @@ use crate::core::headset::{self, Set, State, Status};
 use crate::core::state::{DeviceNews, Group, Hud, Island, Media, Mode, Notice, Page};
 use crate::core::update::UpdateNews;
 use crate::core::theme::{Palette, Rgb};
+use crate::core::weather::degrees;
 use windows::core::Result;
 
-pub const CANVAS_W: f32 = 460.0;
+pub const CANVAS_W: f32 = 540.0;
 pub const CANVAS_H: f32 = 660.0;
-const PAD: f32 = 18.0;
+pub const PAD: f32 = 18.0;
 const ROW: f32 = 58.0;
 const MAX_ROWS: f32 = 3.0;
 const MEDIA_H: f32 = 154.0;
@@ -23,7 +25,7 @@ const MAX_TAGS: usize = 4;
 const MAX_OUTPUTS: usize = 4;
 const CARD_W: f32 = 380.0;
 /// Tallest scrolling part of the Sound and headset pages.
-const SOUND_H: f32 = 430.0;
+pub const SOUND_H: f32 = 430.0;
 const WIDE: f32 = 404.0;
 const GREEN: Rgb = Rgb(0.30, 0.85, 0.45);
 const RED: Rgb = Rgb(1.0, 0.38, 0.36);
@@ -48,7 +50,14 @@ pub enum Act {
     Mute(Channel),
     UseSound(String),
     Page(Page),
-    OpenSound,
+    /// Opens the panel on this page.
+    Show(Page),
+    /// Moves the calendar by months. 0 goes back to this one.
+    Month(i32),
+    ChoosePlace,
+    Link(&'static str),
+    /// Keeps a device on the closed island, or takes it off.
+    OnIsland(String),
     /// Opens the controls of this device.
     Headset(String),
     /// Changes a setting of the headset shown.
@@ -113,6 +122,7 @@ pub struct View<'a> {
     pub unix: i64,
     pub clock: &'a str,
     pub date: &'a str,
+    pub fahrenheit: bool,
     pub battery: Option<(u8, bool)>,
 }
 
@@ -125,10 +135,14 @@ pub fn list_height(n: usize) -> f32 {
 }
 
 /// Target size for a mode.
-pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (clock, date): (&str, &str), now: f64) -> (f32, f32) {
+pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (clock, date, fahrenheit): (&str, &str, bool), now: f64) -> (f32, f32) {
     let tags: f32 = tags(st, cfg).iter().map(|d| tag_width(g, d)).sum();
     let (w, h) = match mode {
-        Mode::Idle => (if st.notices.is_empty() { 34.0 } else { 58.0 } + tags + g.text_width(clock, Font::Pill) + date_width(g, cfg, date), 30.0),
+        Mode::Idle => {
+            let items = idle_items(g, st, cfg, (clock, date, fahrenheit));
+            let count = if st.notices.is_empty() { 0.0 } else { COUNT_W };
+            (idle_width(&items) + count + if items.is_empty() && count > 0.0 { 10.0 } else { 28.0 }, 30.0)
+        }
         Mode::Activity if st.live_media(now) => (196.0 + tags, 34.0),
         Mode::Activity => (112.0 + tags, 34.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Device(..))) => (292.0, 58.0),
@@ -146,6 +160,7 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
         }
         Mode::Welcome => (WIDE, 158.0),
         Mode::Expanded if st.page == Page::Sound => (WIDE, 52.0 + sound_height(st).1 + 14.0),
+        Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices) => (WIDE, 50.0 + pages::height(st) + 14.0),
         Mode::Expanded if st.page == Page::Headset => (WIDE, 52.0 + headset_height(st).1 + 14.0),
         Mode::Expanded => {
             let mut h = 52.0;
@@ -166,9 +181,50 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
     if cfg.notch { (w.max(184.0), h) } else { (w, h) }
 }
 
-/// Room for the date on the closed island, with the gap before it.
-fn date_width(g: &Gfx, cfg: &Config, date: &str) -> f32 {
-    if cfg.date { 9.0 + g.text_width(date, Font::Small) } else { 0.0 }
+/// Room for the number of waiting notifications.
+const COUNT_W: f32 = 26.0;
+const GAP: f32 = 11.0;
+
+/// Things the closed island can show, in this order.
+#[derive(Clone, Copy, PartialEq)]
+enum Item {
+    Time,
+    Date,
+    Weather,
+    Batteries,
+}
+
+impl Item {
+    fn page(self) -> Page {
+        match self {
+            Item::Time | Item::Date => Page::Calendar,
+            Item::Weather => Page::Weather,
+            Item::Batteries => Page::Devices,
+        }
+    }
+}
+
+/// What the user chose and is there to be shown, with the width each needs.
+fn idle_items(g: &Gfx, st: &Island, cfg: &Config, (clock, date, f): (&str, &str, bool)) -> Vec<(Item, f32)> {
+    let mut v = Vec::new();
+    if cfg.time {
+        v.push((Item::Time, g.text_width(clock, Font::Pill)));
+    }
+    if cfg.date {
+        v.push((Item::Date, g.text_width(date, Font::Small)));
+    }
+    if let Some(w) = st.weather.as_ref().filter(|_| cfg.weather) {
+        v.push((Item::Weather, 20.0 + g.text_width(&degrees(w.temp, f), Font::Pill)));
+    }
+    let tags: f32 = tags(st, cfg).iter().map(|d| tag_width(g, d)).sum();
+    if tags > 0.0 {
+        v.push((Item::Batteries, tags - 4.0)); // Each has a gap before it.
+    }
+    v
+}
+
+fn idle_width(v: &[(Item, f32)]) -> f32 {
+    v.iter().map(|i| i.1).sum::<f32>() + GAP * v.len().saturating_sub(1) as f32
 }
 
 /// Devices whose level stays on the closed island, this PC last unless it is low.
@@ -303,8 +359,8 @@ pub fn draw(g: &mut Gfx, v: &View) -> Result<Vec<Hit>> {
         let lift = if v.side == 0.0 { (1.0 - g.fade) * 7.0 } else { 0.0 };
         g.shift((1.0 - g.fade) * 26.0 * v.side, -lift);
         match v.mode {
-            Mode::Idle => idle(g, v),
-            Mode::Activity => activity(g, v),
+            Mode::Idle => idle(g, v, &mut hits),
+            Mode::Activity => activity(g, v, &mut hits),
             Mode::Hud => hud(g, v),
             Mode::Peek(id) => peek(g, v, id, &mut hits),
             Mode::Volume => volume(g, v, &mut hits),
@@ -317,7 +373,7 @@ pub fn draw(g: &mut Gfx, v: &View) -> Result<Vec<Hit>> {
     Ok(hits)
 }
 
-fn hot(v: &View, r: Rect) -> bool {
+pub fn hot(v: &View, r: Rect) -> bool {
     v.pointer.is_some_and(|p| r.has(p))
 }
 
@@ -340,7 +396,7 @@ fn device_tags(g: &mut Gfx, v: &View, right: f32) -> f32 {
     right - x
 }
 
-fn level_colour(v: &View, d: &Device) -> Rgb {
+pub fn level_colour(v: &View, d: &Device) -> Rgb {
     match d.battery {
         _ if d.charging => v.pal.fix(GREEN),
         Some(b) if b <= v.cfg.low_battery.max(10) => v.pal.fix(RED),
@@ -428,7 +484,7 @@ fn device_icon(g: &Gfx, class: Class, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
 }
 
 /// Level as a ring with the device inside.
-fn device_ring(g: &Gfx, v: &View, d: &Device, x: f32, y: f32, r: f32, grown: f32) {
+pub fn device_ring(g: &Gfx, v: &View, d: &Device, x: f32, y: f32, r: f32, grown: f32) {
     let a = if d.link == Link::On { 1.0 } else { 0.45 };
     let c = if d.charging || d.battery.is_some_and(|b| b <= v.cfg.low_battery.max(10)) { level_colour(v, d) } else { v.pal.accent };
     g.ring(x, y, r, 1.0, 2.6, v.pal.fg, 0.14);
@@ -438,33 +494,41 @@ fn device_ring(g: &Gfx, v: &View, d: &Device, x: f32, y: f32, r: f32, grown: f32
     device_icon(g, d.class, x, y, r / 21.0, v.pal.fg, 0.95 * a);
 }
 
-fn idle(g: &mut Gfx, v: &View) {
-    let mut r = v.r;
-    let count = !v.st.notices.is_empty();
-    let used = device_tags(g, v, r.x + r.w - if count { 30.0 } else { 10.0 });
-    if used > 0.0 && !count {
-        r.w -= used;
+fn idle(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
+    let r = v.r;
+    let items = idle_items(g, v.st, v.cfg, (v.clock, v.date, v.fahrenheit));
+    let count = if v.st.notices.is_empty() { 0.0 } else { COUNT_W };
+    // Everything sits in the middle, the count at the right end.
+    let mut x = r.x + (r.w - count - idle_width(&items)) / 2.0;
+    if v.cfg.notch {
+        x = x.min(r.x + r.w - count - 8.0 - idle_width(&items));
     }
-    if v.st.notices.is_empty() {
-        let w = g.text_width(v.clock, Font::Pill) + date_width(g, v.cfg, v.date);
-        time_and_date(g, v, r.x + (r.w - w) / 2.0);
-        return;
+    for (item, w) in items {
+        let area = Rect::new(x - GAP / 2.0, r.y, w + GAP, r.h);
+        if hot(v, area) {
+            g.fill(Rect::new(area.x, r.y + 3.5, area.w, r.h - 7.0), 11.5, v.pal.fg, 0.12 * v.light);
+        }
+        let text = Rect::new(x, r.y, w + 2.0, r.h);
+        match item {
+            Item::Time => g.text(v.clock, Font::Pill, text, v.pal.fg, 0.9, Align::Left),
+            Item::Date => g.text(v.date, Font::Small, Rect { y: r.y + 0.5, ..text }, v.pal.fg, 0.66, Align::Left),
+            Item::Weather => {
+                if let Some(k) = &v.st.weather {
+                    pages::icon(g, v, k.code, k.day, x + 8.0, r.y + r.h / 2.0, 0.86, 0.95);
+                    g.text(&degrees(k.temp, v.fahrenheit), Font::Pill, Rect { x: x + 20.0, w: w - 18.0, ..text }, v.pal.fg, 0.9, Align::Left);
+                }
+            }
+            Item::Batteries => { device_tags(g, v, x + w); }
+        }
+        hits.push(Hit { r: area, act: Act::Show(item.page()), swipe: None });
+        x += w + GAP;
     }
-    // Time and count sit together in the middle, or at the ends of the notch.
-    let n = v.st.notices.len();
-    let tag = if n > 9 { "9+".to_string() } else { n.to_string() };
-    let (cx, cy) = (r.x + r.w - 17.0, r.y + r.h / 2.0);
-    time_and_date(g, v, r.x + 15.0);
-    g.dot(cx, cy, 8.5, v.pal.accent, 0.22);
-    g.text(&tag, Font::Small, Rect::new(cx - 12.0, r.y, 24.0, r.h), v.pal.accent, 1.0, Align::Centre);
-}
-
-fn time_and_date(g: &mut Gfx, v: &View, x: f32) {
-    let w = g.text_width(v.clock, Font::Pill);
-    g.text(v.clock, Font::Pill, Rect::new(x, v.r.y, w + 2.0, v.r.h), v.pal.fg, 0.86, Align::Left);
-    if v.cfg.date {
-        let d = date_width(g, v.cfg, v.date);
-        g.text(v.date, Font::Small, Rect::new(x + w + 9.0, v.r.y + 0.5, d - 7.0, v.r.h), v.pal.fg, 0.6, Align::Left);
+    if count > 0.0 {
+        let n = v.st.notices.len();
+        let tag = if n > 9 { "9+".to_string() } else { n.to_string() };
+        let (cx, cy) = (r.x + r.w - 17.0, r.y + r.h / 2.0);
+        g.dot(cx, cy, 8.5, v.pal.accent, 0.22);
+        g.text(&tag, Font::Small, Rect::new(cx - 12.0, r.y, 24.0, r.h), v.pal.accent, 1.0, Align::Centre);
     }
 }
 
@@ -479,9 +543,13 @@ fn bars(g: &mut Gfx, x: f32, cy: f32, v: &View, playing: bool) {
     }
 }
 
-fn activity(g: &mut Gfx, v: &View) {
+fn activity(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     let (mut r, cy) = (v.r, v.r.y + v.r.h / 2.0);
-    r.w -= device_tags(g, v, r.x + r.w - 9.0);
+    let used = device_tags(g, v, r.x + r.w - 9.0);
+    r.w -= used;
+    if used > 0.0 {
+        hits.push(Hit { r: Rect::new(r.x + r.w - 5.0, r.y, used + 5.0, r.h), act: Act::Show(Page::Devices), swipe: None });
+    }
     if v.st.live_media(v.now) {
         let Some(m) = &v.st.media else { return };
         let art = Rect::new(r.x + 6.0, cy - 11.0, 22.0, 22.0);
@@ -591,7 +659,7 @@ fn headline(n: &Notice) -> &str {
     }
 }
 
-fn button(g: &mut Gfx, v: &View, r: Rect, s: &str, primary: bool, act: Act, hits: &mut Vec<Hit>) {
+pub fn button(g: &mut Gfx, v: &View, r: Rect, s: &str, primary: bool, act: Act, hits: &mut Vec<Hit>) {
     let h = hot(v, r);
     if primary {
         g.fill(r, r.h / 2.0, v.pal.accent, if h { 1.0 } else { 0.9 });
@@ -657,11 +725,13 @@ fn welcome(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
 }
 
 fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
-    if v.st.page == Page::Sound {
-        return sound(g, v, hits);
-    }
-    if v.st.page == Page::Headset {
-        return headset_page(g, v, hits);
+    match v.st.page {
+        Page::Home => {}
+        Page::Sound => return sound(g, v, hits),
+        Page::Headset => return headset_page(g, v, hits),
+        Page::Calendar => return pages::calendar(g, v, hits),
+        Page::Weather => return pages::weather(g, v, hits),
+        Page::Devices => return pages::devices(g, v, hits),
     }
     let r = v.r;
     let (x, right) = (r.x + PAD, r.x + r.w - PAD);
@@ -669,8 +739,33 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     let mut y = r.y + 12.0;
 
     let cw = g.text_width(v.clock, Font::Clock);
+    let dw = g.text_width(v.date, Font::Small);
+    let mut link = |g: &mut Gfx, x: f32, w: f32, page: Page| {
+        let b = Rect::new(x - 7.0, y, w + 14.0, 28.0);
+        if hot(v, b) {
+            g.fill(b, 12.0, v.pal.fg, 0.1);
+        }
+        hits.push(Hit { r: b, act: Act::Page(page), swipe: None });
+    };
+    link(g, x, cw + 10.0 + dw, Page::Calendar);
     g.text(v.clock, Font::Clock, Rect::new(x, y, cw + 4.0, 28.0), v.pal.fg, 1.0, Align::Left);
-    g.text(v.date, Font::Small, Rect::new(x + cw + 10.0, y + 3.0, 140.0, 24.0), v.pal.fg, 0.6, Align::Left);
+    g.text(v.date, Font::Small, Rect::new(x + cw + 10.0, y + 3.0, dw + 2.0, 24.0), v.pal.fg, 0.6, Align::Left);
+    if v.cfg.weather {
+        let wx = x + cw + dw + 32.0;
+        match &v.st.weather {
+            Some(k) => {
+                let t = degrees(k.temp, v.fahrenheit);
+                let tw = g.text_width(&t, Font::Pill);
+                link(g, wx, 22.0 + tw, Page::Weather);
+                pages::icon(g, v, k.code, k.day, wx + 9.0, y + 14.0, 0.95, 1.0);
+                g.text(&t, Font::Pill, Rect::new(wx + 22.0, y + 1.0, tw + 2.0, 28.0), v.pal.fg, 0.9, Align::Left);
+            }
+            None => {
+                link(g, wx, g.text_width("Weather", Font::Small), Page::Weather);
+                g.text("Weather", Font::Small, Rect::new(wx, y + 3.0, 60.0, 24.0), v.pal.accent, 0.95, Align::Left);
+            }
+        }
+    }
     let m = Rect::new(right - 24.0, y + 1.0, 28.0, 28.0);
     if hot(v, m) {
         g.dot(m.centre().0, m.centre().1, 14.0, v.pal.fg, 0.14);
@@ -756,6 +851,9 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
                 g.path(&[(ax - 2.0, ay - 4.0), (ax + 2.0, ay), (ax - 2.0, ay + 4.0)], 1.6, v.pal.fg, 0.6);
             }
             device_ring(g, v, d, cx + 20.0, y + 24.0, 17.0, g.fade);
+            if d.brand.is_none() {
+                hits.push(Hit { r: Rect::new(cx - 5.0, y - 3.0, cw - 1.0, 54.0), act: Act::Page(Page::Devices), swipe: None });
+            }
             // Four devices leave no room for a name beside the ring.
             if shown <= 3 {
                 g.text(&d.name, Font::Small, text, v.pal.fg, 0.8, Align::Left);
@@ -924,7 +1022,7 @@ fn slider(g: &mut Gfx, v: &View, ch: Channel, l: Level, r: Rect, hits: &mut Vec<
 }
 
 /// Parts of the open panel arrive one after another, from the top.
-fn stage(g: &mut Gfx, v: &View, i: usize) {
+pub fn stage(g: &mut Gfx, v: &View, i: usize) {
     let late = i as f32 * 0.11;
     let t = ((v.content - late) / (1.0 - late)).clamp(0.0, 1.0);
     g.fade = t;
@@ -976,7 +1074,7 @@ fn volume(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         microphone(g, v, c.0, c.1, m.muted);
     }
     // The rest of the controls: apps, microphones and every output.
-    let c = round(g, buttons - 1, Act::OpenSound);
+    let c = round(g, buttons - 1, Act::Show(Page::Sound));
     for (i, x) in [-3.0, 3.5, -0.5].into_iter().enumerate() {
         let y = c.1 + (i as f32 - 1.0) * 6.0;
         g.line(&[(c.0 - 8.0, y), (c.0 + 8.0, y)], 1.6, v.pal.fg, 0.55);
@@ -992,7 +1090,7 @@ fn volume(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
 }
 
 /// Back arrow and title of a page.
-fn heading(g: &mut Gfx, v: &View, title: &str, w: f32, hits: &mut Vec<Hit>) {
+pub fn heading(g: &mut Gfx, v: &View, title: &str, w: f32, hits: &mut Vec<Hit>) {
     let (r, x) = (v.r, v.r.x + PAD);
     let b = Rect::new(x - 6.0, r.y + 12.0, 28.0, 28.0);
     let (cx, cy) = b.centre();
@@ -1005,7 +1103,7 @@ fn heading(g: &mut Gfx, v: &View, title: &str, w: f32, hits: &mut Vec<Hit>) {
 }
 
 /// Cuts what can be clicked to the part of a scrolling list that is in view.
-fn in_view(mine: Vec<Hit>, port: Rect) -> impl Iterator<Item = Hit> {
+pub fn in_view(mine: Vec<Hit>, port: Rect) -> impl Iterator<Item = Hit> {
     mine.into_iter().filter_map(move |mut h| {
         let top = h.r.y.max(port.y);
         h.r.h = (h.r.y + h.r.h).min(port.y + port.h) - top;
@@ -1015,7 +1113,7 @@ fn in_view(mine: Vec<Hit>, port: Rect) -> impl Iterator<Item = Hit> {
 }
 
 /// How far down a list is, at its right edge.
-fn scrollbar(g: &mut Gfx, v: &View, port: Rect, full: f32) {
+pub fn scrollbar(g: &mut Gfx, v: &View, port: Rect, full: f32) {
     if full > port.h + 1.0 {
         let h = port.h * port.h / full;
         g.fill(Rect::new(v.r.x + v.r.w - 6.0, port.y + v.scroll / full * port.h, 2.5, h), 1.2, v.pal.fg, 0.28);
@@ -1108,12 +1206,16 @@ fn setting(g: &mut Gfx, v: &View, s: &State, line: &headset::Line, r: Rect, hits
                 g.fill(b, 12.0, v.pal.fg, 0.08);
             }
             g.text(k.title(), Font::Body, Rect { w: r.w - 60.0, ..r }, v.pal.fg, 0.9, Align::Left);
-            let t = Rect::new(r.x + r.w - 40.0, r.y + r.h / 2.0 - 11.0, 40.0, 22.0);
-            g.fill(t, 11.0, if on { v.pal.accent } else { v.pal.fg }, if on { 1.0 } else { 0.18 });
-            g.dot(if on { t.x + 29.0 } else { t.x + 11.0 }, t.y + 11.0, 8.0, if on { v.pal.on_accent() } else { v.pal.fg }, if on { 1.0 } else { 0.8 });
+            switch(g, v, r.x + r.w - 40.0, r.y + r.h / 2.0, on);
             hits.push(Hit { r: b, act: Act::Wish(Set::Turn(k, !on)), swipe: None });
         }
     }
+}
+
+/// 40 wide, with its middle at `cy`.
+pub fn switch(g: &Gfx, v: &View, x: f32, cy: f32, on: bool) {
+    g.fill(Rect::new(x, cy - 11.0, 40.0, 22.0), 11.0, if on { v.pal.accent } else { v.pal.fg }, if on { 1.0 } else { 0.18 });
+    g.dot(if on { x + 29.0 } else { x + 11.0 }, cy, 8.0, if on { v.pal.on_accent() } else { v.pal.fg }, if on { 1.0 } else { 0.8 });
 }
 
 fn sound(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {

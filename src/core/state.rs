@@ -1,9 +1,11 @@
 //! What the island knows and what it should be showing. No drawing, no Windows calls.
 use super::audio::Audio;
+use super::calendar::Calendar;
 use super::device::{Device, Devices};
 use super::headset::Status;
 use super::rank::{classify, find_code, score, Habits, Kind};
 use super::update::UpdateNews;
+use super::weather::Weather;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -107,6 +109,10 @@ pub enum Page {
     Sound,
     /// Controls of the headset in `Island::headset`.
     Headset,
+    Calendar,
+    Weather,
+    /// Every device with a battery.
+    Devices,
 }
 
 pub struct Group {
@@ -140,6 +146,10 @@ pub struct Island {
     pub headset: Option<(String, Status)>,
     /// The PC's own battery, shown beside the others.
     pub pc: Option<Device>,
+    pub calendar: Calendar,
+    pub weather: Option<Weather>,
+    /// Why there is no weather, for its page.
+    pub no_weather: Option<&'static str>,
     volume_until: Option<f64>,
     peek: Option<(u32, f64)>,
     queue: VecDeque<u32>,

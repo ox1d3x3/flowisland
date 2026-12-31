@@ -1,5 +1,6 @@
 mod airpods;
 pub mod app;
+mod ask;
 mod audio;
 mod devices;
 mod gfx;
@@ -7,12 +8,14 @@ mod headset;
 mod hid;
 mod media;
 mod notify;
+mod pages;
 mod pnp;
 mod screen;
 mod shell;
 mod system;
 mod update;
 mod view;
+mod weather;
 
 pub use shell::log;
 
@@ -39,6 +42,7 @@ pub enum Msg {
     Notices(Vec<Raw>),
     Access(bool),
     Media(Option<Media>),
+    Weather(weather::News),
     /// The output changed, by us or anyone else.
     Volume(Level),
     Mic(Level),
