@@ -22,6 +22,8 @@ pub struct Entry {
     pub interface: Option<u8>,
     pub bluetooth: bool,
     pub container: Option<GUID>,
+    /// What the device calls itself.
+    pub product: String,
     input: usize,
     output: usize,
     feature: usize,
@@ -38,8 +40,8 @@ fn open(path: &str, access: u32, flags: FILE_FLAGS_AND_ATTRIBUTES) -> Option<Own
     unsafe { CreateFileW(&HSTRING::from(path), access, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, flags, None).ok().map(Owned) }
 }
 
-/// Collections of the given vendors that are plugged in now.
-pub fn list(vendors: &[u16]) -> Vec<Entry> {
+/// Collections that are plugged in now, of the given vendors only or of everyone.
+pub fn list(vendors: Option<&[u16]>) -> Vec<Entry> {
     let mut out = Vec::new();
     unsafe {
         let class = HidD_GetHidGuid();
@@ -54,7 +56,8 @@ pub fn list(vendors: &[u16]) -> Vec<Entry> {
         for path in pnp::strings(&buf) {
             // The path already names the vendor, so other devices are not even opened.
             let low = path.to_lowercase();
-            if !vendors.iter().any(|v| low.contains(&format!("vid_{v:04x}")) || low.contains(&format!("vid&0002{v:04x}")) || low.contains(&format!("vid&0001{v:04x}"))) {
+            let named = |v: &u16| ["vid_", "vid&0002", "vid&0001"].iter().any(|p| low.contains(&format!("{p}{v:04x}")));
+            if vendors.is_some_and(|l| !l.iter().any(named)) {
                 continue;
             }
             if let Some(e) = describe(path, &low) {
@@ -85,7 +88,10 @@ unsafe fn describe(path: String, low: &str) -> Option<Entry> {
     let container = pnp::interface_property(&path, &DEVPKEY_Device_InstanceId)
         .and_then(|id| pnp::node(&text(&id)))
         .and_then(|n| pnp::guid(n, &DEVPKEY_Device_ContainerId));
+    let mut name = [0u16; 127];
+    let named = HidD_GetProductString(h.0, name.as_mut_ptr() as _, std::mem::size_of_val(&name) as u32) != 0;
     Some(Entry {
+        product: if named { String::from_utf16_lossy(&name).trim_matches(['\0', ' ']).to_string() } else { String::new() },
         vid: a.VendorID,
         pid: a.ProductID,
         page: c.UsagePage,
@@ -144,6 +150,10 @@ impl Open {
 }
 
 impl Port for Open {
+    fn listens(&self) -> bool {
+        self.e.input != 0
+    }
+
     fn send(&mut self, frame: &[u8]) -> bool {
         if self.dead || self.e.output == 0 {
             return false;

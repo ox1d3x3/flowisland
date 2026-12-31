@@ -9,6 +9,8 @@ use super::razer;
 /// One collection of a HID device. Frames follow the hidapi convention: a request starts
 /// with its report number, an answer does too unless that number is zero.
 pub trait Port {
+    /// False for a collection that can never say anything by itself.
+    fn listens(&self) -> bool { true }
     fn send(&mut self, frame: &[u8]) -> bool;
     /// Next report, or None when nothing arrives in time.
     fn read(&mut self, ms: u32) -> Option<Vec<u8>>;
@@ -75,6 +77,7 @@ const STEELSERIES: u16 = 0x1038;
 const HP: u16 = 0x03f0;
 const KINGSTON: u16 = 0x0951;
 const CORSAIR: u16 = 0x1b1c;
+const ATK: u16 = 0x373b;
 
 const VENDOR: Place = Place(None, None, None);
 const NOVA: Place = Place(Some(0xffc0), Some(1), Some(3));
@@ -280,6 +283,11 @@ pub static MODELS: &[Model] = &[
         place: Place(Some(0xff42), None, None), steps: &[step(&[0x00, 0x09, 0x02, 0x0f], 65, slipstream)] },
     Model { name: "Corsair K65 Plus Wireless", class: Class::Keyboard, vid: CORSAIR, pids: &[0x2b07],
         place: Place(Some(0xff42), Some(1), None), steps: &[step(&[0x00, 0x09, 0x02, 0x0f], 65, slipstream)] },
+    Model { name: "ATK A9 PRO MAX", class: Class::Mouse, vid: ATK, pids: &[0x1147, 0x1148, 0x1196], place: Place(Some(0xffa0), Some(2), None), steps: &[
+        step(&[0x0b, 0x14], 64, |f, _| starts(f, &[0x0b, 0x14], 5).then(|| if f[4] == 0 { Got::Off } else { Got::Fine })),
+        step(&[0x0b, 0x13], 64, |f, _| (starts(f, &[0x0b, 0x13], 19) && f[18] > 0).then(|| Got::Full(percent(f[18]), f[17] == 1))),
+    ] },
+    Model { name: "ATK NearLink mouse", class: Class::Mouse, vid: ATK, pids: &[0x108b, 0x108c, 0x1179, 0x11b5, 0x1156], place: Place(Some(0xffb2), None, None), steps: NEARLINK },
     volts!("Logitech G633/G933", &[0x0a5c, 0x0a89, 0x0a5b, 0x0a87], 0x08, 0x0a, G633),
     volts!("Logitech G733", &[0x0ab5, 0x0b1f], 0x08, 0x0a, G733),
     volts!("Logitech G733", &[0x0afe], 0x08, 0x0a, G733_OLD),
@@ -288,6 +296,13 @@ pub static MODELS: &[Model] = &[
     volts!("Logitech G PRO headset", &[0x0aa7, 0x0aaa, 0x0afb, 0x0afc], 0x06, 0x0d, GPRO),
     volts!("Logitech PRO X Wireless", &[0x0aba], 0x06, 0x0d, PROX),
 ];
+
+/// The report number depends on the dongle; Windows refuses the wrong one.
+const NEARLINK: &[Step] = &[extra(&[0x04, 0x01, 0x00, 0x1a], 64, nearlink), extra(&[0x05, 0x01, 0x00, 0x1a], 64, nearlink)];
+fn nearlink(f: &[u8], _: u16) -> Option<Got> {
+    if f.len() < 10 || f[1..3] != [1, 0] { return None }
+    Some(if f[8] == 0 { Got::Off } else { Got::Full(percent(f[8]), f[9] > 0) })
+}
 
 const ALPHA: &[Step] = &[
     step(&[0x21, 0xbb, 0x03], 31, |f, _| starts(f, &[0x21, 0xbb, 0x03], 4).then(|| if f[3] == 1 { Got::Off } else { Got::Fine })),
@@ -300,12 +315,17 @@ const CLOUD3: &[Step] = &[
     extra(&[0x66, 0x8a], 52, |f, _| if f.len() > 2 && f[0] == 0x66 && matches!(f[1], 0x8a | 0x0c) { hyperx_charge(f[2]) } else { None }),
 ];
 
+/// Makers of the devices this file can read.
+pub fn vendors() -> impl Iterator<Item = u16> {
+    [LOGITECH, RAZER, SONY].into_iter().chain(MODELS.iter().map(|m| m.vid))
+}
+
 pub fn model(vid: u16, pid: u16) -> Option<&'static Model> {
     MODELS.iter().find(|m| m.vid == vid && m.pids.contains(&pid))
 }
 
 /// Sends a request and waits for the report `accept` recognises; other software's traffic is skipped.
-fn exchange<T>(p: &mut dyn Port, ask: &[u8], size: usize, ms: u32, mut accept: impl FnMut(&[u8]) -> Option<T>) -> Option<T> {
+pub(super) fn exchange<T>(p: &mut dyn Port, ask: &[u8], size: usize, ms: u32, mut accept: impl FnMut(&[u8]) -> Option<T>) -> Option<T> {
     for _ in 0..64 {
         if p.read(0).is_none() { break } // A late answer to an old question is stale.
     }
@@ -553,6 +573,18 @@ mod tests {
         assert_eq!(read(CORSAIR, 0x1b7f, &[1, 2, 0, 0x26, 0x02]), level(55, false));
         assert_eq!(read(LOGITECH, 0x0aba, &[0x11, 0xff, 0x06, 0x0d, 0x0e, 0xaf, 3]), level(50, true));
         assert_eq!(read(LOGITECH, 0x0aba, &[0x11, 0xff, 0xff, 0x06, 0x0d, 5, 0]), Reading::Off);
+    }
+
+    #[test]
+    fn atk_models() {
+        let mut hechi = fake(|f| {
+            let mut a = vec![0u8; 20];
+            (a[0], a[1], a[4], a[18]) = (0x0b, f[1], 1, 85);
+            Some(a)
+        });
+        assert_eq!(read_model(&mut hechi, model(ATK, 0x1148).unwrap(), 0x1148), level(85, false));
+        let mut near = fake(|f| (f[0] == 5).then(|| vec![5, 1, 0, 0x1a, 0, 0, 0, 0, 71, 1]));
+        assert_eq!(read_model(&mut near, model(ATK, 0x108c).unwrap(), 0x108c), level(71, true));
     }
 
     #[test]

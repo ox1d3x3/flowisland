@@ -172,7 +172,7 @@ Right-click › **Updates** has **Check now**, **What's new** and the switch for
 
 ## Supported devices
 
-Bluetooth devices, and Nothing and CMF earbuds, and receivers from **Logitech, Razer, SteelSeries, HyperX, Corsair, Sony and Xbox**.
+Bluetooth devices, and Nothing and CMF earbuds, and receivers from **ATK, VXE, VGN, Pulsar, Logitech, Razer, SteelSeries, HyperX, Corsair, Sony, Xbox and more**.
 
 <details>
 <summary><b>Full list</b></summary>
@@ -183,6 +183,9 @@ Bluetooth devices, and Nothing and CMF earbuds, and receivers from **Logitech, R
 | Nothing, CMF | Earbuds, over their own Bluetooth service. The emptier side is shown. |
 | Logitech | Mice and keyboards with HID++ 2.0 on Bolt, Unifying and Lightspeed receivers; G533, G535, G633, G733, G933, G PRO and PRO X Wireless headsets |
 | Razer | About 100 product ids for wireless mice and keyboards, including Viper, DeathAdder, Basilisk, Naga, Cobra and BlackWidow models |
+| ATK | A9, X1, F1, U2 and other mice on ATK's receivers (four different chips) |
+| VXE, VGN, Pulsar, G-Wolves, DAREU, Redragon, HATOR, HECATE, Endgame Gear, CHERRY XTRFY, Pwnage | Mice on receivers with the Compx chip |
+| AULA, Royal Kludge, MCHOSE, VGN | Keyboards on receivers with the Compx chip, such as the AULA F87 Pro and F99 Pro |
 | SteelSeries | Arctis 1, 7, 7+ and 9; Arctis Nova 3P, 5, 7 and Pro Wireless |
 | HyperX | Cloud Alpha, Cloud Flight, Cloud II, Cloud II Core, Cloud III, Cloud III S and Cloud Stinger 2, all Wireless |
 | Corsair | HS80, Virtuoso and Void wireless headsets; Slipstream receivers; K65 Plus Wireless |
