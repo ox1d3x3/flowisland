@@ -18,8 +18,10 @@ struct Chain {
     swap: IDXGISwapChain2,
     /// Signalled when Windows is ready for the next picture.
     ready: HANDLE,
-    /// When a picture was handed over that Windows has not taken yet.
+    /// Since when Windows owes a signal for the last picture.
     owed: Cell<Option<f64>>,
+    /// Signals given up on, which may still come.
+    lost: Cell<u32>,
     /// The picture is drawn here first, so that it can be kept and faded.
     canvas: ID2D1Bitmap1,
     back: ID2D1Bitmap1,
@@ -53,7 +55,7 @@ impl Screen {
             };
             let d3d: ID3D11Device = make(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| make(D3D_DRIVER_TYPE_WARP))?;
             let dxgi: IDXGIDevice1 = d3d.cast()?;
-            dxgi.SetMaximumFrameLatency(1)?;
+            dxgi.SetMaximumFrameLatency(if std::env::var("FI_LAT").as_deref() == Ok("2") { 2 } else { 1 })?;
             let ctx = f.CreateDevice(&dxgi)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             let comp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
             let visual = comp.CreateVisual()?;
@@ -83,7 +85,7 @@ impl Screen {
                         Format: DXGI_FORMAT_B8G8R8A8_UNORM,
                         SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                         BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                        BufferCount: 2,
+                        BufferCount: if std::env::var("FI_LAT").as_deref() == Ok("2") { 3 } else { 2 },
                         Scaling: DXGI_SCALING_STRETCH,
                         SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
                         AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
@@ -93,14 +95,14 @@ impl Screen {
                     None,
                 )?
                 .cast()?;
-            swap.SetMaximumFrameLatency(1)?;
+            swap.SetMaximumFrameLatency(if std::env::var("FI_LAT").as_deref() == Ok("2") { 2 } else { 1 })?;
             let mut p = D2D1_BITMAP_PROPERTIES1 { pixelFormat: PIXEL, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
             let canvas = self.ctx.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &p)?;
             p.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
             let back = self.ctx.CreateBitmapFromDxgiSurface(&swap.GetBuffer::<IDXGISurface>(0)?, Some(&p))?;
             self.visual.SetContent(&swap)?;
             self.comp.Commit()?;
-            self.chain = Some(Chain { ready: swap.GetFrameLatencyWaitableObject(), owed: Cell::new(None), swap, canvas, back, px: (w, h) });
+            self.chain = Some(Chain { ready: swap.GetFrameLatencyWaitableObject(), owed: Cell::new(Some(super::now())), lost: Cell::new(0), swap, canvas, back, px: (w, h) });
             Ok(())
         }
     }
@@ -118,12 +120,18 @@ impl Screen {
         let Some(c) = &self.chain else { return true };
         let Some(since) = c.owed.get() else { return true };
         let taken = unsafe { WaitForSingleObject(c.ready, 40) } == WAIT_OBJECT_0;
-        // Windows takes nothing while the display is off, and may not say when it is back.
-        if taken || super::now() - since > 1.0 {
-            c.owed.set(None);
-            return true;
+        if taken {
+            while c.lost.get() > 0 && unsafe { WaitForSingleObject(c.ready, 0) } == WAIT_OBJECT_0 {
+                c.lost.set(c.lost.get() - 1);
+            }
+        } else if super::now() - since > 1.0 {
+            // Windows takes nothing while the display is off, and may not say when it is back.
+            c.lost.set(c.lost.get() + 1);
+        } else {
+            return false;
         }
-        false
+        c.owed.set(None);
+        true
     }
 
     /// Copy of the first `rows` pixel rows of the last picture.
@@ -148,8 +156,6 @@ impl Screen {
             let used = D2D_RECT_F { left: 0.0, top: 0.0, right: c.px.0 as f32, bottom: rows.min(c.px.1) as f32 };
             self.ctx.DrawBitmap(&c.canvas, Some(&used), alpha, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(&used), None);
             self.ctx.EndDraw(None, None)?;
-            // One signal for each picture, or a leftover one would let the next through early.
-            while WaitForSingleObject(c.ready, 0) == WAIT_OBJECT_0 {}
             c.owed.set(Some(super::now()));
             c.swap.Present(1, DXGI_PRESENT(0)).ok()
         }

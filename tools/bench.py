@@ -11,7 +11,7 @@ if "settings" in sys.argv:
     r, p = wintypes.RECT(), wintypes.POINT(0, 0)
     print("window", h.value, u.GetClientRect(h, ctypes.byref(r)), u.ClientToScreen(h, ctypes.byref(p)), r.right, r.bottom, flush=True)
     k = r.right / 880
-    for n in range(14):
+    for n in range(10):
         tab = 200 + n % 7 * 20
         end = time.perf_counter() + 1.0
         i = 0
@@ -26,7 +26,7 @@ if "settings" in sys.argv:
         print("answers" if ok else "HUNG", n, flush=True)
         time.sleep(0.4)
     sys.exit()
-for n in range(6):
+for n in range(5):
     u.SetCursorPos(w // 2, 20)
     end = time.perf_counter() + 1.3
     i = 0

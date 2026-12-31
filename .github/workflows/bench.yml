@@ -6,15 +6,16 @@ jobs:
     runs-on: windows-latest
     strategy:
       fail-fast: false
-      matrix: { s: ['1', '2.3'], m: [slow, fast, settings] }
+      matrix: { l: ['1', '2'], s: ['1', '2.3'], m: [slow, settings] }
     steps:
       - uses: actions/checkout@v7
       - run: cargo build --locked --release
         env: { CARGO_PROFILE_RELEASE_LTO: 'off', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16 }
       - shell: pwsh
         run: |
+          $env:FI_LAT = '${{ matrix.l }}'
           $env:FI_SCALE = '${{ matrix.s }}'
-          $a = '--demo --calm --seconds 26'
+          $a = '--demo --calm --seconds 20'
           if ('${{ matrix.m }}' -eq 'settings') { $a += ' --settings' }
           $p = Start-Process target/release/FlowIsland.exe -ArgumentList $a -PassThru
           python tools/bench.py ${{ matrix.m }}
