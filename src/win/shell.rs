@@ -1,7 +1,7 @@
 //! Small Windows helpers: tray icon, clipboard, launching, start-up, log.
 use std::io::Write;
 use std::path::PathBuf;
-use windows::core::{w, HSTRING, PCWSTR};
+use windows::core::{w, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::DataExchange::*;
@@ -85,6 +85,15 @@ pub fn windows_is_light() -> bool {
     unsafe {
         RegGetValueW(HKEY_CURRENT_USER, key, w!("SystemUsesLightTheme"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as _), Some(&mut n)).is_ok() && v == 1
     }
+}
+
+/// Whether Windows is set to animate windows and controls.
+pub fn animations() -> bool {
+    let mut on = BOOL(1);
+    unsafe {
+        let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut BOOL as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+    }
+    on.as_bool()
 }
 
 pub fn set_startup(on: bool) {

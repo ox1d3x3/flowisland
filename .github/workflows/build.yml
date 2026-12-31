@@ -3,7 +3,6 @@ name: Build
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -38,14 +37,30 @@ jobs:
             if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "did not exit" }
             if ($p.ExitCode -ne 0) { throw "exit code $($p.ExitCode)" }
           }
+          Start-Process target/release/FlowIsland.exe -ArgumentList '--report' -Wait
+          Get-Content "$env:LOCALAPPDATA/FlowIsland/report.txt"
           $log = Get-Content "$env:LOCALAPPDATA/FlowIsland/log.txt"
           $log
           if ($log -match 'crash|stopped') { throw 'see log' }
+      - name: Update from a local stand-in for GitHub
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory update | Out-Null
+          Copy-Item target/release/FlowIsland.exe update/old.exe
+          rustc -O tools/broken.rs -o update/broken.exe
+          # The same program with a higher version.
+          (Get-Content Cargo.toml) -replace '^version = .*', 'version = "99.0.0"' | Set-Content Cargo.toml
+          cargo build --release
+          Copy-Item target/release/FlowIsland.exe update/new.exe
+          Copy-Item update/old.exe target/release/FlowIsland.exe
+          git checkout Cargo.toml Cargo.lock
+          python tools/update_test.py update/old.exe update/new.exe 99.0.0 update/broken.exe
+          if ($LASTEXITCODE) { throw 'the update test failed' }
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory FlowIsland | Out-Null
-          Copy-Item target/release/FlowIsland.exe, README.md FlowIsland
+          Copy-Item target/release/FlowIsland.exe, README.md, LICENSE, NOTICE.md, CHANGELOG.md FlowIsland
 
       - uses: actions/upload-artifact@v7
         with:
@@ -56,19 +71,35 @@ jobs:
           name: screenshots
           path: shots/*.png
 
+  # Every version is released by itself: once a new version number in Cargo.toml
+  # reaches main and passes the tests above, it is published. Nothing happens
+  # while that version already has a release.
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: windows
     runs-on: ubuntu-latest
+    concurrency: release
     permissions:
       contents: write
       actions: read
     steps:
+      - uses: actions/checkout@v7
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          if gh release view "v$version" > /dev/null 2>&1; then
+            echo "$version is already released."
+            exit 0
+          fi
           gh run download ${{ github.run_id }} --name FlowIsland-app --dir FlowIsland
           zip -r FlowIsland-app.zip FlowIsland
-          gh release create "$GITHUB_REF_NAME" FlowIsland-app.zip --generate-notes
+          # Installed copies read this to update themselves.
+          sum=$(sha256sum FlowIsland/FlowIsland.exe | cut -d' ' -f1)
+          printf '{"version":"%s","sha256":"%s"}\n' "$version" "$sum" > update.json
+          # This version's part of the changelog becomes the release notes.
+          awk -v h="## $version" '$0 == h {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
+          gh release create "v$version" FlowIsland-app.zip FlowIsland/FlowIsland.exe update.json \
+            --title "FlowIsland $version" --notes-file notes.md --target "$GITHUB_SHA"

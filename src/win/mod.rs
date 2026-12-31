@@ -1,14 +1,22 @@
 pub mod app;
+mod audio;
+mod devices;
 mod gfx;
+mod hid;
 mod media;
 mod notify;
+mod pnp;
 mod shell;
 mod system;
+mod update;
 mod view;
 
 pub use shell::log;
 
+use crate::core::audio::{Audio, Level};
+use crate::core::device::Device;
 use crate::core::state::{Image, Media, Raw};
+use crate::core::update::UpdateNews;
 use std::sync::mpsc::{sync_channel, Sender};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -27,7 +35,13 @@ pub enum Msg {
     Notices(Vec<Raw>),
     Access(bool),
     Media(Option<Media>),
-    Volume { level: f32, muted: bool },
+    /// The output changed, by us or anyone else.
+    Volume(Level),
+    Mic(Level),
+    Audio(Audio),
+    Devices(Vec<Device>),
+    /// `asked` when the user chose to check.
+    Update { news: UpdateNews, asked: bool },
 }
 
 #[derive(Clone)]

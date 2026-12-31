@@ -1,7 +1,10 @@
 //! Thin Direct2D layer that draws into a bitmap for the layered window.
 use crate::core::state::Image;
 use crate::core::theme::Rgb;
+use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use windows::core::{w, Interface, Result, PCWSTR};
@@ -63,6 +66,11 @@ const FONTS: [(Font, PCWSTR, DWRITE_FONT_WEIGHT, f32); 6] = [
     (Font::Button, w!("Segoe UI Variable Text"), DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.0),
 ];
 
+const PIXELS: D2D1_BITMAP_PROPERTIES = D2D1_BITMAP_PROPERTIES {
+    pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+    dpiX: 96.0,
+    dpiY: 96.0,
+};
 const WHITE: Rgb = Rgb(1.0, 1.0, 1.0);
 
 fn colour(c: Rgb, a: f32) -> D2D1_COLOR_F {
@@ -70,6 +78,24 @@ fn colour(c: Rgb, a: f32) -> D2D1_COLOR_F {
 }
 fn v(x: f32, y: f32) -> Vector2 {
     Vector2 { x, y }
+}
+
+/// Things worth keeping while they are drawn frame after frame. The flag says
+/// whether the current frame used them; the rest are dropped when it ends.
+type Kept<T> = RefCell<HashMap<u64, (T, bool)>>;
+
+fn keep_used<T>(k: &Kept<T>) {
+    k.borrow_mut().retain(|_, e| std::mem::replace(&mut e.1, false));
+}
+
+fn key(v: impl Hash) -> u64 {
+    let mut h = DefaultHasher::new();
+    v.hash(&mut h);
+    h.finish()
+}
+
+fn bits(c: Rgb) -> [u32; 3] {
+    [c.0.to_bits(), c.1.to_bits(), c.2.to_bits()]
 }
 
 pub struct Gfx {
@@ -80,6 +106,11 @@ pub struct Gfx {
     rt: ID2D1DCRenderTarget,
     brush: ID2D1SolidColorBrush,
     images: HashMap<usize, (Arc<Image>, ID2D1Bitmap, bool)>,
+    textures: Kept<ID2D1Bitmap>,
+    layouts: Kept<IDWriteTextLayout>,
+    widths: RefCell<HashMap<u64, f32>>,
+    /// The picture before the last change of state, to fade out of.
+    before: Option<ID2D1Bitmap>,
     dc: HDC,
     dib: HBITMAP,
     old: HGDIOBJ,
@@ -130,7 +161,7 @@ impl Gfx {
             let mut bits = std::ptr::null_mut();
             let dib = CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0)?;
             let old = SelectObject(dc, dib.into());
-            Ok(Self { factory, dw, fonts, round, rt, brush, images: HashMap::new(), dc, dib, old, bits: bits as _, px, scale, fade: 1.0 })
+            Ok(Self { factory, dw, fonts, round, rt, brush, images: HashMap::new(), textures: Default::default(), layouts: Default::default(), widths: Default::default(), before: None, dc, dib, old, bits: bits as _, px, scale, fade: 1.0 })
         }
     }
 
@@ -163,13 +194,40 @@ impl Gfx {
             }
             let r = f(self);
             self.images.retain(|_, i| i.2);
+            keep_used(&self.textures);
+            keep_used(&self.layouts);
             if let Err(e) = self.rt.EndDraw(None, None) {
                 self.images.clear();
+                self.textures.borrow_mut().clear();
+                self.before = None;
                 (self.rt, self.brush) = Self::target(&self.factory)?;
                 return Err(e);
             }
             Ok(r)
         }
+    }
+
+    /// Remembers the first `rows` pixel rows of the last frame for `ghost`.
+    pub fn remember(&mut self, rows: i32) {
+        let rows = rows.clamp(1, self.px.1) as u32;
+        self.before = unsafe {
+            let _ = GdiFlush();
+            self.rt.CreateBitmap(D2D_SIZE_U { width: self.px.0 as u32, height: rows }, Some(self.bits as _), self.px.0 as u32 * 4, &PIXELS).ok()
+        };
+    }
+
+    /// Draws the remembered picture where it was.
+    pub fn ghost(&self, a: f32) {
+        let Some(b) = &self.before else { return };
+        unsafe {
+            let n = b.GetPixelSize();
+            let to = Rect::new(0.0, 0.0, n.width as f32 / self.scale, n.height as f32 / self.scale).d2d();
+            self.rt.DrawBitmap(b, Some(&to), a, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
+        }
+    }
+
+    pub fn forget(&mut self) {
+        self.before = None;
     }
 
     /// Copies the first `rows` pixel rows to the screen.
@@ -209,6 +267,13 @@ impl Gfx {
         if r.w <= 1.0 || s.is_empty() || a * self.fade <= 0.01 {
             return;
         }
+        let k = key((s, font as u8, r.w.to_bits(), r.h.to_bits(), align as u8, wrap));
+        let mut kept = self.layouts.borrow_mut();
+        if let Some(e) = kept.get_mut(&k) {
+            e.1 = true;
+            unsafe { self.rt.DrawTextLayout(v(r.x, r.y), &e.0, self.ink(c, a), D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) };
+            return;
+        }
         let Ok(l) = self.layout(s, font, r.w, r.h) else { return };
         unsafe {
             let _ = l.SetWordWrapping(if wrap { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP });
@@ -220,6 +285,7 @@ impl Gfx {
             let _ = l.SetParagraphAlignment(if wrap { DWRITE_PARAGRAPH_ALIGNMENT_NEAR } else { DWRITE_PARAGRAPH_ALIGNMENT_CENTER });
             self.rt.DrawTextLayout(v(r.x, r.y), &l, self.ink(c, a), D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
         }
+        kept.insert(k, (l, true));
     }
 
     fn layout(&self, s: &str, font: Font, w: f32, h: f32) -> Result<IDWriteTextLayout> {
@@ -234,18 +300,63 @@ impl Gfx {
     }
 
     pub fn text_width(&self, s: &str, font: Font) -> f32 {
+        let k = key((s, font as u8));
+        if let Some(w) = self.widths.borrow().get(&k) {
+            return *w;
+        }
         let mut m = DWRITE_TEXT_METRICS::default();
         if let Ok(l) = self.layout(s, font, 2000.0, 50.0) {
             unsafe {
                 let _ = l.GetMetrics(&mut m);
             }
         }
+        let mut kept = self.widths.borrow_mut();
+        if kept.len() > 400 {
+            kept.clear();
+        }
+        kept.insert(k, m.width.ceil());
         m.width.ceil()
     }
 
     pub fn fill(&self, r: Rect, radius: f32, c: Rgb, a: f32) {
         let q = radius.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
         unsafe { self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: q, radiusY: q }, self.ink(c, a)) }
+    }
+
+    /// Outline of a rounded rectangle.
+    pub fn frame_line(&self, r: Rect, radius: f32, width: f32, c: Rgb, a: f32) {
+        unsafe { self.rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius }, self.ink(c, a), width, None) }
+    }
+
+    /// The played part of a media bar: tinted at the start, white at the head, with light
+    /// that opens towards the head like a comet. `power` is 0 to 1.
+    pub fn comet(&self, bar: Rect, c: Rgb, head: Rgb, power: f32) {
+        let r = bar.h / 2.0;
+        let paint = |to: Rect, radius: f32, b: Result<ID2D1BitmapBrush>| {
+            if let Ok(b) = b {
+                unsafe { self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: to.d2d(), radiusX: radius, radiusY: radius }, &b) }
+            }
+        };
+        if power > 0.01 && bar.w > 1.0 {
+            // Short bars get a smaller light, so it never leads the music.
+            let reach = (15.0 + bar.h).min(4.0 + bar.w * 0.4);
+            let ahead = reach * 0.6;
+            let to = Rect::new(bar.x, bar.y + r - reach, bar.w + ahead, 2.0 * reach);
+            // Rounded, so that a slowly growing bar can reuse the same light.
+            let at = (bar.w / to.w * 400.0).round() / 400.0;
+            let k = key(("comet", at.to_bits(), bits(c)));
+            paint(to, 0.0, self.soft(k, (128, 48), to, power * self.fade, |u, v| {
+                let s = (u / at).min(1.0);
+                let past = ((u - at) / (1.0 - at)).max(0.0);
+                // Opens along the bar, is widest past the middle and closes at the head.
+                let open = 0.34 + 0.5 * (std::f32::consts::PI * s.powf(1.5)).sin();
+                let d = (2.0 * v - 1.0) / open;
+                let edge = 1.0 - (2.0 * v - 1.0).powi(4);
+                (c, edge * (s * 6.0).min(1.0) * (0.3 + 0.7 * s) * (-3.0 * d * d - 5.0 * past * past).exp() * (1.0 - past))
+            }));
+        }
+        let tint = c.mix(head, 0.25);
+        paint(bar, r, self.soft(key(("bar", bits(tint), bits(head))), (64, 1), bar, self.fade, |u, _| (tint.mix(head, u.powf(1.6)), 1.0)));
     }
 
     pub fn dot(&self, x: f32, y: f32, r: f32, c: Rgb, a: f32) {
@@ -255,6 +366,24 @@ impl Gfx {
     pub fn line(&self, p: &[(f32, f32)], width: f32, c: Rgb, a: f32) {
         for q in p.windows(2) {
             unsafe { let _ = self.rt.DrawLine(v(q[0].0, q[0].1), v(q[1].0, q[1].1), self.ink(c, a), width, &self.round); }
+        }
+    }
+
+    /// Connected line, drawn once so that joints do not darken.
+    pub fn path(&self, p: &[(f32, f32)], width: f32, c: Rgb, a: f32) {
+        let make = || unsafe {
+            let g = self.factory.CreatePathGeometry()?;
+            let s = g.Open()?;
+            s.BeginFigure(v(p[0].0, p[0].1), D2D1_FIGURE_BEGIN_HOLLOW);
+            for q in &p[1..] {
+                s.AddLine(v(q.0, q.1));
+            }
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+            s.Close()?;
+            Result::Ok(g)
+        };
+        if let Ok(g) = make() {
+            unsafe { let _ = self.rt.DrawGeometry(&g, self.ink(c, a), width, &self.round); }
         }
     }
 
@@ -319,11 +448,7 @@ impl Gfx {
                     D2D_SIZE_U { width: img.w, height: img.h },
                     Some(img.bgra.as_ptr() as _),
                     img.w * 4,
-                    &D2D1_BITMAP_PROPERTIES {
-                        pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-                        dpiX: 96.0,
-                        dpiY: 96.0,
-                    },
+                    &PIXELS,
                 )
             };
             let Ok(b) = made else { return };
@@ -381,31 +506,28 @@ impl Gfx {
         unsafe { let _ = self.rt.FillGeometry(g, self.ink(c, a), None); }
     }
 
-    /// Small premultiplied texture whose opacity follows `f(u, v)`, stretched over an area.
-    fn soft(&self, n: (u32, u32), to: Rect, c: Rgb, f: impl Fn(f32, f32) -> f32) -> Result<ID2D1BitmapBrush> {
-        let mut px = Vec::with_capacity((n.0 * n.1 * 4) as usize);
-        for y in 0..n.1 {
-            for x in 0..n.0 {
-                let a = f((x as f32 + 0.5) / n.0 as f32, (y as f32 + 0.5) / n.1 as f32).clamp(0.0, 1.0) * 255.0;
-                px.extend([c.2 * a, c.1 * a, c.0 * a, a].map(|v| v.round() as u8));
+    /// Small texture whose colour and opacity follow `f(u, v)`, stretched over an area.
+    /// `k` names the picture, so that it is only worked out once.
+    fn soft(&self, k: u64, n: (u32, u32), to: Rect, a: f32, f: impl Fn(f32, f32) -> (Rgb, f32)) -> Result<ID2D1BitmapBrush> {
+        let mut kept = self.textures.borrow_mut();
+        if !kept.contains_key(&k) {
+            let mut px = Vec::with_capacity((n.0 * n.1 * 4) as usize);
+            for y in 0..n.1 {
+                for x in 0..n.0 {
+                    let (c, a) = f((x as f32 + 0.5) / n.0 as f32, (y as f32 + 0.5) / n.1 as f32);
+                    let a = a.clamp(0.0, 1.0) * 255.0;
+                    px.extend([c.2 * a, c.1 * a, c.0 * a, a].map(|v| v.round() as u8));
+                }
             }
+            let b = unsafe { self.rt.CreateBitmap(D2D_SIZE_U { width: n.0, height: n.1 }, Some(px.as_ptr() as _), n.0 * 4, &PIXELS)? };
+            kept.insert(k, (b, true));
         }
+        let e = kept.get_mut(&k).expect("just added");
+        e.1 = true;
         let (kx, ky) = (to.w / n.0 as f32, to.h / n.1 as f32);
-        let bp = D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform: Matrix3x2 { m11: kx, m12: 0.0, m21: 0.0, m22: ky, m31: to.x, m32: to.y } };
+        let bp = D2D1_BRUSH_PROPERTIES { opacity: a.clamp(0.0, 1.0), transform: Matrix3x2 { m11: kx, m12: 0.0, m21: 0.0, m22: ky, m31: to.x, m32: to.y } };
         let mode = D2D1_BITMAP_BRUSH_PROPERTIES { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR };
-        unsafe {
-            let b = self.rt.CreateBitmap(
-                D2D_SIZE_U { width: n.0, height: n.1 },
-                Some(px.as_ptr() as _),
-                n.0 * 4,
-                &D2D1_BITMAP_PROPERTIES {
-                    pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-                    dpiX: 96.0,
-                    dpiY: 96.0,
-                },
-            )?;
-            self.rt.CreateBitmapBrush(&b, Some(&mode), Some(&bp))
-        }
+        unsafe { self.rt.CreateBitmapBrush(&e.0, Some(&mode), Some(&bp)) }
     }
 
     /// Vertical fade over the shape. `stops` are (position, opacity). `stroke` outlines instead of filling.
@@ -418,7 +540,8 @@ impl Gfx {
                 _ => 0.0,
             }
         };
-        let b = self.soft((1, 96), r, c, |_, v| at(v))?;
+        let k: Vec<[u32; 2]> = stops.iter().map(|s| [s.0.to_bits(), s.1.to_bits()]).collect();
+        let b = self.soft(key(("down", bits(c), k)), (1, 96), r, 1.0, |_, v| (c, at(v)))?;
         unsafe {
             let _ = match stroke {
                 Some(w) => self.rt.DrawGeometry(g, &b, w, None),
@@ -434,9 +557,9 @@ impl Gfx {
             return Ok(());
         }
         let area = Rect::new(at.0 - rx, at.1 - ry, 2.0 * rx, 2.0 * ry);
-        let b = self.soft((48, 48), area, c, |u, v| {
+        let b = self.soft(key(("glow", bits(c))), (48, 48), area, a, |u, v| {
             let d = ((2.0 * u - 1.0).powi(2) + (2.0 * v - 1.0).powi(2)).sqrt().min(1.0);
-            a * (1.0 - d * d * (3.0 - 2.0 * d))
+            (c, 1.0 - d * d * (3.0 - 2.0 * d))
         })?;
         unsafe { let _ = self.rt.FillGeometry(g, &b, None); }
         Ok(())
@@ -444,9 +567,9 @@ impl Gfx {
 
     pub fn clipped(&mut self, g: &ID2D1Geometry, f: impl FnOnce(&mut Self)) {
         unsafe {
-            let big = D2D_RECT_F { left: -1e5, top: -1e5, right: 1e5, bottom: 1e5 };
+            let area = g.GetBounds(None).unwrap_or(D2D_RECT_F { left: -1e5, top: -1e5, right: 1e5, bottom: 1e5 });
             let mut p = D2D1_LAYER_PARAMETERS {
-                contentBounds: big,
+                contentBounds: area,
                 geometricMask: ManuallyDrop::new(Some(g.clone())),
                 maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 maskTransform: Matrix3x2::identity(),
