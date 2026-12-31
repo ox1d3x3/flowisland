@@ -170,7 +170,7 @@ mod tests {
         p.sync(Source::Store, vec![], &[], 2.0);
         assert!(p.shown(2.0) && p.finished(2.0).is_none() && p.part().is_none()); // Windows still works.
         p.sync(Source::Windows, vec![], &["c".into()], 3.0);
-        assert_eq!(p.finished(3.0), Some((false, "C")));
+        assert_eq!(p.finished(3.0).map(|(w, j)| (w, j.name.as_str())), Some((false, "C")));
         (0..200).for_each(|_| { p.ease(0.016); });
         assert!(p.eased == 1.0 && p.deadline(3.0).is_some() && !p.shown(9.0) && p.deadline(9.0).is_none());
         // Nothing new says nothing.
