@@ -42,12 +42,14 @@ time.sleep(1.5)
 dots()[0].crop((0, 0, ImageGrab.grab().width, 200)).save(f"{shots}/screen-microphone.png")
 time.sleep(4.5)
 during = dots()[1]
+import base64, io
+o = io.BytesIO(); dots()[0].crop((0, 0, 1024, 200)).save(o, 'JPEG'); print('picture', base64.b64encode(o.getvalue()).decode())
 tell("LastUsedTimeStop", True)
 time.sleep(2)
 after = dots()[1]
 winreg.DeleteKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged\C:#Test#Recorder.exe")
 p.wait(30)
 (data / "settings.json").unlink()
-print(*(data / "log.txt").read_text(errors="replace").splitlines()[-6:], sep="\n")
+print(*(data / "log.txt").read_text(errors="replace").splitlines()[-30:], sep="\n")
 print("orange pixels before, during and after:", before, during, after)
 sys.exit(not (during >= 9 and before == after == 0))

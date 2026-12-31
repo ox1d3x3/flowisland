@@ -23,6 +23,7 @@ pub fn start(ui: Ui) {
         let mut last: Option<Vec<Use>> = None;
         // Asked for before reading, so that nothing is missed in between.
         while watch(store, changed) {
+            super::log(&format!("DEBUG keys {:?} {:?}", keys(store, "microphone"), keys(store, "microphone\\NonPackaged")));
             let now = combine(in_use(store, "microphone"), in_use(store, "webcam"));
             if last.as_ref() != Some(&now) {
                 last = Some(now.clone());
@@ -81,5 +82,6 @@ unsafe fn busy(store: HKEY, path: &str) -> bool {
     // 100 nanoseconds since 1601.
     let unix_of = |t: u64| (t / 10_000_000) as i64 - 11_644_473_600;
     let booted = unix() - (GetTickCount64() / 1000) as i64;
+    super::log(&format!("DEBUG {path} {:?} {:?} booted {booted}", read(w!("LastUsedTimeStart")).map(unix_of), read(w!("LastUsedTimeStop"))));
     matches!((read(w!("LastUsedTimeStart")), read(w!("LastUsedTimeStop"))), (Some(a), Some(0)) if unix_of(a) > booted - 5)
 }
