@@ -94,6 +94,7 @@ worst["right click until the menu opens"] = time.perf_counter() - t
 time.sleep(0.5)
 worst["music in the island beside its menu"] = max(0, still(Eye(w / 2 - 180, 60, 170, 110), 3)[0] - 0.25)  # Its time moves four times a second.
 u.keybd_event(0x1B, 0, 0, 0); u.keybd_event(0x1B, 0, 2, 0); time.sleep(0.5)
+u.SetCursorPos(w // 2, int(h * 0.8))  # An island with the pointer on it never counts as unused.
 print("menu closed:", not u.FindWindowW("#32768", None))
 print(f"looked {a} and {b} times, moved the pointer {moves} times")
 for n, s in worst.items(): print(f"{'BAD ' if s > limit else 'ok  '}{1000 * s:5.0f} ms  {n}")
