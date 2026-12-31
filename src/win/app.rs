@@ -1252,6 +1252,7 @@ impl App {
             Act::WelcomeDone => {
                 self.st.welcome = false;
                 self.cfg.welcomed = true;
+                self.ask_weather(weather::Cmd::Want(self.cfg.weather, self.cfg.place.clone()));
                 self.save = true;
             }
         }
@@ -2478,7 +2479,9 @@ pub fn run() -> Result<()> {
         app.quieter = Some(quiet);
         app.stats = Some(stats::start(ui.clone()));
         app.devices = Some(devices::start(ui.clone(), app.cfg.devices));
-        app.weather = Some(weather::start(ui.clone(), app.cfg.weather, app.cfg.place.clone()));
+        // Windows may ask whether it can share the place: not on top of the first card.
+        let ready = app.cfg.weather && !app.st.welcome;
+        app.weather = Some(weather::start(ui.clone(), ready, app.cfg.place.clone()));
         let from = args.iter().position(|a| a == "--update-from").and_then(|i| args.get(i + 1).cloned());
         app.headset = Some(headset::start(ui.clone()));
         app.updates = Some(update::start(ui.clone(), app.cfg.auto_update, app.cfg.failed_update.clone(), from));
