@@ -64,6 +64,11 @@ pub enum Topic {
     Strength,
     Ambient,
     Sound,
+    /// Of mice and keyboards.
+    Profile,
+    Rate,
+    Dpi,
+    DpiStep,
 }
 
 impl Topic {
@@ -73,6 +78,10 @@ impl Topic {
             Topic::Strength => "Noise cancelling strength",
             Topic::Ambient => "Transparency level",
             Topic::Sound => "Sound",
+            Topic::Profile => "Profile",
+            Topic::Rate => "Polling rate",
+            Topic::Dpi => "DPI",
+            Topic::DpiStep => "Change this DPI",
         }
     }
 }
@@ -88,6 +97,13 @@ pub struct Choice {
     pub topic: Topic,
     pub options: Vec<(u8, Cow<'static, str>)>,
     pub now: Option<u8>,
+}
+
+impl Choice {
+    /// How many fit beside each other: four short names, and longer ones in threes.
+    pub fn across(&self) -> usize {
+        if self.options.len() == 4 || self.options.len() > 6 && self.topic == Topic::Rate { 4 } else { 3 }
+    }
 }
 
 /// Something that is on or off. In the order shown.
@@ -161,11 +177,11 @@ impl State {
         self.choices.iter().find(|c| c.topic == t)?.now
     }
 
-    fn offer(&mut self, topic: Topic, options: &[(u8, &'static str)], now: Option<u8>) {
+    pub(super) fn offer(&mut self, topic: Topic, options: &[(u8, &'static str)], now: Option<u8>) {
         self.offer_named(topic, options.iter().map(|o| (o.0, o.1.into())).collect(), now);
     }
 
-    fn offer_named(&mut self, topic: Topic, options: Vec<(u8, Cow<'static, str>)>, now: Option<u8>) {
+    pub(super) fn offer_named(&mut self, topic: Topic, options: Vec<(u8, Cow<'static, str>)>, now: Option<u8>) {
         self.choices.retain(|c| c.topic != topic);
         self.choices.push(Choice { topic, options, now });
         self.choices.sort_by_key(|c| c.topic);
@@ -201,9 +217,8 @@ impl State {
         let mut v = Vec::new();
         for (i, c) in self.choices.iter().enumerate() {
             v.push(Line::Heading(c.topic));
-            // Four short names fit beside each other, and longer lists read better in threes.
             let n = c.options.len();
-            let by = if n == 4 { 4 } else { 3 };
+            let by = c.across();
             v.extend((0..n).step_by(by).map(|a| Line::Options(i, a..(a + by).min(n))));
         }
         v.extend((0..self.switches.len()).map(Line::Switch));

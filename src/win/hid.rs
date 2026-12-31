@@ -29,6 +29,13 @@ pub struct Entry {
     feature: usize,
 }
 
+impl Entry {
+    /// Bytes it says, takes, and keeps to be asked for.
+    pub fn sizes(&self) -> (usize, usize, usize) {
+        (self.input, self.output, self.feature)
+    }
+}
+
 struct Owned(HANDLE);
 impl Drop for Owned {
     fn drop(&mut self) {

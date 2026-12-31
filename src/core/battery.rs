@@ -82,8 +82,14 @@ pub fn razer(pid: u16) -> Option<&'static (u16, u8, &'static str, Class)> {
 }
 
 fn razer_ask(p: &mut dyn Port, transaction: u8, command: u8) -> Option<u8> {
+    razer_call(p, transaction, 0x07, command, &[0, 0]).map(|a| a[1])
+}
+
+/// The answer to one question or order, without what is around it.
+pub(super) fn razer_call(p: &mut dyn Port, transaction: u8, class: u8, command: u8, args: &[u8]) -> Option<Vec<u8>> {
     let mut r = [0u8; 91]; // Byte 0 is the report number.
-    (r[2], r[6], r[7], r[8]) = (transaction, 0x02, 0x07, command);
+    (r[2], r[6], r[7], r[8]) = (transaction, args.len() as u8, class, command);
+    r[9..9 + args.len()].copy_from_slice(args);
     r[89] = r[3..89].iter().fold(0, |a, b| a ^ b);
     for _ in 0..3 {
         if !p.set_feature(&r) {
@@ -97,7 +103,7 @@ fn razer_ask(p: &mut dyn Port, transaction: u8, command: u8) -> Option<u8> {
             }
             match a[1] {
                 0 | 1 => continue, // Not handled yet, or busy.
-                2 if (a[7], a[8]) == (0x07, command) => return Some(a[10]),
+                2 if (a[7], a[8]) == (class, command) => return Some(a[9..89].to_vec()),
                 2 | 3 => break, // Another program's answer, or a failure: ask again.
                 _ => return None,
             }
@@ -119,7 +125,7 @@ pub fn read_razer(p: &mut dyn Port, transaction: u8) -> Reading {
 pub const DIRECT: u8 = 0xff;
 const ME: u8 = 0x0b;
 
-fn hidpp(p: &mut dyn Port, device: u8, index: u8, function: u8, params: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn hidpp(p: &mut dyn Port, device: u8, index: u8, function: u8, params: &[u8]) -> Option<Vec<u8>> {
     let call = function << 4 | ME;
     let mut ask = vec![0x11, device, index, call];
     ask.extend(params);
@@ -136,7 +142,7 @@ fn hidpp(p: &mut dyn Port, device: u8, index: u8, function: u8, params: &[u8]) -
     .filter(|a| a.len() >= 3)
 }
 
-fn feature(p: &mut dyn Port, device: u8, id: u16) -> Option<u8> {
+pub(super) fn feature(p: &mut dyn Port, device: u8, id: u16) -> Option<u8> {
     hidpp(p, device, 0, 0, &id.to_be_bytes()).map(|a| a[0]).filter(|i| *i != 0)
 }
 

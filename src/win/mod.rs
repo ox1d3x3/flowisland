@@ -6,6 +6,7 @@ mod clock;
 mod devices;
 mod downloads;
 mod gfx;
+mod gear;
 mod headset;
 mod hid;
 mod installs;

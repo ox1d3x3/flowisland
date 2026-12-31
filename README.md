@@ -108,6 +108,11 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 - Mix your own: a background, an accent and a second colour that bars and light run into. Text is adjusted so that any mix stays readable.
 - Save up to twelve, share one as a short code, or let **Surprise me** choose.
 
+### Mice
+- Click your mouse for its own page: **profile, polling rate and DPI**, without the maker's software.
+- For ATK, VXE, VGN and others with the same chip, for Logitech G, and for Razer. What it shows depends on what the mouse can do.
+- ATK and its relatives keep a change in the profile in use. Logitech keeps its profiles as they are: a change switches to **Custom**, which lasts until the mouse is switched off.
+
 ### Headsets
 - Click your headset for its own page: noise cancelling, transparency and their strength, equaliser, and switches such as pausing when you take it off. What it shows depends on what the headset can do.
 - For Nothing, CMF, Sony, Bose, Sennheiser, Samsung, Huawei, Honor, OPPO, OnePlus and realme, over Bluetooth.

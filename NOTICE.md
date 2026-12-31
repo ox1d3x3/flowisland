@@ -20,6 +20,11 @@ The headset controls in `src/core/headset` were written for FlowIsland from the 
 - Huawei and Honor: [freebuds-client](https://github.com/hrbtnog/freebuds-client)
 - AirPods and Beats levels: [BatteryTray](https://github.com/qu1ncky/BatteryTray)
 
+What the mouse page asks and changes comes from these, all under the MIT licence. FlowIsland's code is its own.
+
+- ATK, VXE, VGN and relatives: [omarchy-atk-a9](https://github.com/Acid-hastam/omarchy-atk-a9)
+- Logitech: [RGHub](https://github.com/fuminux/RGHub)
+
 Weather data by [Open-Meteo.com](https://open-meteo.com), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). FlowIsland rounds it for display.
 
 Product names belong to their owners. FlowIsland is not connected with any of them.

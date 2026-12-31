@@ -5,6 +5,7 @@ pub mod config;
 pub mod device;
 pub mod downloads;
 pub mod files;
+pub mod gear;
 pub mod headset;
 pub mod privacy;
 pub mod progress;
