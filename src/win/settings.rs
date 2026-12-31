@@ -79,6 +79,7 @@ pub enum Flag {
     Volume,
     Devices,
     Connect,
+    History,
     AutoUpdate,
     QuietNow,
     Schedule,
@@ -152,6 +153,7 @@ pub enum Do {
     Popups,
     Samples,
     Forget,
+    ForgetBatteries,
     Reset,
     Check,
     Update,
@@ -893,6 +895,11 @@ impl Pen<'_> {
             }
             Tab::Devices => {
                 self.card(y, vec![row("Read wireless devices", "Batteries of mice, keyboards, headsets and controllers", flag(c.devices, Flag::Devices))]);
+                self.head(y, "Battery history");
+                self.card(y, vec![
+                    row("Remember levels", "For charts and the time left. Click a level on the Devices page", flag(c.battery_history, Flag::History)),
+                    row("Thirty days, kept only on this PC", "", Ctl::Buttons(vec![("Delete history".into(), Do::ForgetBatteries)])),
+                ]);
                 self.head(y, "Batteries on the closed island");
                 let v: Vec<Row> = pages::listed(i.st).into_iter().map(|d| device(d, c)).collect();
                 if v.is_empty() {

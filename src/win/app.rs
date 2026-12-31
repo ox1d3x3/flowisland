@@ -7,6 +7,7 @@ use crate::core::audio::{Audio, Channel, Level, Profile, MAX_PROFILES};
 use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
 use crate::core::device::{Class, Device, Event, Link};
+use crate::core::history::History;
 use crate::core::headset::{Brand, Choice, Power, Powers, State, Status, Switch, Topic};
 use crate::core::keys::{Combo, Hotkey};
 use crate::core::pace::Pace;
@@ -139,6 +140,9 @@ struct App {
     st: Island,
     cfg: Config,
     path: PathBuf,
+    /// When battery levels were last noted, and last written to disk.
+    noted: f64,
+    kept: f64,
     save: bool,
     rx: Receiver<Msg>,
     /// For what has to be done elsewhere.
@@ -352,13 +356,14 @@ impl App {
         let (clock, date) = time_strings();
         let accent = system_accent();
         let mut st = Island::default();
+        st.days = 7;
         st.welcome = !cfg.welcomed && !demo;
         st.tick(0.0, false);
         let top = if cfg.notch { 0.0 } else { cfg.gap as f32 };
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, save: false, rx, ui: None, asking: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -998,6 +1003,11 @@ impl App {
                 self.save = true;
             }
             Act::Headset(id) => self.open_headset(id),
+            Act::Battery(id) => {
+                self.st.battery = Some(id);
+                self.go(Page::Battery);
+            }
+            Act::Days(n) => self.st.days = n,
             Act::Wish(s) => {
                 if let Some((_, Status::Ready(state))) = &mut self.st.headset {
                     state.expect(s); // Shown at once. The headset confirms or corrects it.
@@ -1119,10 +1129,34 @@ impl App {
         if quiet && self.cfg.auto_update && matches!(self.update, Some(UpdateNews::Ready(_))) {
             self.quit(Leave::Restart);
         }
+        self.note_batteries(t);
         if std::mem::take(&mut self.save) {
             if let Err(e) = self.cfg.save(&self.path) {
                 shell::log(&format!("could not save settings: {e}"));
             }
+        }
+    }
+
+    /// Notes the battery levels. Every 15 seconds is exact enough and costs nothing.
+    fn note_batteries(&mut self, t: f64) {
+        if self.demo || !self.cfg.battery_history || t - self.noted < 15.0 {
+            return;
+        }
+        self.noted = t;
+        let st = &mut self.st;
+        st.history.note(st.pc.iter().chain(&st.devices.list), unix());
+        if t - self.kept > 600.0 {
+            self.keep_history();
+        }
+    }
+
+    fn keep_history(&mut self) {
+        self.kept = now();
+        if self.demo {
+            return;
+        }
+        if let Err(e) = self.st.history.save(&self.path.with_file_name("batteries.json")) {
+            shell::log(&format!("could not save the battery history: {e}"));
         }
     }
 
@@ -1213,6 +1247,9 @@ impl App {
         if self.st.page == Page::Headset && self.st.headset_device().is_none() {
             self.go(Page::Home); // It was switched off or put away.
         }
+        if self.st.page == Page::Battery && self.st.battery_device().is_none() {
+            self.go(Page::Devices);
+        }
         let page = if mode == Mode::Expanded { self.st.page } else { Page::Home };
         if page != self.page {
             if self.page == Page::Headset {
@@ -1223,6 +1260,7 @@ impl App {
             self.side = match (changed, page) {
                 (true, _) => 0.0,
                 (_, Page::Home) => -1.0,
+                (_, Page::Devices) if self.page == Page::Battery => -1.0,
                 _ => 1.0,
             };
             changed = true;
@@ -1619,6 +1657,7 @@ impl App {
                     Flag::Volume => &mut c.volume,
                     Flag::Devices => &mut c.devices,
                     Flag::Connect => &mut c.connect_alerts,
+                    Flag::History => &mut c.battery_history,
                     Flag::AutoUpdate => &mut c.auto_update,
                     Flag::Schedule => &mut c.quiet.schedule,
                     Flag::QuietCalls => &mut c.quiet.calls,
@@ -1714,6 +1753,11 @@ impl App {
                 c.habits.clear();
                 c.apps.forget();
                 self.say("Forgotten");
+            }
+            Do::ForgetBatteries => {
+                self.st.history = History::default();
+                self.keep_history();
+                self.say("The battery history is deleted");
             }
             Do::Reset => {
                 c.reset();
@@ -1864,6 +1908,27 @@ fn sample_buds() -> Device {
     Device { id: "e".into(), name: "Ear (2)".into(), class: Class::Earbuds, battery: Some(79), parts, link: Link::On, brand: Some(Brand::Nothing), charging: false }
 }
 
+/// A week in which the sample devices were used and charged in turn.
+fn sample_history(t: i64) -> History {
+    let mut h = History::default();
+    let mut all: Vec<Device> = sample_devices().into_iter().chain([sample_buds()]).collect();
+    // Percent an hour of use takes, and hours since the charger, which each time fills 12% to 100% in two hours.
+    let use_of: Vec<(f32, f32)> = all.iter().zip([2.6, 0.7, 1.6, 9.0]).map(|(d, rate)| {
+        let level = d.battery.unwrap_or(0) as f32;
+        (rate, if d.charging { 88.0 / rate + (level - 12.0) / 44.0 } else { (100.0 - level) / rate })
+    }).collect();
+    for k in (0..7 * 24 * 30).rev() {
+        for (d, (rate, since)) in all.iter_mut().zip(&use_of) {
+            let empty = 88.0 / rate;
+            let x = (since - k as f32 / 30.0).rem_euclid(empty + 2.0);
+            d.charging = x > empty;
+            d.battery = Some(if d.charging { 12.0 + (x - empty) * 44.0 } else { 100.0 - x * rate }.round() as u8);
+        }
+        h.note(all.iter(), t - k as i64 * 120);
+    }
+    h
+}
+
 fn sample_weather() -> Weather {
     // 31 December 2026, 6:00 in the morning.
     let t = 1_798_696_800;
@@ -1979,10 +2044,12 @@ pub fn run() -> Result<()> {
         app.st.audio = sample_audio();
         app.device_news(sample_devices().into_iter().take(2).chain([sample_buds()]).collect(), now());
         app.st.weather = Some(sample_weather());
+        app.st.history = sample_history(unix());
         if !args.iter().any(|a| a == "--calm") {
             app.test_notifications();
         }
     } else {
+        app.st.history = History::load(&app.path.with_file_name("batteries.json"));
         app.notify = Some(notify::start(ui.clone()));
         app.media = Some(media::start(ui.clone()));
         let (sound, peak) = audio::start(ui.clone());
@@ -2005,6 +2072,9 @@ pub fn run() -> Result<()> {
     shell::tray(hwnd, WM_TRAY, false);
     if app.save {
         let _ = app.cfg.save(&app.path);
+    }
+    if app.cfg.battery_history {
+        app.keep_history();
     }
     if let (true, Some(UpdateNews::Ready(v))) = (app.leave != Leave::Nothing, app.update.clone()) {
         unsafe {
@@ -2484,8 +2554,14 @@ fn snapshot(dir: &str) -> Result<()> {
     app.pointer = Some((390.0, 270.0));
     shot(&mut app, "45-panel-headset");
     app.st.page = Page::Devices;
+    app.st.history = sample_history(unix());
     app.pointer = Some((390.0, 80.0));
     shot(&mut app, "46-devices");
+    app.act(Act::Battery("b".into()));
+    shot(&mut app, "461-battery");
+    app.act(Act::Battery("e".into()));
+    app.st.days = 1;
+    shot(&mut app, "462-battery-day");
     app.st.weather = Some(sample_weather());
     app.fahrenheit = false;
     app.go(Page::Weather);

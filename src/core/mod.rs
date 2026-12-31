@@ -4,6 +4,7 @@ pub mod calendar;
 pub mod config;
 pub mod device;
 pub mod headset;
+pub mod history;
 pub mod keys;
 pub mod pace;
 pub mod rank;

@@ -96,6 +96,8 @@ pub struct Config {
     pub island_batteries: bool,
     /// Devices left off the closed island, by id.
     pub hidden_devices: BTreeSet<String>,
+    /// Remember battery levels, for the chart and the time left.
+    pub battery_history: bool,
     pub connect_alerts: bool,
     /// Percentage for the low battery warning. 0 is off.
     pub low_battery: u8,
@@ -216,6 +218,7 @@ impl Default for Config {
             hidden_devices: BTreeSet::new(),
             connect_alerts: true,
             low_battery: 20,
+            battery_history: true,
             auto_update: true,
             failed_update: String::new(),
             scale_percent: 100,

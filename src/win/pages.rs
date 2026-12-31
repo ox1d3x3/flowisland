@@ -3,16 +3,19 @@ use super::gfx::{Align, Font, Gfx, Rect};
 use super::view::{button, device_ring, heading, hot, in_view, level_colour, scrollbar, stage, switch, Act, Hit, View, PAD, SOUND_H};
 use crate::core::calendar::{days_in, week, Date};
 use crate::core::device::{Device, Link};
+use crate::core::history::{span, Point, DAY};
 use crate::core::state::{Island, Page};
 use crate::core::theme::Rgb;
 use crate::core::weather::{degrees, hour_there, sky, speed, words, Sky, SOURCE};
 
 const SUN: Rgb = Rgb(1.0, 0.78, 0.25);
+const CHARGE: Rgb = Rgb(0.30, 0.85, 0.45);
 const WATER: Rgb = Rgb(0.38, 0.70, 1.0);
 
 const DAY_H: f32 = 32.0;
 const FORECAST_H: f32 = 30.0;
 const DEVICE_H: f32 = 52.0;
+const CHART_H: f32 = 112.0;
 
 /// Height under a page's title.
 pub fn height(st: &Island) -> f32 {
@@ -22,6 +25,7 @@ pub fn height(st: &Island) -> f32 {
             Some(w) => 86.0 + 86.0 + w.days.len().min(6) as f32 * FORECAST_H + 38.0,
             None => 112.0,
         },
+        Page::Battery => 64.0 + 44.0 + CHART_H + 26.0 + 20.0,
         _ => devices_height(st).1,
     }
 }
@@ -174,6 +178,14 @@ pub fn devices(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
                 g.fill(b, 15.0, v.pal.fg, if hot(v, b) { 0.13 } else { 0.05 });
                 mine.push(Hit { r: b, act: Act::Headset(d.id.clone()), swipe: None });
             }
+            // Its level leads to how the battery went.
+            let l = if mine.is_empty() { b } else { Rect::new(x + w - 108.0, row.y + 6.0, 54.0, row.h - 12.0) };
+            if d.battery.is_some() {
+                if hot(v, l) {
+                    g.fill(l, 15.0, v.pal.fg, 0.1);
+                }
+                mine.insert(0, Hit { r: l, act: Act::Battery(d.id.clone()), swipe: None });
+            }
             let cy = row.centre().1;
             device_ring(g, v, d, x + 18.0, cy, 17.0, g.fade);
             let on = d.link != Link::Off;
@@ -189,7 +201,11 @@ pub fn devices(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
             };
             // Sides and case, where they are known.
             let parts: Vec<String> = d.parts.parts().iter().map(|(n, p)| format!("{n} {}%", p.level)).collect();
-            g.text(&if parts.is_empty() || !on { s.to_string() } else { parts.join(" · ") }, Font::Small, Rect { y: cy + 1.0, h: 16.0, ..t }, v.pal.fg, 0.55, Align::Left);
+            let mut s = if parts.is_empty() || !on { s.to_string() } else { parts.join(" · ") };
+            if let (true, Some(t)) = (parts.len() < 3, v.st.history.left(d)) {
+                s += &format!(" · {}{}", span(t), if d.charging { " to full" } else { " left" });
+            }
+            g.text(&s, Font::Small, Rect { y: cy + 1.0, h: 16.0, ..t }, v.pal.fg, 0.55, Align::Left);
             if let Some(p) = d.battery {
                 g.text(&format!("{p}%"), Font::Title, Rect::new(x + w - 106.0, row.y, 46.0, row.h), level_colour(v, d), if on { 1.0 } else { 0.45 }, Align::Right);
                 let b = Rect::new(x + w - 48.0, row.y, 48.0, row.h);
@@ -200,6 +216,92 @@ pub fn devices(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         }
     });
     scrollbar(g, v, port, full);
+}
+
+/// How the battery of one device went and how long it will last.
+pub fn battery(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
+    let r = v.r;
+    let (x, w) = (r.x + PAD, r.w - 2.0 * PAD);
+    let Some(d) = v.st.battery_device() else { return };
+    heading(g, v, &d.name, w - 30.0, hits);
+    let mut y = r.y + 50.0;
+    hits.push(Hit { r: Rect::new(r.x, y, r.w, r.h - 50.0), act: Act::Nothing, swipe: None });
+    device_ring(g, v, d, x + 26.0, y + 28.0, 25.0, g.fade);
+    let level = d.battery.map_or("–".into(), |b| format!("{b}%"));
+    let lw = g.text_width(&level, Font::Huge) + 4.0;
+    g.text(&level, Font::Huge, Rect::new(x + 66.0, y, lw, 56.0), level_colour(v, d), 1.0, Align::Left);
+    let side = Rect::new(x + 66.0 + lw + 12.0, y + 10.0, w - 78.0 - lw, 18.0);
+    let left = v.st.history.left(d);
+    let (a, b) = match (d.link, left) {
+        (Link::Off, _) => ("Not connected".into(), "The last level it told"),
+        (_, Some(t)) if d.charging => (format!("Full in about {}", span(t)), "Charging"),
+        (_, None) if d.charging => ("Charging".into(), if d.battery == Some(100) { "Full" } else { "Still learning how fast" }),
+        (_, Some(t)) => (format!("About {} left", span(t)), "of use, judging by past use"),
+        _ if !v.cfg.battery_history => ("Battery history is off".into(), "Switch it on under Settings › Devices"),
+        _ => ("Learning how long it lasts".into(), "Shows once it has used a few percent"),
+    };
+    g.text(&a, Font::Title, side, v.pal.fg, 0.96, Align::Left);
+    g.text(b, Font::Small, Rect { y: side.y + 19.0, h: 16.0, ..side }, v.pal.fg, 0.6, Align::Left);
+    y += 64.0;
+
+    stage(g, v, 1);
+    for (i, (s, n)) in [("Day", 1), ("Week", 7), ("Month", 30)].into_iter().enumerate() {
+        button(g, v, Rect::new(x + 76.0 * i as f32, y + 4.0, 70.0, 26.0), s, v.st.days == n, Act::Days(n), hits);
+    }
+    y += 44.0;
+    let c = Rect::new(x, y, w - 34.0, CHART_H);
+    let at = |l: f32| c.y + c.h * (1.0 - l / 100.0);
+    for l in [0.0, 50.0, 100.0] {
+        g.line(&[(c.x, at(l)), (c.x + c.w, at(l))], 1.0, v.pal.fg, 0.12);
+        g.text(&format!("{l}%"), Font::Small, Rect::new(c.x + c.w, at(l) - 8.0, 34.0, 16.0), v.pal.fg, 0.45, Align::Right);
+    }
+    let from = v.unix - v.st.days * DAY;
+    let all = v.st.history.stretches(&d.id, from);
+    let across = |t: i64| c.x + c.w * ((t - from) as f32 / (v.st.days * DAY) as f32).clamp(0.0, 1.0);
+    let place = |p: &Point| (across(p.at), at(p.level as f32));
+    for s in &all {
+        // Cut into parts that are charging or not, for their colours.
+        for part in s.chunk_by(|a, b| a.charging == b.charging) {
+            let mut l: Vec<(f32, f32)> = Vec::new();
+            for (i, p) in part.iter().map(place).enumerate() {
+                // A month has more readings than the chart has pixels.
+                if i == 0 || i + 1 == part.len() || p.0 - l[l.len() - 1].0 > 0.7 {
+                    l.push(p);
+                }
+            }
+            // Up to the first reading after it, so that no gap shows.
+            let end = part.as_ptr_range().end;
+            if let Some(n) = s.iter().find(|p| std::ptr::eq(*p, end)) {
+                l.push(place(n));
+            }
+            if l.len() == 1 {
+                l.push((l[0].0 + 1.5, l[0].1));
+            }
+            let colour = if part[0].charging { v.pal.fix(CHARGE) } else { v.pal.accent };
+            let mut under = l.clone();
+            under.extend([(l[l.len() - 1].0, c.y + c.h), (l[0].0, c.y + c.h)]);
+            g.area(&under, colour, 0.16);
+            g.line(&l, 2.0, colour, 0.95);
+        }
+    }
+    if all.is_empty() {
+        g.text("Nothing noted yet", Font::Body, c, v.pal.fg, 0.5, Align::Centre);
+    }
+    y += CHART_H + 6.0;
+    let row = Rect::new(x, y, c.w, 16.0);
+    let (a, b) = match v.st.days {
+        1 => ("24 hours ago", "12 hours ago"),
+        7 => ("7 days ago", "3½ days ago"),
+        _ => ("30 days ago", "15 days ago"),
+    };
+    g.text(a, Font::Small, row, v.pal.fg, 0.45, Align::Left);
+    g.text(b, Font::Small, row, v.pal.fg, 0.45, Align::Centre);
+    g.text("Now", Font::Small, row, v.pal.fg, 0.45, Align::Right);
+    y += 26.0;
+    if let Some((hour, full)) = v.st.history.usual(&d.id) {
+        let hour = if hour < 9.5 { format!("{hour:.1}") } else { format!("{hour:.0}") };
+        g.text(&format!("Uses about {hour}% an hour. A full battery lasts about {}.", span(full)), Font::Small, Rect::new(x, y, w, 16.0), v.pal.fg, 0.6, Align::Left);
+    }
 }
 
 /// The weather in about 18 units at `k` 1.

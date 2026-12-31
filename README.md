@@ -99,6 +99,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 ### Wireless devices
 - Battery levels for mice, keyboards, headsets and controllers, over Bluetooth and the USB receivers of more than 80 brands.
 - Up to four levels stay on the closed island, also while music plays. A laptop's own battery is one of them. Switch off any you don't want there under **Settings › Devices**.
+- **Battery history**: click a level on the Devices page for a chart of the last day, week or month, how much an hour of use takes and how long the battery still lasts. It is learned from your own use and stays on your PC.
 - Separate icons for mice, keyboards, headphones, earbuds, speakers, controllers, phones, watches, pens and laptops. A low battery moves to the front and turns red; a charging one is green with a bolt.
 - A message when a device connects or disconnects, and a warning at 20%. A mouse that falls asleep is dimmed, not reported as disconnected.
 
@@ -207,6 +208,7 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 | **Sound** | Sound profiles | Up to six | None |
 | **Shortcuts** | Keyboard shortcuts | On or off, and any keys | Off |
 | **Devices** | Read wireless devices, and which batteries the island shows | On or off | On |
+| | Remember battery levels, or delete them | On or off | On |
 | **Advanced** | Feel | Calm, Fluid, Lively, Quick | Fluid |
 | | Background | Solid, Glass | Solid |
 | | Coloured light | 0% to 200% | 100% |
@@ -289,11 +291,10 @@ Notifications are kept in memory only. The settings file holds your choices, the
 
 ## Roadmap
 
-1. Battery history and time left
-2. Microphone and camera alerts
-3. PC stats
-4. Download progress
-5. A shelf to keep files at hand
+1. Microphone and camera alerts
+2. PC stats
+3. Download progress
+4. A shelf to keep files at hand
 
 ## Build from source
 

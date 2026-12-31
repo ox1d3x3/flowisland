@@ -3,6 +3,7 @@ use super::audio::Audio;
 use super::calendar::Calendar;
 use super::device::{Device, Devices};
 use super::headset::Status;
+use super::history::History;
 use super::config::Config;
 use super::rank::{classify, find_code, score, Habits, Kind};
 use super::rules::Rule;
@@ -118,6 +119,8 @@ pub enum Page {
     Weather,
     /// Every device with a battery.
     Devices,
+    /// How the battery of the device in `Island::battery` went.
+    Battery,
 }
 
 pub struct Group {
@@ -151,6 +154,10 @@ pub struct Island {
     pub headset: Option<(String, Status)>,
     /// The PC's own battery, shown beside the others.
     pub pc: Option<Device>,
+    pub history: History,
+    /// Whose battery page was opened last, by device id, and the days it shows.
+    pub battery: Option<String>,
+    pub days: i64,
     pub calendar: Calendar,
     pub weather: Option<Weather>,
     /// Why there is no weather, for its page.
@@ -169,6 +176,12 @@ pub struct Island {
 }
 
 impl Island {
+    /// The device whose battery page is open.
+    pub fn battery_device(&self) -> Option<&Device> {
+        let id = self.battery.as_ref()?;
+        self.pc.iter().chain(&self.devices.list).find(|d| d.id == *id)
+    }
+
     pub fn notice(&self, id: u32) -> Option<&Notice> {
         self.notices.iter().find(|n| n.raw.id == id)
     }
