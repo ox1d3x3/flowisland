@@ -1,9 +1,13 @@
 # Notices
 
+FlowIsland itself is under the [MIT licence](LICENSE). This file covers the work of others.
+
 The ways of reading batteries in `src/core/battery.rs` and `src/core/razer.rs` were written for FlowIsland from protocol facts and product ids collected by others:
 
 - [Battery Hub](https://github.com/battery-hub/battery-hub), used as the main reference, under the MIT licence below
 - [HeadsetControl](https://github.com/Sapd/HeadsetControl), [OpenRazer](https://github.com/openrazer/openrazer), [Solaar](https://github.com/pwr-Solaar/Solaar) and the Linux kernel's HID drivers, where most of these protocols were first documented
+
+The program includes the `windows`, `serde` and `serde_json` Rust libraries, each available under the MIT licence.
 
 Product names belong to their owners. FlowIsland is not connected with any of them.
 

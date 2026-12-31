@@ -60,7 +60,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory FlowIsland | Out-Null
-          Copy-Item target/release/FlowIsland.exe, README.md, NOTICE.md, CHANGELOG.md FlowIsland
+          Copy-Item target/release/FlowIsland.exe, README.md, LICENSE, NOTICE.md, CHANGELOG.md FlowIsland
 
       - uses: actions/upload-artifact@v7
         with:

@@ -15,6 +15,7 @@ Notifications, music, volume, timers and wireless batteries<br>in one small, flu
 [![Open issues](https://img.shields.io/github/issues/ox1d3x3/flowisland?style=flat-square&label=issues)](https://github.com/ox1d3x3/flowisland/issues)
 [![Stars](https://img.shields.io/github/stars/ox1d3x3/flowisland?style=flat-square&label=stars)](https://github.com/ox1d3x3/flowisland/stargazers)
 
+[![MIT licence](https://img.shields.io/badge/license-MIT-2ea043?style=flat-square)](LICENSE)
 ![Windows 11](https://img.shields.io/badge/Windows%2011-0078D6?style=flat-square)
 ![Built with Rust](https://img.shields.io/badge/built%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white)
 ![No installer](https://img.shields.io/badge/no%20installer-1%20MB-555?style=flat-square)
@@ -37,6 +38,7 @@ Notifications, music, volume, timers and wireless batteries<br>in one small, flu
 | **Sorted for you** | Calls, codes and reminders come first, promotions last. It learns from what you open, on your PC only. |
 | **Light** | One program of about 1 MB, using about 11 MB of memory in our Windows tests. It draws only when something changes. |
 | **Looks after itself** | Checks every update before installing it, and goes back if a new version can't run. |
+| **Open source** | Free to use, change and share under the MIT licence. |
 | **Private** | No account and no tracking. The only connection is to GitHub, for updates. |
 
 <details>
@@ -55,6 +57,7 @@ Notifications, music, volume, timers and wireless batteries<br>in one small, flu
 - [Build from source](#build-from-source)
 - [Contributing](#contributing)
 - [Credits](#credits)
+- [Licence](#licence)
 
 </details>
 
@@ -248,3 +251,7 @@ Bug reports and device reports are welcome in [issues](https://github.com/ox1d3x
 ## Credits
 
 Made by Mahabub Subhany ([ox1d3x3](https://github.com/ox1d3x3)). Reading wireless batteries builds on the work of [Battery Hub](https://github.com/battery-hub/battery-hub), HeadsetControl, OpenRazer and Solaar; see [NOTICE.md](NOTICE.md).
+
+## Licence
+
+FlowIsland is open source under the [MIT licence](LICENSE). Copyright © 2026 Mahabub Subhany.
