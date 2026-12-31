@@ -1,0 +1,29 @@
+name: Bench
+on: { push: { branches: ['bench/**'] } }
+permissions: { contents: read }
+jobs:
+  bench:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix: { l: ['1', '2'], n: [1, 2] }
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --locked --release
+        env: { CARGO_PROFILE_RELEASE_LTO: 'off', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16 }
+      - shell: pwsh
+        run: |
+          pip install pillow -q
+          python tools/tick.py
+          $env:FI_LAT = '${{ matrix.l }}'
+          $p = Start-Process target/release/FlowIsland.exe -ArgumentList '--demo --seconds 14' -PassThru
+          Start-Sleep 6
+          python tools/tick.py
+          $p.WaitForExit(40000) | Out-Null
+          $p = Start-Process target/release/FlowIsland.exe -ArgumentList '--demo --calm --seconds 20' -PassThru
+          python tools/bench.py slow
+          $p.WaitForExit(40000) | Out-Null
+          $p = Start-Process target/release/FlowIsland.exe -ArgumentList '--demo --calm --settings --seconds 30' -PassThru
+          python tools/monkey.py 7 22
+          $p.WaitForExit(40000) | Out-Null
+          Get-Content "$env:LOCALAPPDATA/FlowIsland/log.txt"

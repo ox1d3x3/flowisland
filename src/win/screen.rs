@@ -14,7 +14,10 @@ use windows::Win32::System::Threading::WaitForSingleObject;
 
 pub const PIXEL: D2D1_PIXEL_FORMAT = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
 
+fn two() -> bool { std::env::var("FI_LAT").as_deref() == Ok("2") }
+
 struct Chain {
+    out: Cell<u32>,
     swap: IDXGISwapChain2,
     /// Signalled when Windows is ready for the next picture.
     ready: HANDLE,
@@ -53,7 +56,7 @@ impl Screen {
             };
             let d3d: ID3D11Device = make(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| make(D3D_DRIVER_TYPE_WARP))?;
             let dxgi: IDXGIDevice1 = d3d.cast()?;
-            dxgi.SetMaximumFrameLatency(1)?;
+            dxgi.SetMaximumFrameLatency(if two() { 2 } else { 1 })?;
             let ctx = f.CreateDevice(&dxgi)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             let comp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
             let visual = comp.CreateVisual()?;
@@ -83,7 +86,7 @@ impl Screen {
                         Format: DXGI_FORMAT_B8G8R8A8_UNORM,
                         SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                         BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                        BufferCount: 2,
+                        BufferCount: if two() { 3 } else { 2 },
                         Scaling: DXGI_SCALING_STRETCH,
                         SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
                         AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
@@ -93,14 +96,14 @@ impl Screen {
                     None,
                 )?
                 .cast()?;
-            swap.SetMaximumFrameLatency(1)?;
+            swap.SetMaximumFrameLatency(if two() { 2 } else { 1 })?;
             let mut p = D2D1_BITMAP_PROPERTIES1 { pixelFormat: PIXEL, dpiX: 96.0, dpiY: 96.0, bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET, ..Default::default() };
             let canvas = self.ctx.CreateBitmap(D2D_SIZE_U { width: w, height: h }, None, 0, &p)?;
             p.bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
             let back = self.ctx.CreateBitmapFromDxgiSurface(&swap.GetBuffer::<IDXGISurface>(0)?, Some(&p))?;
             self.visual.SetContent(&swap)?;
             self.comp.Commit()?;
-            self.chain = Some(Chain { ready: swap.GetFrameLatencyWaitableObject(), owed: Cell::new(None), swap, canvas, back, px: (w, h) });
+            self.chain = Some(Chain { out: Cell::new(0), ready: swap.GetFrameLatencyWaitableObject(), owed: Cell::new(None), swap, canvas, back, px: (w, h) });
             Ok(())
         }
     }
@@ -116,6 +119,16 @@ impl Screen {
     /// False if it is still not taken after a moment: come back later.
     pub fn ready(&self) -> bool {
         let Some(c) = &self.chain else { return true };
+        if two() {
+            while unsafe { WaitForSingleObject(c.ready, 0) } == WAIT_OBJECT_0 { c.out.set(c.out.get().saturating_sub(1)); }
+            if c.out.get() >= 2 {
+                if unsafe { WaitForSingleObject(c.ready, 40) } == WAIT_OBJECT_0 { c.out.set(c.out.get() - 1); return true }
+                if super::now() - c.owed.get().unwrap_or(0.0) > 1.0 { c.out.set(0); return true }
+                return false;
+            }
+            if c.out.get() == 1 { unsafe { let _ = windows::Win32::Graphics::Dwm::DwmFlush(); } }
+            return true;
+        }
         let Some(since) = c.owed.get() else { return true };
         let taken = unsafe { WaitForSingleObject(c.ready, 40) } == WAIT_OBJECT_0;
         // Windows takes nothing while the display is off, and may not say when it is back.
@@ -150,7 +163,7 @@ impl Screen {
             self.ctx.EndDraw(None, None)?;
             // Windows signals more often than it takes pictures. A leftover signal would let the
             // next picture through early, and then they pile up.
-            while WaitForSingleObject(c.ready, 0) == WAIT_OBJECT_0 {}
+            if two() { c.out.set(c.out.get() + 1); } else { while WaitForSingleObject(c.ready, 0) == WAIT_OBJECT_0 {} }
             c.owed.set(Some(super::now()));
             c.swap.Present(1, DXGI_PRESENT(0)).ok()
         }
