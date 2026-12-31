@@ -105,6 +105,10 @@ pub struct Config {
     pub sensors: bool,
     /// Show what a browser is downloading.
     pub downloads: bool,
+    /// Whether files can be dropped on the island, and those that were.
+    pub shelf_on: bool,
+    #[serde(deserialize_with = "or_usual")]
+    pub shelf: Vec<String>,
     /// Percentage for the low battery warning. 0 is off.
     pub low_battery: u8,
     /// Fetch and install new versions. Off: only when asked.
@@ -227,6 +231,8 @@ impl Default for Config {
             battery_history: true,
             sensors: true,
             downloads: true,
+            shelf_on: true,
+            shelf: vec![],
             load: false,
             auto_update: true,
             failed_update: String::new(),

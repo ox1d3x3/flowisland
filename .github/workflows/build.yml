@@ -67,6 +67,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'a microphone in use does not show' }
           python tools/downloads.py target/release/FlowIsland.exe shots
           if ($LASTEXITCODE) { throw 'a download does not show' }
+          python tools/shelf.py target/release/FlowIsland.exe shots
+          if ($LASTEXITCODE) { throw 'files can not be dragged on and off the island' }
           $p = Start-Process target/release/FlowIsland.exe -ArgumentList '--demo --calm --settings --seconds 32' -PassThru
           python tools/monkey.py 7 22
           if ($LASTEXITCODE) { throw 'the settings window stops answering' }

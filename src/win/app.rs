@@ -2,7 +2,7 @@
 use super::gfx::{Gfx, Rect};
 use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{ask, audio, clock, devices, downloads, film, headset, media, notify, now, pages, sensors, settings, shell, stats, system, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
+use super::{ask, audio, clock, devices, downloads, film, headset, media, notify, now, pages, sensors, settings, shelf, shell, stats, system, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
 use crate::core::audio::{Audio, Channel, Level, Profile, MAX_PROFILES};
 use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
@@ -15,6 +15,7 @@ use crate::core::pace::Pace;
 use crate::core::rank::Kind;
 use crate::core::rules::{Rule, MAX_PEOPLE};
 use crate::core::sensors::Use;
+use crate::core::shelf::{add, items, Item};
 use crate::core::spring::Spring;
 use crate::core::stats::Reading;
 use crate::core::state::{DeviceNews, Hud, Island, Media, Mode, Page, Raw};
@@ -434,6 +435,21 @@ impl App {
                     if dx.abs() > 6.0 {
                         pr.moved = true;
                     }
+                    let files = match &pr.act {
+                        _ if dx.hypot(p.1 - pr.at.1) < 5.0 => None,
+                        Some(Act::File(f)) => Some(vec![f.clone()]),
+                        Some(Act::Files) => Some(self.cfg.shelf.clone()),
+                        _ => None,
+                    };
+                    if let Some(f) = files {
+                        self.press = None;
+                        unsafe { let _ = ReleaseCapture(); }
+                        watch::at(watch::DRAG);
+                        shelf::drag(self.hwnd, &f);
+                        watch::at(watch::EVENTS);
+                        self.left_at = now();
+                        return self.shelf(); // Some may have moved.
+                    }
                     let slide = if let Some(Act::Slide(c, x0, w)) = pr.act { Some((c, (p.0 - x0) / w)) } else { None };
                     if pr.moved && pr.swipe.is_some() {
                         self.sliding = pr.swipe.clone();
@@ -638,6 +654,22 @@ impl App {
                 self.st.audio = a;
                 self.clamp_scroll();
             }
+            Msg::Dragged(on) => {
+                self.st.dragged = on;
+                self.left_at = t;
+                if on && !(self.st.expanded && self.st.page == Page::Shelf) {
+                    self.open(Page::Shelf);
+                }
+            }
+            Msg::Dropped(files) => {
+                self.st.dragged = false;
+                self.left_at = t;
+                if add(&mut self.cfg.shelf, files) {
+                    self.scroll.target = 0.0;
+                    self.shelf();
+                }
+            }
+            Msg::Shelf(seen) => self.st.shelf = items(&self.cfg.shelf, &seen),
             Msg::Stats(r) => self.st.stats.push(r),
             Msg::Files(all) => {
                 let done = self.st.downloads.sync(if self.cfg.downloads { &all } else { &[] }, t);
@@ -1052,6 +1084,16 @@ impl App {
             }
             Act::Group(id) => self.st.open_group = Some(id),
             Act::FixAccess => shell::open("ms-settings:privacy-notifications".into()),
+            Act::File(p) => shell::open(p),
+            Act::Files => {} // Only for dragging.
+            Act::Unshelve(p) => {
+                self.cfg.shelf.retain(|s| *s != p);
+                self.shelf();
+            }
+            Act::ClearShelf => {
+                self.cfg.shelf.clear();
+                self.shelf();
+            }
             Act::Reveal(name) => {
                 if let Some(d) = downloads::folder() {
                     if name.is_empty() { shell::open(d.to_string_lossy().into_owned()) } else { shell::reveal(d.join(name)) }
@@ -1065,6 +1107,15 @@ impl App {
             }
         }
         self.wake_up();
+    }
+
+    /// Shows the files on the shelf and looks at them again.
+    fn shelf(&mut self) {
+        self.save = true;
+        self.st.shelf = items(&self.cfg.shelf, &self.st.shelf);
+        if let Some(ui) = self.ui.clone().filter(|_| !self.demo && !self.st.shelf.is_empty()) {
+            shelf::look(ui, self.st.shelf.clone());
+        }
     }
 
     fn tell_headset(&self, c: headset::Cmd) {
@@ -1093,6 +1144,9 @@ impl App {
 
     fn go(&mut self, p: Page) {
         self.st.page = p;
+        if p == Page::Shelf && !self.st.shelf.is_empty() {
+            self.shelf();
+        }
         self.turn_calendar(0); // The weather page needs the names of the days, too.
         if p == Page::Weather {
             self.ask_weather(weather::Cmd::Fresh);
@@ -1228,6 +1282,9 @@ impl App {
         } else if self.st.page == Page::Headset {
             let (all, seen) = view::headset_height(&self.st);
             all - seen
+        } else if self.st.page == Page::Shelf {
+            let (all, seen) = pages::shelf_height(&self.st);
+            all - seen
         } else if self.st.page == Page::Devices {
             let (all, seen) = pages::devices_height(&self.st);
             all - seen
@@ -1241,7 +1298,7 @@ impl App {
     /// Moves everything forward. Returns true while something is still moving.
     fn step(&mut self, dt: f32) -> bool {
         let t = now();
-        let hold = self.pointer.is_some() || self.press.is_some() || self.menu.is_some();
+        let hold = self.st.dragged || self.pointer.is_some() || self.press.is_some() || self.menu.is_some();
         if !self.full {
             self.st.tick(t, hold);
         }
@@ -1573,6 +1630,7 @@ impl App {
             item(m, 2, "Settings…", false);
             item(m, 13, "Sound…", false);
             item(m, 14, "This PC…", false);
+            item(m, 21, "Shelf…", false);
             for (i, (_, name)) in sets.iter().enumerate() {
                 item(m, 140 + i, &format!("{name}…"), false);
             }
@@ -1633,6 +1691,7 @@ impl App {
             }
             14 => return self.open(Page::Pc),
             20 => set(Flag::Load),
+            21 => return self.open(Page::Shelf),
             71 => set(Flag::Batteries),
             81 => Do::Check,
             82 => Do::Update,
@@ -1713,6 +1772,7 @@ impl App {
                     Flag::History => &mut c.battery_history,
                     Flag::Sensors => &mut c.sensors,
                     Flag::Load => &mut c.load,
+                    Flag::Shelf => &mut c.shelf_on,
                     Flag::Downloads => &mut c.downloads,
                     Flag::AutoUpdate => &mut c.auto_update,
                     Flag::Schedule => &mut c.quiet.schedule,
@@ -1850,6 +1910,9 @@ impl App {
             if !c.devices {
                 self.st.devices = Default::default();
             }
+        }
+        if let Some(ui) = self.ui.clone().filter(|_| c.shelf_on != before.shelf_on) {
+            shelf::accept(self.hwnd, ui, c.shelf_on);
         }
         if c.sensors != before.sensors {
             self.st.sensors = Default::default();
@@ -2072,7 +2135,7 @@ fn window(name: PCWSTR, direct: bool) -> Result<HWND> {
 pub fn run() -> Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        let _ = windows::Win32::System::Ole::OleInitialize(None); // Files can only be dragged with this.
     }
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--snapshot") {
@@ -2111,6 +2174,8 @@ pub fn run() -> Result<()> {
     app.ui = Some(ui.clone());
     app.bind_keys();
     app.hush();
+    shelf::accept(hwnd, ui.clone(), app.cfg.shelf_on);
+    app.shelf();
     if demo {
         app.st.sync(vec![], &app.cfg, now());
         app.st.set_media(Some(sample_media()), now());
@@ -2768,6 +2833,23 @@ fn snapshot(dir: &str) -> Result<()> {
     app.st.show_hud(Hud::Downloaded(Done { name: "Holiday photos.zip".into(), size: 214_000_000 }), now() + 60.0);
     shot(&mut app, "92-downloaded");
     app.st.downloads = Default::default();
+    app.st.tick(now() + 100.0, false);
+    app.st.expanded = true;
+    app.st.page = Page::Shelf;
+    shot(&mut app, "93-shelf-empty");
+    let f = |path: &str, size, folder| Item { path: path.into(), size, folder, ..Default::default() };
+    app.st.shelf = vec![f("C:\\Users\\me\\Holiday photos.zip", Some(214_000_000), false), f("C:\\Users\\me\\Invoices", None, true), Item { gone: true, ..f("D:\\Report 2026.docx", None, false) }];
+    app.st.shelf[0].icon = sample_media().art;
+    app.pointer = Some((200.0, 80.0));
+    shot(&mut app, "94-shelf");
+    app.st.dragged = true;
+    app.pointer = None;
+    shot(&mut app, "95-shelf-drag");
+    app.st.dragged = false;
+    app.st.page = Page::Home;
+    shot(&mut app, "96-panel-shelf");
+    app.st.shelf.clear();
+    app.st.expanded = false;
     // Rules, quiet hours, profiles and shortcuts.
     let two = |id: &str, name: &str| Some((id.to_string(), name.to_string()));
     app.cfg.profiles = vec![

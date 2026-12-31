@@ -83,6 +83,7 @@ pub enum Flag {
     History,
     Sensors,
     Downloads,
+    Shelf,
     AutoUpdate,
     QuietNow,
     Schedule,
@@ -762,6 +763,8 @@ impl Pen<'_> {
                     row("Batteries", "Choose which ones under Devices", flag(c.island_batteries, Flag::Batteries)),
                     row("Processor load", "A click shows graphics, memory, network and disk, too", flag(c.load, Flag::Load)),
                 ]);
+                self.head(y, "File shelf");
+                self.card(y, vec![row("Drop files on the island", "They stay where they are, but are at hand to drag anywhere", flag(c.shelf_on, Flag::Shelf))]);
                 self.head(y, "Weather");
                 let mut place = vec![("Choose a town…".to_string(), Do::Place)];
                 if c.place.is_some() {

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.0
+
+### Added
+- **File shelf.** Drag files or folders onto the island to keep them at hand. The shelf opens under them; drag one out again wherever you need it, drag everything out at once, or click a file to open it. It holds up to 30.
+- Files stay where they are: the shelf only remembers the place, and taking something off it deletes nothing.
+- **Settings › Island** can switch this off.
+
 ## 1.7.0
 
 ### Added
