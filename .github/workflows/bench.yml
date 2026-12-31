@@ -11,9 +11,6 @@ jobs:
         run: |
           python -m pip install --quiet pillow
           python -c "import ctypes; ctypes.windll.user32.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 0)"
-          $p = Start-Process target/release/FlowIsland.exe -ArgumentList "--demo --calm --settings --seconds 60" -PassThru
-          python tools/capture.py
-          $p.WaitForExit(60000) | Out-Null
           python tools/cost.py target/release/FlowIsland.exe
-          Get-Content "$env:LOCALAPPDATA/FlowIsland/log.txt" -Tail 30
+          python tools/report.py target/release/FlowIsland.exe
           exit 0
