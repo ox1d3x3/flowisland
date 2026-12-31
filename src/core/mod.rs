@@ -7,6 +7,7 @@ pub mod downloads;
 pub mod files;
 pub mod headset;
 pub mod privacy;
+pub mod progress;
 pub mod history;
 pub mod keys;
 pub mod pace;

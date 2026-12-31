@@ -47,7 +47,7 @@ pub fn start(ui: Ui, on: bool, place: Option<Place>) -> Sender<Cmd> {
                     }
                 }
                 Ok(Cmd::Find(name)) => {
-                    let r = get(&search_url(&name), 1 << 20).and_then(|b| found(&b.unwrap_or_default()));
+                    let r = get(&search_url(&name), 1 << 20, &|_| ()).and_then(|b| found(&b.unwrap_or_default()));
                     let news = match r {
                         Ok(Some(p)) => {
                             (on, place) = (true, Some(p.clone()));
@@ -80,7 +80,7 @@ pub fn start(ui: Ui, on: bool, place: Option<Place>) -> Sender<Cmd> {
 
 /// Whether the service answers and is understood, for the report. Asks about London, not about here.
 pub fn check() -> String {
-    let find = || get(&search_url("London"), 1 << 20).and_then(|b| found(&b.unwrap_or_default()))?.ok_or("no London".into());
+    let find = || get(&search_url("London"), 1 << 20, &|_| ()).and_then(|b| found(&b.unwrap_or_default()))?.ok_or("no London".into());
     let place: Result<Place, String> = find();
     match place.map(|p| fetch(Some(&p))) {
         Ok(News::Now(w)) => format!("reached: {} {}, {} hours and {} days ahead", w.place, crate::core::weather::degrees(w.temp, false), w.hours.len(), w.days.len()),
@@ -98,7 +98,7 @@ fn fetch(place: Option<&Place>) -> News {
             None => return News::NoLocation,
         },
     };
-    match get(&forecast_url(p.lat, p.lon), 1 << 20).and_then(|b| read(&b.ok_or("nothing there")?, &p.name)) {
+    match get(&forecast_url(p.lat, p.lon), 1 << 20, &|_| ()).and_then(|b| read(&b.ok_or("nothing there")?, &p.name)) {
         Ok(w) => News::Now(w),
         Err(e) => {
             super::log(&format!("weather: {e}"));

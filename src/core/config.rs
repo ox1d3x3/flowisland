@@ -111,6 +111,8 @@ pub struct Config {
     pub sensors: bool,
     /// Show what a browser is downloading.
     pub downloads: bool,
+    /// Show apps and parts of Windows being installed or updated, in a bubble of their own.
+    pub progress: bool,
     /// Whether files can be dropped on the island, and those that were.
     pub shelf_on: bool,
     #[serde(deserialize_with = "or_usual")]
@@ -255,6 +257,7 @@ impl Default for Config {
             battery_history: true,
             sensors: true,
             downloads: true,
+            progress: true,
             shelf_on: true,
             shelf: vec![],
             load: false,

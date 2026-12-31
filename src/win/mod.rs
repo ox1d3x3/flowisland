@@ -8,6 +8,7 @@ mod downloads;
 mod gfx;
 mod headset;
 mod hid;
+mod installs;
 mod keep;
 mod media;
 mod notify;
@@ -19,6 +20,7 @@ mod settings;
 mod shelf;
 mod shell;
 mod stats;
+mod store;
 mod system;
 mod trace;
 mod update;
@@ -31,6 +33,7 @@ pub use shell::{crashed, log};
 use crate::core::audio::{Audio, Level};
 use crate::core::device::Device;
 use crate::core::headset::Status;
+use crate::core::progress::{Job, Source};
 use crate::core::sensors::Use;
 use crate::core::state::{Image, Media, Raw};
 use crate::core::shelf::Item;
@@ -69,6 +72,8 @@ pub enum Msg {
     Files(Vec<(String, u64)>),
     /// How busy the PC is.
     Stats(Reading),
+    /// What this source is installing, and the ids of those that failed.
+    Installs(Source, Vec<Job>, Vec<String>),
     /// Who uses the microphone and the camera.
     Sensors(Vec<Use>),
     Devices(Vec<Device>),
@@ -100,6 +105,7 @@ impl Msg {
             Msg::Shelf(_) => "shelf",
             Msg::Files(_) => "downloads",
             Msg::Stats(_) => "load",
+            Msg::Installs(..) => "installing",
             Msg::Sensors(_) => "microphone or camera use",
             Msg::Devices(_) => "devices",
             Msg::Headset(..) => "headset",

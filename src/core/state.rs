@@ -11,6 +11,7 @@ use super::rules::Rule;
 use super::sensors::{Sensors, Use};
 use super::shelf::Item;
 use super::stats::Stats;
+use super::progress::Progress;
 use super::update::UpdateNews;
 use super::weather::Weather;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -168,6 +169,7 @@ pub struct Island {
     pub sensors: Sensors,
     pub stats: Stats,
     pub downloads: Downloads,
+    pub progress: Progress,
     pub shelf: Vec<Item>,
     /// Files are being held over the island.
     pub dragged: bool,
@@ -332,7 +334,7 @@ impl Island {
     /// When `tick` next needs to run, if ever.
     pub fn next_deadline(&self, now: f64) -> Option<f64> {
         let pause = self.paused_at.map(|p| p + PAUSED_LINGER).filter(|t| *t > now);
-        [self.peek.map(|p| p.1), self.volume_until, self.hud.as_ref().map(|h| h.1), self.timer_end, pause]
+        [self.peek.map(|p| p.1), self.volume_until, self.hud.as_ref().map(|h| h.1), self.timer_end, pause, self.progress.deadline(now)]
             .into_iter()
             .flatten()
             .min_by(f64::total_cmp)

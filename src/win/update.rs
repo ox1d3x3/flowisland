@@ -5,7 +5,9 @@
 //! with this one, which Windows allows while a program runs. If the new version
 //! stops with an error right after starting, the previous one comes back.
 use super::{Msg, Ui};
+use crate::core::progress::{Job, Source};
 use crate::core::update::{hex, newer, safe, UpdateNews, MAX_SIZE, RELEASES};
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -51,7 +53,7 @@ pub fn start(ui: Ui, auto: bool, failed: String, from: Option<String>) -> Sender
             if !auto && !asked {
                 continue;
             }
-            let news = match look(&base, &failed) {
+            let news = match look(&base, &failed, &ui) {
                 Ok(n) => n,
                 Err(e) => {
                     super::log(&format!("update: {e}"));
@@ -78,8 +80,8 @@ fn beside(exe: &Path, tag: &str) -> PathBuf {
     exe.with_extension(format!("{tag}.exe"))
 }
 
-fn look(base: &str, failed: &str) -> Res<UpdateNews> {
-    let Some(json) = get(&format!("{base}latest/download/update.json"), 64 << 10)? else {
+fn look(base: &str, failed: &str, ui: &Ui) -> Res<UpdateNews> {
+    let Some(json) = get(&format!("{base}latest/download/update.json"), 64 << 10, &|_| ())? else {
         return Ok(UpdateNews::UpToDate); // Nothing published yet.
     };
     let Some(m) = newer(&json, VERSION, failed)? else { return Ok(UpdateNews::UpToDate) };
@@ -91,7 +93,20 @@ fn look(base: &str, failed: &str) -> Res<UpdateNews> {
             super::log(&format!("update: can't write to the program's folder: {e}"));
             return Ok(UpdateNews::Out(m.version));
         }
-        let saved = download(base, &m.version, &sum).and_then(|b| std::fs::write(&new, b).map_err(|e| e.to_string()));
+        let tell = |part: Option<f32>, failed: bool| {
+            let id = "FlowIsland".to_string();
+            let job = part.map(|p| Job { id: id.clone(), name: format!("FlowIsland {}", m.version), source: Source::FlowIsland, part: Some(p) });
+            ui.send(Msg::Installs(Source::FlowIsland, job.into_iter().collect(), if failed { vec![id] } else { vec![] }));
+        };
+        let told = Cell::new(Instant::now());
+        tell(Some(0.0), false);
+        let saved = download(base, &m.version, &sum, &|p| {
+            if told.get().elapsed() > Duration::from_millis(150) {
+                told.set(Instant::now());
+                tell(Some(p), false);
+            }
+        }).and_then(|b| std::fs::write(&new, b).map_err(|e| e.to_string()));
+        tell(None, saved.is_err());
         if let Err(e) = saved {
             let _ = std::fs::remove_file(&new);
             return Err(e);
@@ -105,8 +120,8 @@ fn look(base: &str, failed: &str) -> Res<UpdateNews> {
     Ok(UpdateNews::Ready(m.version))
 }
 
-fn download(base: &str, version: &str, sum: &str) -> Res<Vec<u8>> {
-    let b = get(&format!("{base}download/v{version}/FlowIsland.exe"), MAX_SIZE)?.ok_or("the program is missing from the release")?;
+fn download(base: &str, version: &str, sum: &str, far: &dyn Fn(f32)) -> Res<Vec<u8>> {
+    let b = get(&format!("{base}download/v{version}/FlowIsland.exe"), MAX_SIZE, far)?.ok_or("the program is missing from the release")?;
     if sha256(&b) == sum { Ok(b) } else { Err("the download does not match its checksum".into()) }
 }
 
@@ -207,7 +222,7 @@ impl Drop for Handle {
 
 /// Whether GitHub can be reached, for the report.
 pub fn probe() -> String {
-    match get(&format!("{RELEASES}latest/download/update.json"), 64 << 10) {
+    match get(&format!("{RELEASES}latest/download/update.json"), 64 << 10, &|_| ()) {
         Ok(Some(b)) => format!("reached GitHub, latest is {}", String::from_utf8_lossy(&b).trim()),
         Ok(None) => "reached GitHub, no release found".into(),
         Err(e) => e,
@@ -216,16 +231,17 @@ pub fn probe() -> String {
 
 /// Fetches an address. None when there is nothing there. Uses the proxy Windows is set to, and
 /// if that leads nowhere tries without, since old proxy settings often stay behind.
-pub(super) fn get(url: &str, max: usize) -> Res<Option<Vec<u8>>> {
-    fetch(url, max, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY).or_else(|a| {
-        fetch(url, max, WINHTTP_ACCESS_TYPE_NO_PROXY).map_err(|b| {
+/// `far` hears how much of it is there, 0 to 1.
+pub(super) fn get(url: &str, max: usize, far: &dyn Fn(f32)) -> Res<Option<Vec<u8>>> {
+    fetch(url, max, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, far).or_else(|a| {
+        fetch(url, max, WINHTTP_ACCESS_TYPE_NO_PROXY, far).map_err(|b| {
             let hint = if b.contains("0x80072EFD") { ". A firewall or security program may be blocking FlowIsland" } else { "" };
             format!("with the Windows proxy settings: {a}; without: {b}{hint}")
         })
     })
 }
 
-fn fetch(url: &str, max: usize, access: WINHTTP_ACCESS_TYPE) -> Res<Option<Vec<u8>>> {
+fn fetch(url: &str, max: usize, access: WINHTTP_ACCESS_TYPE, far: &dyn Fn(f32)) -> Res<Option<Vec<u8>>> {
     if !safe(url) {
         return Err("not a safe address".into());
     }
@@ -254,6 +270,8 @@ fn fetch(url: &str, max: usize, access: WINHTTP_ACCESS_TYPE) -> Res<Option<Vec<u
             404 => return Ok(None),
             _ => return Err(format!("the server answered {status}")),
         }
+        let (mut size, mut n) = (0u32, 4u32);
+        let _ = WinHttpQueryHeaders(r.0, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut size as *mut u32 as _), &mut n, std::ptr::null_mut());
         let mut out = Vec::new();
         let mut buf = vec![0u8; 64 << 10];
         loop {
@@ -263,6 +281,9 @@ fn fetch(url: &str, max: usize, access: WINHTTP_ACCESS_TYPE) -> Res<Option<Vec<u
                 return Ok(Some(out));
             }
             out.extend_from_slice(&buf[..n as usize]);
+            if size > 0 {
+                far((out.len() as f32 / size as f32).min(1.0));
+            }
             if out.len() > max {
                 return Err("the answer is too large".into());
             }

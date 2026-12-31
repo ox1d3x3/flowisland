@@ -142,6 +142,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 - Laptop battery and charging messages.
 - **File shelf**: drag files onto the island, and out again wherever you need them. They stay where they are on your PC.
 - **Downloads**: name, size so far and speed while a browser saves to your Downloads folder, and a message to click once a file is complete.
+- **App and Windows updates**: a bubble pulls away from the island and shows how far they are, while the island carries on as usual. Microsoft Store apps and FlowIsland's own updates show a percentage. Windows and driver updates only show that they are under way, because Windows tells no more.
 - **How busy the PC is**: processor, graphics, memory and network over the last minute, room on the drive and time since the start. Any of these can stay on the closed island.
 - **Microphone and camera**: a message when an app begins to use one, and an orange or green dot for as long as it does. The open island names the app.
 - Can slip away while a game, video or presentation is full screen.
@@ -203,7 +204,7 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 | | When idle | Stays bright, Dims, Hides; after 5 to 120 seconds; how bright | Dims to 42% after 20 seconds |
 | | Minimise in full screen | On or off | Off |
 | | Start with Windows | On or off | Off |
-| **Alerts** | Notification sound, volume changes, apps using the microphone or camera, downloads, devices connecting | On or off | On |
+| **Alerts** | Notification sound, volume changes, apps using the microphone or camera, downloads, app and Windows updates, devices connecting | On or off | On |
 | | Warn when a battery is below | Never, or 5% to 50% | 20% |
 | **Apps** | A rule for each app that has sent something | Smart, Always show, Silent, Block | Smart |
 | **Quiet hours** | Quiet now | On or off | Off |

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.10.0
+
+### Added
+- **A second bubble for updates.** When an app or part of Windows is being installed or updated, a bubble pulls away from the island and shows how far it is. The island itself carries on: music, notifications and hover work as before. Point at the bubble for the name, click it for the details, and it slips back in when all is done.
+- Apps from the Microsoft Store and FlowIsland's own updates show a percentage. For Windows and driver updates the ring turns instead, because Windows doesn't tell how far those are. Programs that update themselves, such as browsers, are not seen.
+- See it at once with **Settings › Alerts › Send samples**. The same page can switch it off.
+
 ## 1.9.0
 
 ### Fixed
