@@ -30,14 +30,7 @@ print("before", now())
 p = subprocess.Popen([sys.argv[1], "--seconds", "12"])
 time.sleep(5)
 k = u.GetDpiForWindow(u.FindWindowW("FlowIslandWindow", None)) / 96
-from PIL import ImageGrab
-import io, base64
-def pic(n):
-    i=ImageGrab.grab().convert('RGB'); i=i.resize((i.width*2//3,i.height*2//3)); b=io.BytesIO(); i.save(b,'JPEG',quality=40); print('picture', n, base64.b64encode(b.getvalue()).decode())
-pic('one')
 click(u.GetSystemMetrics(0) / 2 - 125 * k, 136 * k)
-pic('two')
-print((data/'trace.txt').read_text(errors='replace')[-5000:])
 check(f"one press on the first card stops Windows' pop-ups: {now()}", now() == 1)
 p.wait(30)
 s = json.loads(file.read_text())
@@ -54,5 +47,4 @@ p.wait(30)
 check("and it is forgotten", json.loads(file.read_text()).get("popups_before") is None)
 print(*(data / "log.txt").read_text(errors="replace").splitlines()[-8:], sep="\n")
 file.unlink()
-pic('three')
 sys.exit(len(bad))
