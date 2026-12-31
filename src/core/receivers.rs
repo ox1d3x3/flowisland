@@ -91,11 +91,6 @@ fn listed(list: &[(u16, &[u16])], vid: u16, pid: u16) -> bool {
     list.iter().any(|(v, p)| *v == vid && p.contains(&pid))
 }
 
-/// Vendors worth looking at.
-pub fn vendors() -> impl Iterator<Item = u16> {
-    [ATK, COMPX, AREON].into_iter().chain(KEYBOARDS.iter().chain(MICE).map(|l| l.0))
-}
-
 /// Recognises a receiver by its numbers and the pages and usages of its collections.
 pub fn find(vid: u16, pid: u16, places: &[(u16, u16)]) -> Option<Found> {
     let at = |page, usage| places.iter().position(|p| *p == (page, usage));
@@ -147,10 +142,15 @@ pub fn name(vid: u16, product: &str, class: Class) -> String {
         0x41e4 | 0x3837 => "MCHOSE",
         _ => "",
     };
+    telling_name(brand, product, class)
+}
+
+/// The name a device gives itself, if that says anything, with its maker's in front.
+pub fn telling_name(brand: &str, product: &str, class: Class) -> String {
     const PLAIN: &[&str] = &["dongle", "receiver", "nano", "usb", "2.4g", "2.4ghz", "1k", "2k", "4k", "8k", "wireless", "device", "hid", "compx", "gen.2"];
     let words: Vec<&str> = product.split([' ', '_']).filter(|w| !w.is_empty() && !PLAIN.contains(&w.to_lowercase().as_str())).collect();
-    let kind = if class == Class::Keyboard { "keyboard" } else { "mouse" };
-    let telling = words.iter().any(|w| !w.eq_ignore_ascii_case(brand) && !["mouse", "keyboard", "gaming"].contains(&w.to_lowercase().as_str()));
+    let kind = match class { Class::Keyboard => "keyboard", Class::Controller => "controller", Class::Headset => "headset", _ => "mouse" };
+    let telling = words.iter().any(|w| !w.eq_ignore_ascii_case(brand) && !["mouse", "keyboard", "gaming", "controller", "headset"].contains(&w.to_lowercase().as_str()));
     let known = words.join(" ");
     match (telling, brand) {
         (true, b) if known.to_lowercase().contains(&b.to_lowercase()) => known,

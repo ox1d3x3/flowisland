@@ -11,6 +11,7 @@ pub mod receivers;
 pub mod screen;
 pub mod spring;
 pub mod state;
+pub mod table;
 pub mod theme;
 pub mod update;
 pub mod weather;

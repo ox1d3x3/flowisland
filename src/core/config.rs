@@ -58,7 +58,7 @@ pub struct Config {
     pub connect_alerts: bool,
     /// Percentage for the low battery warning. 0 is off.
     pub low_battery: u8,
-    /// Fetch and install new versions. Off: no connections at all.
+    /// Fetch and install new versions. Off: only when asked.
     pub auto_update: bool,
     /// A version that did not run here, so it is not tried again.
     pub failed_update: String,

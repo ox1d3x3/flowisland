@@ -2,6 +2,8 @@
 
 FlowIsland itself is under the [MIT licence](LICENSE). This file covers the work of others.
 
+`src/core/brands.json` and `brands.test.json` are made from Battery Hub's device table and drivers by the scripts in `tools/brands`, and are under its licence below.
+
 The ways of reading batteries in `src/core/battery.rs`, `src/core/razer.rs` and `src/core/receivers.rs` were written for FlowIsland from protocol facts and product ids collected by others:
 
 - [Battery Hub](https://github.com/battery-hub/battery-hub), used as the main reference, under the MIT licence below
@@ -9,7 +11,16 @@ The ways of reading batteries in `src/core/battery.rs`, `src/core/razer.rs` and 
 
 The program includes the `windows`, `serde` and `serde_json` Rust libraries, each available under the MIT licence.
 
-`src/core/nothing.rs` follows the message format of Nothing earbuds as described by [Bharadwaj Raju](https://bharadwaj-raju.github.io/posts/nothing-ear-2-on-linux) and others. No code was taken from them.
+The headset controls in `src/core/headset` were written for FlowIsland from the message formats described by these projects and people. No code was taken from them.
+
+- Nothing and CMF: [Bharadwaj Raju](https://bharadwaj-raju.github.io/posts/nothing-ear-2-on-linux) and [nothing-toolbox](https://github.com/marc-alexis-com/nothing-toolbox)
+- Sony: [open-sound-connect](https://github.com/clever-mechanisms/open-sound-connect) and [SonyHeadphonesClient](https://github.com/mos9527/SonyHeadphonesClient)
+- Bose: [bosectl](https://github.com/aaronsb/bosectl)
+- Sennheiser: [momentum-control](https://github.com/Ariazonaa/momentum-control)
+- Huawei and Honor: [freebuds-client](https://github.com/hrbtnog/freebuds-client)
+- AirPods and Beats levels: [BatteryTray](https://github.com/qu1ncky/BatteryTray)
+
+Weather data by [Open-Meteo.com](https://open-meteo.com), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). FlowIsland rounds it for display.
 
 Product names belong to their owners. FlowIsland is not connected with any of them.
 

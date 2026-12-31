@@ -6,7 +6,7 @@
 
 **A live island for Windows 11**
 
-Notifications, music, volume, timers and wireless batteries<br>in one small, fluid shape at the top of your screen.
+Notifications, music, volume, weather and wireless batteries<br>in one small, fluid shape at the top of your screen.
 
 [![Release](https://img.shields.io/github/v/release/ox1d3x3/flowisland?style=flat-square&label=release&color=2f81f7)](https://github.com/ox1d3x3/flowisland/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/ox1d3x3/flowisland/FlowIsland-app.zip?style=flat-square&displayAssetName=false&label=downloads&color=2ea043)](https://github.com/ox1d3x3/flowisland/releases)
@@ -18,7 +18,7 @@ Notifications, music, volume, timers and wireless batteries<br>in one small, flu
 [![MIT licence](https://img.shields.io/badge/license-MIT-2ea043?style=flat-square)](LICENSE)
 ![Windows 11](https://img.shields.io/badge/Windows%2011-0078D6?style=flat-square)
 ![Built with Rust](https://img.shields.io/badge/built%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white)
-![No installer](https://img.shields.io/badge/no%20installer-1%20MB-555?style=flat-square)
+![No installer](https://img.shields.io/badge/no%20installer-2%20MB-555?style=flat-square)
 
 ### [Download for Windows 11](https://github.com/ox1d3x3/flowisland/releases/latest/download/FlowIsland-app.zip)
 
@@ -34,12 +34,12 @@ Notifications, music, volume, timers and wireless batteries<br>in one small, flu
 
 | | |
 |---|---|
-| **One place for everything** | Notifications, music, volume, timers and batteries share one shape that grows when you need it. |
+| **One place for everything** | Notifications, music, volume, weather, timers and batteries share one shape that grows when you need it. |
 | **Sorted for you** | Calls, codes and reminders come first, promotions last. It learns from what you open, on your PC only. |
-| **Light** | One program of about 1 MB, using about 11 MB of memory in our Windows tests. It draws only when something changes. |
+| **Light** | One program of about 2 MB. It draws only when something changes. |
 | **Looks after itself** | Checks every update before installing it, and goes back if a new version can't run. |
 | **Open source** | Free to use, change and share under the MIT licence. |
-| **Private** | No account and no tracking. The only connection is to GitHub, for updates. |
+| **Private** | No account and no tracking. It connects to GitHub for updates and to Open-Meteo for the weather, and you can switch off both. |
 
 <details>
 <summary><b>Contents</b></summary>
@@ -78,6 +78,11 @@ Notifications, music, volume, timers and wireless batteries<br>in one small, flu
 
 ## Features
 
+### On the closed island
+- Time, date, weather and batteries, in that order. Choose which to show; the island grows and shrinks to fit.
+- Click one to see more: a calendar with week numbers, today's weather with the next hours and days, or every device with its level.
+- **Open on hover.** Rest the pointer on the island for a moment and it opens. Switch it off if you prefer to click.
+
 ![The volume card, batteries on the closed island, a notification, device messages, and music with a timer](docs/states.png)
 
 ### Notifications
@@ -86,10 +91,15 @@ Notifications, music, volume, timers and wireless batteries<br>in one small, flu
 - **Smart sorting** puts calls, codes, security alerts and reminders first, then messages, and promotions last. It learns from what you open and dismiss, on this PC only.
 
 ### Wireless devices
-- Battery levels for mice, keyboards, headsets and controllers, over Bluetooth and many USB receivers.
+- Battery levels for mice, keyboards, headsets and controllers, over Bluetooth and the USB receivers of more than 80 brands.
 - Up to four levels stay on the closed island, also while music plays. A laptop's own battery is one of them. Untick any you don't want there, or choose **Show every battery**. Connected devices whose level Windows and FlowIsland can't read are greyed out in the same menu.
 - Separate icons for mice, keyboards, headphones, earbuds, speakers, controllers, phones, watches, pens and laptops. A low battery moves to the front and turns red; a charging one is green with a bolt.
 - A message when a device connects or disconnects, and a warning at 20%. A mouse that falls asleep is dimmed, not reported as disconnected.
+
+### Headsets
+- Click your headset for its own page: noise cancelling, transparency and their strength, equaliser, and switches such as pausing when you take it off. What it shows depends on what the headset can do.
+- For Nothing, CMF, Sony, Bose, Sennheiser, Samsung, Huawei, Honor, OPPO, OnePlus and realme, over Bluetooth.
+- The level of each earbud and the case, also for AirPods and Beats.
 
 ### Sound
 - **Volume card.** Turn the wheel over the island, or point at the volume message. It has a large slider that also shows how loud the sound is right now, up to four outputs to switch between, and a microphone switch.
@@ -109,20 +119,25 @@ Notifications, music, volume, timers and wireless batteries<br>in one small, flu
 
 ### Motion
 - Springs that can change direction at any moment, old and new content fading into each other, and music bars that follow the real sound.
-- Follows your display's refresh rate up to about 150 frames a second, and draws nothing when nothing changes.
+- One picture for every refresh of your display: 60, 144, 240 Hz or more. Nothing is drawn when nothing changes.
+- Sharp on any display up to 8K. A change of display, resolution, scaling or refresh rate is followed at once.
 - Turning off **Animation effects** in Windows turns off the motion here too.
 
 ### Also
 - Timers of 5, 15, 25 and 45 minutes, shown beside music when both run.
 - Laptop battery and charging messages.
-- Hides while a game, video or presentation is full screen.
+- Can slip away while a game, video or presentation is full screen.
 
 ## Controls
 
 | Do this | To |
 |---|---|
+| Rest the pointer on the island | Open what is under it, or the panel |
+| Click the time, date, weather or batteries | Open the calendar, the weather or your devices |
 | Click the island | Open or close the panel |
+| Click a headset | Open its page |
 | Turn the wheel over the closed island | Change the volume and open the volume card |
+| Turn the wheel over the open panel | Change the volume, or scroll a long list |
 | Hold Shift and turn the wheel | Switch to the next output |
 | Middle-click the closed island | Mute or unmute |
 | Click the output button in the panel, or the sliders button on the volume card | Open the Sound page |
@@ -139,20 +154,22 @@ Right-click the island.
 |---|---|---|
 | Mac-style notch | On or off | Off |
 | OLED pixel shift | On or off | On |
-| Show the date | On or off | On |
+| Open on hover | On or off | On |
+| Show on the island | Time, Date, Weather, Batteries | All |
+| Weather | A town, or this PC's location; Celsius or Fahrenheit | This PC's location, and what is usual in your region |
 | Theme | Black, White, Match Windows | Black |
 | Colour | From music and apps, Windows accent, None | From music and apps |
 | Background | Solid, Glass | Solid |
 | When idle | Stay bright, Dim, Hide | Dim |
 | Size | 85%, 100%, 115%, 130% | 100% |
 | Devices and batteries › Read wireless devices | On or off | On |
-| Devices and batteries › Keep batteries on the island | On or off, then tick devices | On |
+| Devices and batteries › Which batteries | Tick devices | The first four |
 | Devices and batteries › Tell me when devices connect | On or off | On |
 | Devices and batteries › Warn when a battery is low | On or off | On |
 | Glow on the media bar | On or off | On |
 | Notification sound | On or off | On |
 | Show volume changes | On or off | On |
-| Hide in full screen | On or off | On |
+| Minimise in full screen | On or off | Off |
 | Start with Windows | On or off | Off |
 | Updates › Install updates automatically | On or off | On |
 
@@ -172,29 +189,24 @@ Right-click › **Updates** has **Check now**, **What's new** and the switch for
 
 ## Supported devices
 
-Bluetooth devices, and Nothing and CMF earbuds, and receivers from **ATK, VXE, VGN, Pulsar, Logitech, Razer, SteelSeries, HyperX, Corsair, Sony, Xbox and more**.
+Any Bluetooth device whose battery Windows knows, and **more than 1,900 mice, keyboards, headsets and controllers** with a USB receiver or cable.
 
 <details>
-<summary><b>Full list</b></summary>
+<summary><b>Batteries, by brand</b></summary>
 
-| Connection | Devices |
+| Kind | Brands |
 |---|---|
-| Bluetooth | Any paired device whose battery Windows shows in its own settings. Others appear without a level. |
-| Nothing, CMF | Earbuds, over their own Bluetooth service. The emptier side is shown. |
-| Logitech | Mice and keyboards with HID++ 2.0 on Bolt, Unifying and Lightspeed receivers; G533, G535, G633, G733, G933, G PRO and PRO X Wireless headsets |
-| Razer | About 100 product ids for wireless mice and keyboards, including Viper, DeathAdder, Basilisk, Naga, Cobra and BlackWidow models |
-| ATK | A9, X1, F1, U2 and other mice on ATK's receivers (four different chips) |
-| VXE, VGN, Pulsar, G-Wolves, DAREU, Redragon, HATOR, HECATE, Endgame Gear, CHERRY XTRFY, Pwnage | Mice on receivers with the Compx chip |
-| AULA, Royal Kludge, MCHOSE, VGN | Keyboards on receivers with the Compx chip, such as the AULA F87 Pro and F99 Pro |
-| SteelSeries | Arctis 1, 7, 7+ and 9; Arctis Nova 3P, 5, 7 and Pro Wireless |
-| HyperX | Cloud Alpha, Cloud Flight, Cloud II, Cloud II Core, Cloud III, Cloud III S and Cloud Stinger 2, all Wireless |
-| Corsair | HS80, Virtuoso and Void wireless headsets; Slipstream receivers; K65 Plus Wireless |
-| Sony | DualSense, DualSense Edge and DualShock 4 by USB. By Bluetooth, only while a game or Steam uses their full mode. |
-| Xbox | Wireless controllers, in the four steps Windows reports |
+| Bluetooth | Any paired device whose battery Windows shows in its own settings, and AirPods, Beats, Nothing, CMF, Sony, Bose, Sennheiser, Samsung, Huawei, Honor, OPPO, OnePlus and realme earbuds and headphones. Others appear without a level. |
+| Mice | AJAZZ, Alienware, ASUS, ATK, Attack Shark, AULA, Bloody, CHERRY, Cooler Master, Corsair, Cosmic Byte, DAREU, Darmoshark, Delux, ELECOM, Endgame Gear, EVGA, Fantech, Finalmouse, G-Wolves, Genesis, Gigabyte, Glorious, HATOR, HAVIT, HECATE, Hitscan, Huawei, HyperX, Inphic, IQUNIX, Keychron, LAMZU, Lemokey, Lenovo, Logitech, MCHOSE, MSI, Ninjutso, NZXT, Pulsar, Pwnage, Rapoo, Razer, Redragon, ROCCAT, Royal Kludge, Scyrox, Sony, Sprime, SteelSeries, Trust, Turtle Beach, VAXEE, VGN, VXE, Waizowl, WLmouse, Xiaomi, Zebronics, ZOWIE |
+| Keyboards | AJAZZ, Akko, Alienware, ASUS, ATK, Attack Shark, AULA, CHERRY, Corsair, DAREU, EWEADN, GANSS, KRUX, Lofree, Logitech, MCHOSE, MelGeek, MSI, NuPhy, Razer, Royal Kludge, SteelSeries, VGN, Weikav, WOB and 8BitDo |
+| Headsets | Alienware, ASTRO, ASUS, Audeze, Corsair, Edifier, ENDORFY, EPOS, FIFINE, Fractal Design, HATOR, HECATE, HyperX, Jabra, JBL, Lenovo, Logitech, Maono, MCHOSE, Poly, Razer, RODE, ROCCAT, Sony, SteelSeries, Turtle Beach, VGN, Yealink |
+| Controllers | 8BitDo, Amazon Luna, ASUS, Beitong, Betop, Flydigi, GameSir, LeadJoy, Legion Go, Nintendo Switch, NVIDIA SHIELD, Sony (by USB; by Bluetooth only while a game uses their full mode), Steam, Xbox (in the four steps Windows reports) |
+
+Not every model of a brand is covered. Brands that share a chip with one of these often work too.
 
 </details>
 
-The receivers are read with publicly documented protocols. **Not every model has been tried with FlowIsland yet.** If yours is missing or wrong, [open an issue](https://github.com/ox1d3x3/flowisland/issues) with the report described below.
+The ways to read them come from [Battery Hub](https://github.com/battery-hub/battery-hub) and other open projects. **Most models have not been tried with FlowIsland itself yet.** If yours is missing or wrong, [open an issue](https://github.com/ox1d3x3/flowisland/issues) with the report described below.
 
 ## Troubleshooting
 
@@ -203,6 +215,10 @@ The receivers are read with publicly documented protocols. **Not every model has
 **Everything pops up twice.** Turn on Do not disturb in Windows.
 
 **A device is missing or shows no level.** Turn it on and use it for a moment, then wait a minute. Close the maker's own software if it is open, as it can hold the device. To see what FlowIsland finds, run `FlowIsland.exe --report` in the program's folder, then open `report.txt` in `%LOCALAPPDATA%\FlowIsland`. It lists product ids, device names, sound devices and whether GitHub can be reached, but no addresses or serial numbers.
+
+**A headset's page says another app is using it.** Headsets talk to one app at a time. Close the maker's app on your phone.
+
+**No weather.** Windows only shares where the PC is if **Location** is on for desktop apps. Or right-click › **Weather** › **Choose a town**.
 
 **The volume of an app is not listed.** Apps appear once they have played sound on the current output.
 
@@ -214,17 +230,24 @@ The receivers are read with publicly documented protocols. **Not every model has
 
 - Buttons inside another app's notification, such as Reply, can't be pressed from here. Windows offers no public way to do that.
 - Clicking a notification opens the app, not always the exact message.
+- AirPods and Beats show their levels only. Windows can't reach their noise control without a special driver.
+- Of the headset controls, only some have been tried on real hardware. Headsets of the same brand can differ.
 - The island shows on the main display only.
 - Windows has no documented way to choose the default sound device. FlowIsland uses the same internal interface as other sound switchers, which a future Windows update could change.
 
 ## Privacy
 
-FlowIsland has no accounts or tracking. Its only network connection is to GitHub, to look for and download updates. It sends nothing about you beyond what any download does, and its version number. Turn off **Install updates automatically** and it connects only when you choose **Check now**. Notifications are kept in memory only. The settings file holds your choices, the ids of devices you unticked, and a count per app of what you open and dismiss. **Forget sorting habits** in the menu clears those counts.
+FlowIsland has no accounts or tracking. It connects to two places:
+
+- **GitHub**, to look for and download updates. It sends nothing about you beyond what any download does, and its version number. Turn off **Install updates automatically** and it connects only when you choose **Check now**.
+- **[Open-Meteo](https://open-meteo.com)**, for the weather. It sends your position rounded to about a kilometre, or the name of the town you type, and nothing else. Untick **Weather** under **Show on the island** and it never connects there.
+
+Notifications are kept in memory only. The settings file holds your choices, the town you picked, the ids of devices you unticked, and a count per app of what you open and dismiss. **Forget sorting habits** in the menu clears those counts.
 
 ## Roadmap
 
 1. Rules per app, quiet hours and priority contacts
-2. A proper settings window, with a warning level for each device
+2. A settings page, themes and your own colours
 3. More than one display, and keyboard shortcuts
 4. Battery history and time left
 
@@ -257,7 +280,7 @@ Bug reports and device reports are welcome in [issues](https://github.com/ox1d3x
 
 ## Credits
 
-Made by [Ox1d3x3](https://github.com/ox1d3x3). Reading wireless batteries builds on the work of [Battery Hub](https://github.com/battery-hub/battery-hub), HeadsetControl, OpenRazer and Solaar; see [NOTICE.md](NOTICE.md).
+Made by [Ox1d3x3](https://github.com/ox1d3x3). Reading wireless batteries builds on the work of [Battery Hub](https://github.com/battery-hub/battery-hub), HeadsetControl, OpenRazer and Solaar, and the headset controls on that of several more; see [NOTICE.md](NOTICE.md). Weather data by [Open-Meteo.com](https://open-meteo.com), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ## Licence
 
