@@ -4,6 +4,7 @@ permissions: {contents: read}
 jobs:
   quick:
     runs-on: windows-latest
+    strategy: {fail-fast: false, matrix: {seed: [7, 8, 11, 23]}}
     steps:
       - uses: actions/checkout@v7
       - run: cargo build --locked --release
@@ -12,24 +13,23 @@ jobs:
           mkdir shots | Out-Null
           python -m pip install --quiet pillow numpy
           python -c "import ctypes; ctypes.windll.user32.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 0)"
-          (Get-Content tools/monkey.py -Raw).Replace('while time.time() < end:', 'while n < int(sys.argv[2]):') | Set-Content replay.py
           $cfg = "$env:LOCALAPPDATA/FlowIsland/settings.json"
-          python tools/keys.py target/release/FlowIsland.exe shots
-          foreach ($n in 138, 158) {
-            Copy-Item $cfg before.json -ErrorAction SilentlyContinue
-            $p = Start-Process target/release/FlowIsland.exe -ArgumentList '--demo --calm --settings --seconds 40' -PassThru
-            python replay.py 7 $n
-            $p.WaitForExit(90000) | Out-Null
-            Write-Output "=== settings after $n"; Get-Content $cfg -Raw
+          mkdir "$env:LOCALAPPDATA/FlowIsland" -Force | Out-Null
+          (Get-Content tools/follow.py -Raw).Replace('time.sleep(0.8)', "time.sleep(0.8)`nfrom PIL import ImageGrab; ImageGrab.grab((0,0,w,400)).save('seen.jpg')") | Set-Content tools/follow2.py
+          foreach ($n in 1..5) {
+            Remove-Item $cfg -ErrorAction SilentlyContinue
             $p = Start-Process target/release/FlowIsland.exe -ArgumentList '--demo --calm --settings --seconds 32' -PassThru
-            python tools/follow.py
+            python tools/monkey.py ${{ matrix.seed }} 22
+            $p.WaitForExit(90000) | Out-Null
+            $was = Get-Content $cfg -Raw
+            $p = Start-Process target/release/FlowIsland.exe -ArgumentList '--demo --calm --settings --seconds 32' -PassThru
+            python tools/follow2.py
+            $r = $LASTEXITCODE
+            $done = $p.HasExited
             $p.WaitForExit(60000) | Out-Null
-            Remove-Item $cfg; if (Test-Path before.json) { Copy-Item before.json $cfg }
+            $j = $was | ConvertFrom-Json
+            Write-Output "=== round $n result $r exited early $done code $($p.ExitCode) idle $($j.idle) after $($j.idle_after) full $($j.minimise_fullscreen) hover $($j.hover) motion $($j.motion) scale $($j.scale_percent) notch $($j.notch) gap $($j.gap) quiet $($j.quiet.now)"
+            if ($r) { Write-Output "SETTINGS $($j | ConvertTo-Json -Compress -Depth 9)"; Write-Output "picture seen $([Convert]::ToBase64String([IO.File]::ReadAllBytes('seen.jpg')))" }
           }
-          Remove-Item $cfg -ErrorAction SilentlyContinue
-          Write-Output '=== clean settings'
-          $p = Start-Process target/release/FlowIsland.exe -ArgumentList '--demo --calm --settings --seconds 32' -PassThru
-          python tools/follow.py
-          $p.WaitForExit(60000) | Out-Null
-          Get-Content "$env:LOCALAPPDATA/FlowIsland/log.txt" -Tail 25
+          Get-Content "$env:LOCALAPPDATA/FlowIsland/log.txt" -Tail 40
           exit 0
