@@ -34,10 +34,13 @@ settings(); r = Run(); print("idle:", r.part(30), "MB, handles, GDI, USER:", r.h
 settings(load=True, load_gpu=True, load_memory=True, load_net=True)
 r = Run(); print("idle with all four readings:", r.part(30), r.holds(), flush=True); r.end()
 settings(); r = Run("--demo", "--calm"); print("with music:", r.part(), r.holds(), flush=True)
+def menu(): u.SetCursorPos(w // 2, 24); time.sleep(0.2); u.mouse_event(8, 0, 0, 0, 0); u.mouse_event(16, 0, 0, 0, 0); time.sleep(0.4)
+for n in (5, 10, 10):
+    for i in range(n): menu(); key(0x1B); time.sleep(0.2)
+    print("menu opened and closed, USER objects by kind:", r.holds(), flush=True)
 bad = 0
 for i in range(30):
-    u.SetCursorPos(w // 2, 24); time.sleep(0.2)
-    u.mouse_event(8, 0, 0, 0, 0); u.mouse_event(16, 0, 0, 0, 0); time.sleep(0.4)
+    menu()
     key(0x28); key(0x0D); time.sleep(0.4)
     h = u.FindWindowW("FlowIslandSettings", None)
     if not h: bad += 1

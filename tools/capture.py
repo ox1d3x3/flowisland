@@ -3,6 +3,7 @@ island and the window's own cross: python capture.py
 A window that keeps the mouse to itself after a click makes everything else of the program look frozen."""
 import ctypes, sys, time
 from ctypes import wintypes
+from PIL import ImageGrab
 
 u, g = ctypes.windll.user32, ctypes.windll.gdi32
 u.SetProcessDPIAware()
@@ -44,13 +45,12 @@ u.SetCursorPos(w // 2, u.GetSystemMetrics(1) - 5); time.sleep(1.5)
 click(*at(500, 560))
 # Held by its title bar the window moves, and the island goes on dancing to the music.
 f, m = wintypes.RECT(), wintypes.RECT(); u.GetWindowRect(H(wnd), ctypes.byref(f))
-sy = 18
-def island(): return [g.GetPixel(screen, w // 2 + dx, dy) for dx in range(60, 150, 2) for dy in (sy, sy + 4)]
+def island(): return ImageGrab.grab((w // 2 - 200, 8, w // 2 + 200, 48)).tobytes()
 u.SetCursorPos(f.left + 200, f.top + 14); time.sleep(0.2)
 u.mouse_event(2, 0, 0, 0, 0); time.sleep(0.1)
 seen = set()
 for i in range(25):
-    u.SetCursorPos(f.left + 200 + i * 2, f.top + 14 + i); time.sleep(0.06); seen.add(tuple(island()))
+    u.SetCursorPos(f.left + 200 + i * 2, f.top + 14 + i); time.sleep(0.06); seen.add(island())
 u.GetWindowRect(H(wnd), ctypes.byref(m))
 u.mouse_event(4, 0, 0, 0, 0); time.sleep(0.3)
 check(f"the title bar moves the window, by {m.left - f.left},{m.top - f.top}", abs(m.left - f.left - 48) < 4 and abs(m.top - f.top - 24) < 4)
@@ -59,5 +59,5 @@ check("letting go of the title bar lets go of the mouse", not holder(wnd))
 f = wintypes.RECT(); u.GetWindowRect(H(wnd), ctypes.byref(f))
 click(f.right - 25 * k, f.top + 16 * k)
 time.sleep(1)
-check("the cross closes the window", not find("FlowIslandSettings"))
+check("the cross closes the window", find("FlowIslandWindow") and not find("FlowIslandSettings"))
 sys.exit(len(bad))

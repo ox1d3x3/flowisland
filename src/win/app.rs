@@ -2,7 +2,7 @@
 use super::gfx::{Gfx, Rect};
 use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{ask, audio, clock, devices, downloads, film, headset, keep, media, notify, now, pages, sensors, settings, shelf, shell, stats, system, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
+use super::{ask, audio, clock, devices, downloads, film, headset, keep, media, notify, now, pages, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
 use crate::core::audio::{Audio, Channel, Level, Profile, MAX_PROFILES};
 use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
@@ -175,6 +175,8 @@ struct App {
     ui: Option<Ui>,
     /// A question is on the screen.
     asking: bool,
+    /// A report is being written.
+    reporting: bool,
     /// Shortcuts Windows was asked for, and those it refused.
     keys: BTreeMap<Hotkey, Combo>,
     taken: BTreeSet<Hotkey>,
@@ -250,6 +252,8 @@ struct App {
     shown: bool,
     /// The display is on. While it is off nobody sees a movement.
     lit: bool,
+    /// When the detailed log last said how things stand.
+    told: f64,
     dirty: bool,
     /// The last picture whose colour was worked out, and the colour.
     tint: RefCell<Option<(std::sync::Arc<Image>, Option<Rgb>)>>,
@@ -393,7 +397,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -401,7 +405,7 @@ impl App {
             vol: Spring::new(0.0, 0.22, 0.0), beat: f32::NAN, peak: Default::default(), metering: false, ghost: (0.0, Rect::default()), side: 0.0, turned: 0.0, animate: shell::animations(),
             windows_light, panel: None, sliding: None, mode: Mode::Idle, page: Page::Home, accent, accent_to: accent, system_accent: accent, pointer: None, left_at: 0.0, rests: None, fahrenheit: uses_fahrenheit(),
             active_at: now(), press: None, clock, date, battery: system::battery(), output: None, volume: None, full: false, foreground: 0,
-            shift: (0, 0), shift_at: now(), shown: false, lit: true, tint: Default::default(), dirty: true, tick_ms: 0, bars_on: false, place: Default::default(), region: Default::default(), pace: Pace::new(refresh_rate(monitor)), hz: refresh_rate(monitor), demo, cfg,
+            shift: (0, 0), shift_at: now(), shown: false, lit: true, told: 0.0, tint: Default::default(), dirty: true, tick_ms: 0, bars_on: false, place: Default::default(), region: Default::default(), pace: Pace::new(refresh_rate(monitor)), hz: refresh_rate(monitor), demo, cfg,
         };
         app.feel();
         Ok(app)
@@ -428,12 +432,66 @@ impl App {
         self.hits.iter().rev().find(|h| h.r.has(p))
     }
 
+    /// What came in, for the detailed log.
+    fn trace(&self, e: &Ev) {
+        use settings::Ev as P;
+        let at = |x: &f32, y: &f32| format!("{x:.0},{y:.0}");
+        trace::note(|| match e {
+            Ev::Move(..) | Ev::Tick | Ev::Wake | Ev::Panel(P::Move(..) | P::Paint | P::Char(_)) => String::new(),
+            Ev::Down(x, y) => format!("island: pressed {} on {}", at(x, y), self.hit((x / self.g.scale, y / self.g.scale)).map_or("nothing".into(), |h| trace::kind(&h.act))),
+            Ev::Up(x, y) => format!("island: let go {}", at(x, y)),
+            Ev::Leave => "island: pointer left".into(),
+            Ev::LostCapture => "island: mouse given back".into(),
+            Ev::Wheel(d, _) => format!("island: wheel {d:.1}"),
+            Ev::Middle => "island: middle button".into(),
+            Ev::Menu => "island: menu".into(),
+            Ev::Deadline => "time is up".into(),
+            Ev::Display => "display or settings of Windows changed".into(),
+            Ev::Colour => "colour of Windows changed".into(),
+            Ev::Hardware => "hardware changed".into(),
+            Ev::Woke => "PC woke up".into(),
+            Ev::Lit(on) => format!("display on: {on}"),
+            Ev::Taskbar => "taskbar started".into(),
+            Ev::Hotkey(i) => format!("shortcut {i}"),
+            Ev::Panel(P::Down(x, y)) => format!("settings: pressed {}", at(x, y)),
+            Ev::Panel(P::Up(x, y)) => format!("settings: let go {}", at(x, y)),
+            Ev::Panel(P::Leave) => "settings: pointer left".into(),
+            Ev::Panel(P::LostCapture) => "settings: mouse given back".into(),
+            Ev::Panel(P::Wheel(d)) => format!("settings: wheel {d:.1}"),
+            Ev::Panel(P::Key(..)) => "settings: a key".into(),
+            Ev::Panel(P::Dpi(_)) => "settings: new scaling".into(),
+            Ev::Panel(P::Close) => "settings: close".into(),
+        });
+    }
+
+    /// Every ten seconds, how things stand, and at once if the mouse is held for nothing.
+    fn check(&mut self, t: f64) {
+        unsafe {
+            // Tied to one window with no button down, the mouse would be lost to everything else.
+            let held = GetCapture();
+            let down = [VK_LBUTTON, VK_RBUTTON].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0);
+            if !held.is_invalid() && !down {
+                watch::write(&format!("the mouse was held by {} with no button down", if held == self.hwnd { "the island" } else { "the settings" }));
+                let _ = ReleaseCapture();
+            }
+        }
+        if trace::on() && t - self.told > 10.0 {
+            self.told = t;
+            let (m, n) = shell::holds();
+            trace::note(|| format!(
+                "state: {:?}, page {:?}, size {:.0}x{:.0}, visible {:.2}, pointer {}, pressed {}, settings {}, full screen {}, display on {}, bars {}, {:.0} Hz, scale {:.2}, {} notifications, memory {m} MB, handles {n}",
+                self.mode, self.page, self.w.pos, self.h.pos, self.alpha.pos, self.pointer.is_some(), self.press.is_some(), self.panel.is_some(), self.full, self.lit, self.bars_on, self.hz, self.g.scale, self.st.notices.len()
+            ));
+        }
+    }
+
     fn wake_up(&mut self) {
         self.active_at = now();
         self.dirty = true;
     }
 
     fn on(&mut self, e: Ev) {
+        self.trace(&e);
         let s = self.g.scale;
         match e {
             Ev::Move(x, y) => {
@@ -600,6 +658,7 @@ impl App {
 
     fn msg(&mut self, m: Msg) {
         let t = now();
+        trace::note(|| format!("news: {}", m.name()));
         match m {
             Msg::Notices(list) => {
                 self.hush();
@@ -636,6 +695,10 @@ impl App {
                     self.st.show_hud(Hud::Volume { level: l.at, muted: l.muted }, t);
                     self.active_at = t;
                 }
+            }
+            Msg::Reported => {
+                self.reporting = false;
+                self.say("Look through the report, then add it to the page in your browser");
             }
             Msg::Menu(n) => {
                 self.left_at = t;
@@ -729,8 +792,7 @@ impl App {
                         self.save = true;
                         self.st.weather = None;
                     }
-                    News::NoSuchPlace(name) => {
-                        shell::log(&format!("weather: no place called {name:?}"));
+                    News::NoSuchPlace(_) => {
                         self.st.weather = None;
                         self.st.no_weather = Some("There is no town by that name. Try the nearest larger one, or its English name.");
                     }
@@ -997,6 +1059,7 @@ impl App {
 
     fn act(&mut self, a: Act) {
         let t = now();
+        trace::note(|| format!("does {}", trace::kind(&a)));
         match a {
             Act::Toggle => {
                 if self.st.welcome {
@@ -1239,6 +1302,7 @@ impl App {
         if quiet && self.cfg.auto_update && matches!(self.update, Some(UpdateNews::Ready(_))) {
             self.quit(Leave::Restart);
         }
+        self.check(t);
         self.note_batteries(t);
         if std::mem::take(&mut self.save) {
             keep::write(self.path.clone(), self.cfg.text());
@@ -1408,6 +1472,7 @@ impl App {
             self.slide.snap(0.0);
             self.sliding = None;
             self.active_at = t;
+            trace::note(|| format!("now {mode:?}, page {:?}", self.page));
             self.mode = mode;
         }
         self.content.target = 1.0;
@@ -1780,6 +1845,10 @@ impl App {
 
     /// Does what the menu or the settings window asked for.
     fn change(&mut self, d: Do) {
+        trace::note(|| match &d {
+            Do::Flag(_) | Do::Turn(..) | Do::Notch(_) | Do::Motion(_) | Do::Idle(_) | Do::Load(_) | Do::Solid(_) | Do::Source(_) | Do::Look(_) => format!("setting {d:?}"),
+            _ => format!("setting {}", trace::kind(&d)),
+        });
         let before = self.cfg.clone();
         let fahrenheit = self.fahrenheit();
         let mix = settings::mix_now(&self.cfg, self.back, self.accent);
@@ -1811,6 +1880,7 @@ impl App {
                     Flag::Shelf => &mut c.shelf_on,
                     Flag::Downloads => &mut c.downloads,
                     Flag::AutoUpdate => &mut c.auto_update,
+                    Flag::Detailed => &mut c.detailed_log,
                     Flag::Schedule => &mut c.quiet.schedule,
                     Flag::QuietCalls => &mut c.quiet.calls,
                     Flag::QuietCodes => &mut c.quiet.codes,
@@ -1916,6 +1986,18 @@ impl App {
                 c.reset();
                 self.say("Everything is as it was at first");
             }
+            Do::Report => {
+                if let Some(ui) = self.ui.clone().filter(|_| !std::mem::replace(&mut self.reporting, true)) {
+                    let c = c.clone();
+                    self.say("Writing the report\u{2026}");
+                    std::thread::spawn(move || {
+                        for_sending(&c);
+                        ui.send(Msg::Reported);
+                    });
+                }
+                return;
+            }
+            Do::Folder => return shell::open(shell::data_dir().to_string_lossy().into_owned()),
             Do::Check => {
                 if let Some(t) = &self.updates {
                     let _ = t.send(update::Cmd::CheckNow);
@@ -1957,6 +2039,7 @@ impl App {
                 self.st.sensors.sync(self.in_use.clone(), now());
             }
         }
+        trace::set(c.detailed_log);
         if c.auto_update != before.auto_update {
             if let Some(t) = &self.updates {
                 let _ = t.send(update::Cmd::Auto(c.auto_update));
@@ -2005,7 +2088,9 @@ fn track(m: HMENU, p: POINT) -> usize {
         let before = GetForegroundWindow();
         let _ = SetForegroundWindow(owner);
         let r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, None, owner, None);
-        let _ = DestroyMenu(m);
+        if let Err(e) = DestroyMenu(m) {
+            shell::log(&format!("menu: {e}"));
+        }
         // Hand the keyboard back to whatever the user was working in.
         if !before.is_invalid() && GetForegroundWindow() == owner {
             let _ = SetForegroundWindow(before);
@@ -2208,6 +2293,7 @@ pub fn run() -> Result<()> {
     let demo = args.iter().any(|a| a == "--demo");
     let path = shell::data_dir().join("settings.json");
     let cfg = Config::load(&path);
+    trace::set(cfg.detailed_log);
     let scale = display_for(&cfg.display).2 * cfg.scale_percent as f32 / 100.0;
     let mut g = Gfx::new(CANVAS_W, CANVAS_H, scale, !args.iter().any(|a| a == "--memory"))?;
     let mut hwnd = window(w!("FlowIslandWindow"), g.direct())?;
@@ -2443,11 +2529,40 @@ impl Film {
     }
 }
 
+/// A report without personal details, shown to the user beside a page where it can be sent. Nothing leaves this PC by itself.
+fn for_sending(cfg: &Config) {
+    let who: Vec<String> = ["USERNAME", "COMPUTERNAME"].iter().filter_map(|n| std::env::var(n).ok()).collect();
+    let mut s = String::from("This is for FlowIsland's public page of problems. Towns, people, files and app names are left out. Look through it before you send it.\n\n");
+    s += &report_text(cfg);
+    s += &format!("\nSettings\n{}\n", crate::core::privacy::settings(cfg));
+    for (title, p) in [("Log", shell::data_dir().join("log.txt"))].into_iter().chain(keep::trace_files().map(|p| ("Detailed log", p))) {
+        let b = std::fs::read(p).unwrap_or_default();
+        s += &format!("\n{title}\n{}\n", String::from_utf8_lossy(&b[b.len().saturating_sub(1 << 20)..]));
+    }
+    let p = shell::data_dir().join("FlowIsland report.txt");
+    match crate::core::files::write(&p, &crate::core::privacy::clean(&s, &crate::core::privacy::secrets(cfg, &who))) {
+        Ok(()) => {
+            shell::reveal(p);
+            shell::open(format!("https://github.com/ox1d3x3/flowisland/issues/new?body=What%20happened%3A%0A%0A%0AWhat%20I%20did%20just%20before%3A%0A%0A%0ADrag%20%22FlowIsland%20report.txt%22%20here%3A%0A%0A%0AVersion%20{}", update::VERSION));
+        }
+        Err(e) => shell::log(&format!("could not write the report: {e}")),
+    }
+}
+
 /// Writes what the app can see to `report.txt` beside the settings, for bug reports.
 fn report() -> Result<()> {
+    let s = report_text(&Config::load(&shell::data_dir().join("settings.json")));
+    let p = shell::data_dir().join("report.txt");
+    let _ = std::fs::create_dir_all(shell::data_dir());
+    if let Err(e) = std::fs::write(&p, s) {
+        shell::log(&format!("could not write the report: {e}"));
+    }
+    Ok(())
+}
+
+fn report_text(cfg: &Config) -> String {
     let (tx, rx) = channel();
     let (sound, _) = audio::start(Ui { tx, hwnd: 0 });
-    let cfg = Config::load(&shell::data_dir().join("settings.json"));
     let mut s = format!(
         "FlowIsland {}\nThis PC's battery {:?}\nOn the island {}, read wireless devices {}, left off {}\n{}",
         env!("CARGO_PKG_VERSION"), system::battery(), cfg.island_batteries, cfg.devices, cfg.hidden_devices.len(), devices::report()
@@ -2469,12 +2584,7 @@ fn report() -> Result<()> {
     if cfg.weather {
         s += &format!("Weather service {}\n", weather::check());
     }
-    let p = shell::data_dir().join("report.txt");
-    let _ = std::fs::create_dir_all(shell::data_dir());
-    if let Err(e) = std::fs::write(&p, s) {
-        shell::log(&format!("could not write the report: {e}"));
-    }
-    Ok(())
+    s
 }
 
 /// Development aid: plays a short story on the real island and writes every picture, for the

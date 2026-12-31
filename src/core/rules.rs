@@ -38,6 +38,9 @@ const MAX_APPS: usize = 60;
 pub struct Apps(BTreeMap<String, AppRule>);
 
 impl Apps {
+    pub fn count(&self) -> usize {
+        self.0.len()
+    }
     pub fn rule(&self, id: &str) -> Rule {
         self.0.get(id).map_or(Rule::Smart, |a| a.rule)
     }

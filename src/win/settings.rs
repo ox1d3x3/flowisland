@@ -86,6 +86,7 @@ pub enum Flag {
     Downloads,
     Shelf,
     AutoUpdate,
+    Detailed,
     QuietNow,
     Schedule,
     QuietCalls,
@@ -163,6 +164,9 @@ pub enum Do {
     ForgetBatteries,
     Reset,
     Check,
+    /// Write a report that can be sent.
+    Report,
+    Folder,
     Update,
     Link(&'static str),
     Close,
@@ -982,6 +986,11 @@ impl Pen<'_> {
                     row("Corners when open", "", Ctl::Dial(Dial::Corners)),
                     row("OLED pixel shift", "Moves a pixel now and then, against burn-in", flag(c.pixel_shift, Flag::PixelShift)),
                 ]);
+                self.head(y, "When something goes wrong");
+                self.card(y, vec![
+                    row("Detailed log", "For finding faults. Switch it on, let it go wrong again, then make a report", flag(c.detailed_log, Flag::Detailed)),
+                    row("Report a problem", "Leaves out names, towns and files. You see it before it is sent", Ctl::Buttons(vec![("Make a report".into(), Do::Report), ("Open folder".into(), Do::Folder)])),
+                ]);
                 self.head(y, "Start over");
                 let s = if self.s.armed { "Click again to reset" } else { "Reset settings" };
                 self.card(y, vec![row("Everything as it was at first", "Keeps your colours, town, rules, sound profiles and what sorting learned", Ctl::Buttons(vec![(s.into(), Do::Reset)]))]);
@@ -1000,7 +1009,7 @@ impl Pen<'_> {
                 self.card(y, vec![
                     row("What's new", "", Ctl::Buttons(vec![("Open".into(), Do::Link(NEWS))])),
                     row("Source code", "Free and open, under the MIT licence", Ctl::Buttons(vec![("Open".into(), Do::Link("https://github.com/ox1d3x3/flowisland"))])),
-                    row("Something wrong?", "", Ctl::Buttons(vec![("Report it".into(), Do::Link("https://github.com/ox1d3x3/flowisland/issues"))])),
+                    row("Something wrong?", "Leaves out names, towns and files. You see it before it is sent", Ctl::Buttons(vec![("Make a report".into(), Do::Report)])),
                 ]);
             }
         }
