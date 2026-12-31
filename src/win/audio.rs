@@ -147,9 +147,17 @@ pub fn start(ui: Ui) -> (Sender<Cmd>, Peak) {
     let me = tx.clone();
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let en: IMMDeviceEnumerator = match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
-            Ok(e) => e,
-            Err(e) => return super::shell::log(&format!("sound controls unavailable: {e}")),
+        let mut told = false;
+        let en: IMMDeviceEnumerator = loop {
+            match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
+                Ok(e) => break e,
+                Err(e) => {
+                    if !std::mem::replace(&mut told, true) {
+                        super::log(&format!("sound controls unavailable: {e}"));
+                    }
+                    std::thread::sleep(Duration::from_secs(10));
+                }
+            }
         };
         let watch: IMMNotificationClient = OnDevice(me).into();
         let _ = en.RegisterEndpointNotificationCallback(&watch);

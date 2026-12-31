@@ -1,7 +1,8 @@
 //! How device batteries went, and from that how long they will still last.
 use super::device::{Device, Link};
+use super::files;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{collections::BTreeMap, io, path::Path};
 
 /// What is kept, in seconds.
 const KEEP: i64 = 30 * DAY;
@@ -110,13 +111,15 @@ pub struct History {
 
 impl History {
     pub fn load(path: &Path) -> Self {
-        fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+        files::read(path).unwrap_or_default()
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let tmp = path.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_string(self)?)?;
-        fs::rename(tmp, path)
+        files::write(path, &self.text())
+    }
+
+    pub fn text(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
     }
 
     /// Takes a reading of every device, at `t` in Unix seconds.

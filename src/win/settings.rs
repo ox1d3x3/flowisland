@@ -10,8 +10,10 @@ use crate::core::keys::{Combo, Hotkey};
 use crate::core::rules::{clock, Rule, MAX_PEOPLE};
 use crate::core::spring::Spring;
 use crate::core::state::{Island, Mode};
+use crate::core::stats::Load;
 use crate::core::theme::{Hex, Mix, Palette, Rgb, THEMES};
 use crate::core::update::UpdateNews;
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use windows::core::{w, Result, BOOL};
@@ -70,7 +72,6 @@ pub enum Flag {
     Date,
     Weather,
     Batteries,
-    Load,
     Hover,
     Fullscreen,
     Startup,
@@ -85,6 +86,7 @@ pub enum Flag {
     Downloads,
     Shelf,
     AutoUpdate,
+    Detailed,
     QuietNow,
     Schedule,
     QuietCalls,
@@ -134,6 +136,8 @@ pub enum Do {
     Solid(bool),
     Idle(IdleMode),
     Motion(Motion),
+    /// Keep this on the closed island, or not.
+    Load(Load),
     Fahrenheit(bool),
     Display(String),
     Device(String),
@@ -160,6 +164,9 @@ pub enum Do {
     ForgetBatteries,
     Reset,
     Check,
+    /// Write a report that can be sent.
+    Report,
+    Folder,
     Update,
     Link(&'static str),
     Close,
@@ -181,17 +188,65 @@ pub enum Ev {
     Close,
 }
 
+thread_local! {
+    /// Where the window is held while it is moved, from its corner.
+    static HELD: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+    /// The button in the title bar that is pressed.
+    static BUTTON: Cell<u32> = const { Cell::new(0) };
+}
+
 /// A shortcut is being typed, so keys with Alt are not for the window's menu.
 static RECORDING: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let xy = || ((lp.0 & 0xffff) as i16 as f32, (lp.0 >> 16 & 0xffff) as i16 as f32);
     let e = match m {
+        // Windows would keep this thread to itself while a finger is on the title bar, and the
+        // island would stand still. So moving and closing are done here.
+        WM_NCLBUTTONDOWN if [HTCAPTION, HTCLOSE, HTMINBUTTON].contains(&(wp.0 as u32)) => {
+            BUTTON.set(wp.0 as u32);
+            let (mut p, mut r) = (POINT::default(), RECT::default());
+            if wp.0 as u32 == HTCAPTION && GetCursorPos(&mut p).and_then(|_| GetWindowRect(h, &mut r)).is_ok() {
+                HELD.set(Some((p.x - r.left, p.y - r.top)));
+                SetCapture(h);
+            }
+            return LRESULT(0);
+        }
+        WM_NCLBUTTONUP if BUTTON.replace(0) == wp.0 as u32 => match wp.0 as u32 {
+            HTCLOSE => Ev::Close,
+            HTMINBUTTON => {
+                let _ = ShowWindow(h, SW_MINIMIZE);
+                return LRESULT(0);
+            }
+            _ => return LRESULT(0),
+        },
+        WM_MOUSEMOVE if HELD.get().is_some() => {
+            let mut p = POINT::default();
+            if let (Some((x, y)), Ok(())) = (HELD.get(), GetCursorPos(&mut p)) {
+                let _ = SetWindowPos(h, None, p.x - x, p.y - y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP if HELD.take().is_some() => {
+            let _ = ReleaseCapture();
+            return LRESULT(0);
+        }
         WM_MOUSEMOVE => Ev::Move(xy().0, xy().1),
         WM_MOUSELEAVE => Ev::Leave,
-        WM_LBUTTONDOWN => Ev::Down(xy().0, xy().1),
-        WM_LBUTTONUP => Ev::Up(xy().0, xy().1),
-        WM_CAPTURECHANGED => Ev::LostCapture,
+        // Here and not once the event is looked at, so that every press lets go of the mouse again.
+        WM_LBUTTONDOWN => {
+            SetCapture(h);
+            Ev::Down(xy().0, xy().1)
+        }
+        WM_LBUTTONUP => {
+            super::app::push(super::app::Ev::Panel(Ev::Up(xy().0, xy().1)));
+            let _ = ReleaseCapture();
+            return LRESULT(0);
+        }
+        WM_CAPTURECHANGED => {
+            HELD.set(None);
+            Ev::LostCapture
+        }
         WM_MOUSEWHEEL => Ev::Wheel((wp.0 >> 16 & 0xffff) as i16 as f32 / 120.0),
         WM_SYSCHAR if wp.0 != 32 => return LRESULT(0),
         _ if m == WM_KEYDOWN || m == WM_SYSKEYDOWN && RECORDING.load(Relaxed) => {
@@ -442,12 +497,10 @@ impl Panel {
                     s.armed = false;
                 }
                 s.press = hit;
-                unsafe { SetCapture(self.hwnd); }
                 return s.drag(p);
             }
             Ev::Up(x, y) => {
                 let a = s.press.take()?;
-                unsafe { let _ = ReleaseCapture(); }
                 if s.hit((x / k, y / k)).as_ref() != Some(&a) {
                     return None;
                 }
@@ -520,6 +573,9 @@ impl Panel {
         if ok.is_ok() && !self.hwnd.is_invalid() {
             self.dirty |= self.g.paint(self.hwnd).is_err();
             self.dress(base, i.tone > 0.5);
+        }
+        if self.dirty && !self.hwnd.is_invalid() {
+            std::thread::sleep(std::time::Duration::from_millis(100)); // The graphics card is starting over.
         }
     }
 
@@ -761,7 +817,7 @@ impl Pen<'_> {
                     row("Date", "", flag(c.date, Flag::Date)),
                     row("Weather", "", flag(c.weather, Flag::Weather)),
                     row("Batteries", "Choose which ones under Devices", flag(c.island_batteries, Flag::Batteries)),
-                    row("Processor load", "A click shows graphics, memory, network and disk, too", flag(c.load, Flag::Load)),
+                    row("System load", "Any of these. A click shows the last minute", Ctl::Pick(Load::ALL.iter().map(|(s, l)| (s.to_string(), c.loads().any(|x| x == *l), Do::Load(*l))).collect())),
                 ]);
                 self.head(y, "File shelf");
                 self.card(y, vec![row("Drop files on the island", "They stay where they are, but are at hand to drag anywhere", flag(c.shelf_on, Flag::Shelf))]);
@@ -930,6 +986,11 @@ impl Pen<'_> {
                     row("Corners when open", "", Ctl::Dial(Dial::Corners)),
                     row("OLED pixel shift", "Moves a pixel now and then, against burn-in", flag(c.pixel_shift, Flag::PixelShift)),
                 ]);
+                self.head(y, "When something goes wrong");
+                self.card(y, vec![
+                    row("Detailed log", "For finding faults. Switch it on, let it go wrong again, then make a report", flag(c.detailed_log, Flag::Detailed)),
+                    row("Report a problem", "Leaves out names, towns and files. You see it before it is sent", Ctl::Buttons(vec![("Make a report".into(), Do::Report), ("Open folder".into(), Do::Folder)])),
+                ]);
                 self.head(y, "Start over");
                 let s = if self.s.armed { "Click again to reset" } else { "Reset settings" };
                 self.card(y, vec![row("Everything as it was at first", "Keeps your colours, town, rules, sound profiles and what sorting learned", Ctl::Buttons(vec![(s.into(), Do::Reset)]))]);
@@ -948,7 +1009,7 @@ impl Pen<'_> {
                 self.card(y, vec![
                     row("What's new", "", Ctl::Buttons(vec![("Open".into(), Do::Link(NEWS))])),
                     row("Source code", "Free and open, under the MIT licence", Ctl::Buttons(vec![("Open".into(), Do::Link("https://github.com/ox1d3x3/flowisland"))])),
-                    row("Something wrong?", "", Ctl::Buttons(vec![("Report it".into(), Do::Link("https://github.com/ox1d3x3/flowisland/issues"))])),
+                    row("Something wrong?", "Leaves out names, towns and files. You see it before it is sent", Ctl::Buttons(vec![("Make a report".into(), Do::Report)])),
                 ]);
             }
         }

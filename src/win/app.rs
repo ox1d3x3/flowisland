@@ -2,7 +2,7 @@
 use super::gfx::{Gfx, Rect};
 use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{ask, audio, clock, devices, downloads, film, headset, media, notify, now, pages, sensors, settings, shelf, shell, stats, system, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
+use super::{ask, audio, clock, devices, downloads, film, headset, keep, media, notify, now, pages, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
 use crate::core::audio::{Audio, Channel, Level, Profile, MAX_PROFILES};
 use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
@@ -17,8 +17,8 @@ use crate::core::rules::{Rule, MAX_PEOPLE};
 use crate::core::sensors::Use;
 use crate::core::shelf::{add, items, Item};
 use crate::core::spring::Spring;
-use crate::core::stats::Reading;
-use crate::core::state::{DeviceNews, Hud, Island, Media, Mode, Page, Raw};
+use crate::core::stats::{Load, Reading};
+use crate::core::state::{DeviceNews, Hud, Image, Island, Media, Mode, Page, Raw};
 use crate::core::theme::{dominant, Hex, Mix, Palette, Rgb, DEFAULT_ACCENT, THEMES};
 use crate::core::update::{UpdateNews, RELEASES};
 use crate::core::weather::{Day, Hour, Weather};
@@ -32,7 +32,9 @@ use windows::Win32::Globalization::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT, SND_SYSTEM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
 use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::*;
@@ -63,6 +65,8 @@ pub enum Ev {
     Deadline,
     Display,
     Wake,
+    /// The display went on or off.
+    Lit(bool),
     Taskbar,
     Colour,
     Hardware,
@@ -88,8 +92,16 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match m {
         WM_MOUSEMOVE => push(Ev::Move(xy().0, xy().1)),
         WM_MOUSELEAVE => push(Ev::Leave),
-        WM_LBUTTONDOWN => push(Ev::Down(xy().0, xy().1)),
-        WM_LBUTTONUP => push(Ev::Up(xy().0, xy().1)),
+        // At once, and whatever was pressed: a button let go before the event is looked at must not
+        // leave the mouse tied to this window, or the rest of the program seems frozen.
+        WM_LBUTTONDOWN => {
+            unsafe { SetCapture(h) };
+            push(Ev::Down(xy().0, xy().1));
+        }
+        WM_LBUTTONUP => {
+            push(Ev::Up(xy().0, xy().1)); // Before the news of the lost capture, which ends a press.
+            unsafe { let _ = ReleaseCapture(); }
+        }
         WM_CAPTURECHANGED => push(Ev::LostCapture),
         WM_RBUTTONUP => push(Ev::Menu),
         WM_MOUSEWHEEL => push(Ev::Wheel((wp.0 >> 16 & 0xffff) as i16 as f32 / 120.0, wp.0 & 4 != 0)),
@@ -99,6 +111,12 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_TRAY if matches!(lp.0 as u32, WM_RBUTTONUP | WM_LBUTTONUP | WM_CONTEXTMENU) => push(Ev::Menu),
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => push(Ev::Display),
         WM_DWMCOLORIZATIONCOLORCHANGED => push(Ev::Colour),
+        WM_POWERBROADCAST if wp.0 as u32 == PBT_POWERSETTINGCHANGE => {
+            let s = unsafe { &*(lp.0 as *const POWERBROADCAST_SETTING) };
+            if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
+                push(Ev::Lit(s.Data[0] != 0));
+            }
+        }
         WM_POWERBROADCAST => { push(Ev::Tick); push(Ev::Woke) }
         WM_DEVICECHANGE => { push(Ev::Hardware); return LRESULT(1) }
         WM_WAKE => push(Ev::Wake),
@@ -157,6 +175,8 @@ struct App {
     ui: Option<Ui>,
     /// A question is on the screen.
     asking: bool,
+    /// A report is being written.
+    reporting: bool,
     /// Shortcuts Windows was asked for, and those it refused.
     keys: BTreeMap<Hotkey, Combo>,
     taken: BTreeSet<Hotkey>,
@@ -230,7 +250,13 @@ struct App {
     shift: (i32, i32),
     shift_at: f64,
     shown: bool,
+    /// The display is on. While it is off nobody sees a movement.
+    lit: bool,
+    /// When the detailed log last said how things stand.
+    told: f64,
     dirty: bool,
+    /// The last picture whose colour was worked out, and the colour.
+    tint: RefCell<Option<(std::sync::Arc<Image>, Option<Rgb>)>>,
     tick_ms: u32,
     /// Bars that dance to the music are on show.
     bars_on: bool,
@@ -371,7 +397,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, stats: None, want: stats::Want::Nothing, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -379,7 +405,7 @@ impl App {
             vol: Spring::new(0.0, 0.22, 0.0), beat: f32::NAN, peak: Default::default(), metering: false, ghost: (0.0, Rect::default()), side: 0.0, turned: 0.0, animate: shell::animations(),
             windows_light, panel: None, sliding: None, mode: Mode::Idle, page: Page::Home, accent, accent_to: accent, system_accent: accent, pointer: None, left_at: 0.0, rests: None, fahrenheit: uses_fahrenheit(),
             active_at: now(), press: None, clock, date, battery: system::battery(), output: None, volume: None, full: false, foreground: 0,
-            shift: (0, 0), shift_at: now(), shown: false, dirty: true, tick_ms: 0, bars_on: false, place: Default::default(), region: Default::default(), pace: Pace::new(refresh_rate(monitor)), hz: refresh_rate(monitor), demo, cfg,
+            shift: (0, 0), shift_at: now(), shown: false, lit: true, told: 0.0, tint: Default::default(), dirty: true, tick_ms: 0, bars_on: false, place: Default::default(), region: Default::default(), pace: Pace::new(refresh_rate(monitor)), hz: refresh_rate(monitor), demo, cfg,
         };
         app.feel();
         Ok(app)
@@ -406,12 +432,66 @@ impl App {
         self.hits.iter().rev().find(|h| h.r.has(p))
     }
 
+    /// What came in, for the detailed log.
+    fn trace(&self, e: &Ev) {
+        use settings::Ev as P;
+        let at = |x: &f32, y: &f32| format!("{x:.0},{y:.0}");
+        trace::note(|| match e {
+            Ev::Move(..) | Ev::Tick | Ev::Wake | Ev::Panel(P::Move(..) | P::Paint | P::Char(_)) => String::new(),
+            Ev::Down(x, y) => format!("island: pressed {} on {}", at(x, y), self.hit((x / self.g.scale, y / self.g.scale)).map_or("nothing".into(), |h| trace::kind(&h.act))),
+            Ev::Up(x, y) => format!("island: let go {}", at(x, y)),
+            Ev::Leave => "island: pointer left".into(),
+            Ev::LostCapture => "island: mouse given back".into(),
+            Ev::Wheel(d, _) => format!("island: wheel {d:.1}"),
+            Ev::Middle => "island: middle button".into(),
+            Ev::Menu => "island: menu".into(),
+            Ev::Deadline => "time is up".into(),
+            Ev::Display => "display or settings of Windows changed".into(),
+            Ev::Colour => "colour of Windows changed".into(),
+            Ev::Hardware => "hardware changed".into(),
+            Ev::Woke => "PC woke up".into(),
+            Ev::Lit(on) => format!("display on: {on}"),
+            Ev::Taskbar => "taskbar started".into(),
+            Ev::Hotkey(i) => format!("shortcut {i}"),
+            Ev::Panel(P::Down(x, y)) => format!("settings: pressed {}", at(x, y)),
+            Ev::Panel(P::Up(x, y)) => format!("settings: let go {}", at(x, y)),
+            Ev::Panel(P::Leave) => "settings: pointer left".into(),
+            Ev::Panel(P::LostCapture) => "settings: mouse given back".into(),
+            Ev::Panel(P::Wheel(d)) => format!("settings: wheel {d:.1}"),
+            Ev::Panel(P::Key(..)) => "settings: a key".into(),
+            Ev::Panel(P::Dpi(_)) => "settings: new scaling".into(),
+            Ev::Panel(P::Close) => "settings: close".into(),
+        });
+    }
+
+    /// Every ten seconds, how things stand, and at once if the mouse is held for nothing.
+    fn check(&mut self, t: f64) {
+        unsafe {
+            // Tied to one window with no button down, the mouse would be lost to everything else.
+            let held = GetCapture();
+            let down = [VK_LBUTTON, VK_RBUTTON].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0);
+            if !held.is_invalid() && !down {
+                watch::write(&format!("the mouse was held by {} with no button down", if held == self.hwnd { "the island" } else { "the settings" }));
+                let _ = ReleaseCapture();
+            }
+        }
+        if trace::on() && t - self.told > 10.0 {
+            self.told = t;
+            let (m, n) = shell::holds();
+            trace::note(|| format!(
+                "state: {:?}, page {:?}, size {:.0}x{:.0}, visible {:.2}, pointer {}, pressed {}, settings {}, full screen {}, display on {}, bars {}, {:.0} Hz, scale {:.2}, {} notifications, memory {m} MB, handles {n}",
+                self.mode, self.page, self.w.pos, self.h.pos, self.alpha.pos, self.pointer.is_some(), self.press.is_some(), self.panel.is_some(), self.full, self.lit, self.bars_on, self.hz, self.g.scale, self.st.notices.len()
+            ));
+        }
+    }
+
     fn wake_up(&mut self) {
         self.active_at = now();
         self.dirty = true;
     }
 
     fn on(&mut self, e: Ev) {
+        self.trace(&e);
         let s = self.g.scale;
         match e {
             Ev::Move(x, y) => {
@@ -476,12 +556,10 @@ impl App {
                     self.set_level(c, (p.0 - x0) / w);
                 }
                 self.press = Some(Press { at: p, act, swipe, moved: false });
-                unsafe { SetCapture(self.hwnd) };
             }
             Ev::Up(x, y) => {
                 let p = (x / s, y / s);
                 let Some(pr) = self.press.take() else { return };
-                unsafe { let _ = ReleaseCapture(); }
                 if pr.moved && pr.swipe.is_some() {
                     self.slide.target = if self.slide.pos.abs() > SWIPE { 420.0 * self.slide.pos.signum() } else { 0.0 };
                 } else if let Some(Act::Seek(x0, w)) = pr.act {
@@ -561,6 +639,10 @@ impl App {
                     self.hotkey(*h);
                 }
             }
+            Ev::Lit(on) => {
+                self.lit = on;
+                self.dirty = true;
+            }
             Ev::Woke => {
                 self.look_for_devices();
                 self.ask_weather(weather::Cmd::Fresh);
@@ -576,6 +658,7 @@ impl App {
 
     fn msg(&mut self, m: Msg) {
         let t = now();
+        trace::note(|| format!("news: {}", m.name()));
         match m {
             Msg::Notices(list) => {
                 self.hush();
@@ -612,6 +695,10 @@ impl App {
                     self.st.show_hud(Hud::Volume { level: l.at, muted: l.muted }, t);
                     self.active_at = t;
                 }
+            }
+            Msg::Reported => {
+                self.reporting = false;
+                self.say("Look through the report, then add it to the page in your browser");
             }
             Msg::Menu(n) => {
                 self.left_at = t;
@@ -670,7 +757,7 @@ impl App {
                 }
             }
             Msg::Shelf(seen) => self.st.shelf = items(&self.cfg.shelf, &seen),
-            Msg::Stats(r) => self.st.stats.push(r),
+            Msg::Stats(r) => self.st.stats.push(r, t),
             Msg::Files(all) => {
                 let done = self.st.downloads.sync(if self.cfg.downloads { &all } else { &[] }, t);
                 if let Some(d) = done.into_iter().next_back() {
@@ -705,8 +792,7 @@ impl App {
                         self.save = true;
                         self.st.weather = None;
                     }
-                    News::NoSuchPlace(name) => {
-                        shell::log(&format!("weather: no place called {name:?}"));
+                    News::NoSuchPlace(_) => {
                         self.st.weather = None;
                         self.st.no_weather = Some("There is no town by that name. Try the nearest larger one, or its English name.");
                     }
@@ -973,6 +1059,7 @@ impl App {
 
     fn act(&mut self, a: Act) {
         let t = now();
+        trace::note(|| format!("does {}", trace::kind(&a)));
         match a {
             Act::Toggle => {
                 if self.st.welcome {
@@ -1215,11 +1302,10 @@ impl App {
         if quiet && self.cfg.auto_update && matches!(self.update, Some(UpdateNews::Ready(_))) {
             self.quit(Leave::Restart);
         }
+        self.check(t);
         self.note_batteries(t);
         if std::mem::take(&mut self.save) {
-            if let Err(e) = self.cfg.save(&self.path) {
-                shell::log(&format!("could not save settings: {e}"));
-            }
+            keep::write(self.path.clone(), self.cfg.text());
         }
     }
 
@@ -1241,9 +1327,7 @@ impl App {
         if self.demo {
             return;
         }
-        if let Err(e) = self.st.history.save(&self.path.with_file_name("batteries.json")) {
-            shell::log(&format!("could not save the battery history: {e}"));
-        }
+        keep::write(self.path.with_file_name("batteries.json"), self.st.history.text());
     }
 
     fn quit(&mut self, how: Leave) {
@@ -1338,16 +1422,15 @@ impl App {
         }
         // Nobody looking, nothing to read.
         let want = match self.st.page {
-            _ if self.full => stats::Want::Nothing,
-            Page::Pc if self.st.expanded => stats::Want::All,
-            _ if self.cfg.load => stats::Want::Little,
-            _ => stats::Want::Nothing,
+            _ if self.full || !self.lit => stats::Want::NOTHING,
+            Page::Pc if self.st.expanded => stats::Want::every(1, true),
+            // So that the page has something to show at once.
+            _ if self.st.expanded => stats::Want::every(1, self.cfg.load_gpu),
+            _ if self.cfg.loads().next().is_some() => stats::Want::every(2, self.cfg.load_gpu),
+            _ => stats::Want::NOTHING,
         };
         if want != self.want {
             self.want = want;
-            if want == stats::Want::All {
-                self.st.stats.last.clear();
-            }
             if let Some(t) = &self.stats {
                 let _ = t.send(want);
             }
@@ -1389,6 +1472,7 @@ impl App {
             self.slide.snap(0.0);
             self.sliding = None;
             self.active_at = t;
+            trace::note(|| format!("now {mode:?}, page {:?}", self.page));
             self.mode = mode;
         }
         self.content.target = 1.0;
@@ -1472,6 +1556,9 @@ impl App {
         if self.press.is_none() {
             moving |= self.slide.step(dt);
         }
+        if mode == Mode::Expanded && self.st.page == Page::Pc {
+            self.st.stats.ease(dt);
+        }
         self.timers(mode, t);
         moving
     }
@@ -1494,12 +1581,22 @@ impl App {
             Mode::Activity | Mode::Expanded | Mode::Hud => self.st.media.as_ref().and_then(|m| m.art.as_ref()),
             _ => None,
         };
-        from.and_then(|i| dominant(&i.bgra)).unwrap_or(usual)
+        from.and_then(|i| {
+            let mut last = self.tint.borrow_mut();
+            match &*last {
+                Some((old, c)) if std::sync::Arc::ptr_eq(old, i) => *c,
+                _ => {
+                    let c = dominant(&i.bgra);
+                    *last = Some((i.clone(), c));
+                    c
+                }
+            }
+        }).unwrap_or(usual)
     }
 
     fn timers(&mut self, mode: Mode, t: f64) {
         unsafe {
-            let visible = self.alpha.target > 0.0;
+            let visible = self.alpha.target > 0.0 && self.lit;
             let fast = visible && (self.st.timer_end.is_some() || mode == Mode::Expanded);
             let ms = if fast { 250 } else { 1000 };
             if ms != self.tick_ms {
@@ -1512,7 +1609,9 @@ impl App {
                 self.sound(audio::Cmd::Meter(bars));
             }
             // The arrow of a download moves as well.
-            self.bars_on = bars || visible && matches!(mode, Mode::Activity | Mode::Expanded) && !self.st.downloads.active(t).is_empty();
+            // Lines that glide with the time look even at 60 pictures a second too.
+            let glides = mode == Mode::Expanded && self.st.page == Page::Pc;
+            self.bars_on = bars || visible && (glides || matches!(mode, Mode::Activity | Mode::Expanded) && !self.st.downloads.active(t).is_empty());
             let mut next = if self.full { None } else { self.st.next_deadline(t) };
             if self.st.expanded && self.pointer.is_none() {
                 let c = self.left_at + secs(self.cfg.close_after);
@@ -1614,57 +1713,49 @@ impl App {
             _ => None,
         });
         let app = id.and_then(|id| self.st.notice(id)).map(|n| (n.raw.app_id.clone(), n.raw.app.clone()));
-        unsafe {
-            let Ok(m) = CreatePopupMenu() else { return };
-            let item = |m: HMENU, id: usize, s: &str, on: bool| {
-                let _ = AppendMenuW(m, MF_STRING | if on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) }, id, &HSTRING::from(s));
-            };
-            let line = |m: HMENU| { let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null()); };
-            if let (Some((id, name)), Ok(sub)) = (&app, CreatePopupMenu()) {
-                for (i, (s, r)) in Rule::ALL.iter().enumerate() {
-                    item(sub, 200 + i, s, c.apps.rule(id) == *r);
-                }
-                let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, &HSTRING::from(format!("From {}", name.replace('&', "&&"))));
-                line(m);
-            }
-            item(m, 2, "Settings…", false);
-            item(m, 13, "Sound…", false);
-            item(m, 14, "This PC…", false);
-            item(m, 21, "Shelf…", false);
-            for (i, (_, name)) in sets.iter().enumerate() {
-                item(m, 140 + i, &format!("{name}…"), false);
-            }
-            line(m);
-            if let Ok(sub) = CreatePopupMenu() {
-                item(sub, 16, "Time", c.time);
-                item(sub, 15, "Date", c.date);
-                item(sub, 17, "Weather", c.weather);
-                item(sub, 71, "Batteries", c.island_batteries);
-                item(sub, 20, "Processor load", c.load);
-                let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, w!("Show on the island"));
-            }
-            if let (false, Ok(sub)) = (c.profiles.is_empty(), CreatePopupMenu()) {
-                for (i, p) in c.profiles.iter().enumerate() {
-                    item(sub, 160 + i, &p.name.replace('&', "&&"), self.st.audio.uses(p));
-                }
-                let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, w!("Sound profile"));
-            }
-            item(m, 19, "Quiet", self.st.quiet);
-            item(m, 18, "Open on hover", c.hover);
-            item(m, 7, "Minimise in full screen", c.minimise_fullscreen);
-            line(m);
-            match &self.update {
-                Some(UpdateNews::Ready(v)) => item(m, 82, &format!("Restart to update to {v}"), false),
-                Some(UpdateNews::Out(v)) => item(m, 83, &format!("Get version {v}…"), false),
-                _ => item(m, 81, "Check for updates", false),
-            }
-            item(m, 12, "Quit", false);
-            let mut p = POINT::default();
-            let _ = GetCursorPos(&mut p);
-            // A menu holds its thread until it closes. On one of its own, the island keeps moving.
-            let m = m.0 as isize;
-            std::thread::spawn(move || ui.send(Msg::Menu(track(HMENU(m as _), p))));
+        let mut m: Vec<Entry> = vec![];
+        let item = |m: &mut Vec<Entry>, id: usize, s: &str, on: bool| m.push(Entry::Item(id, s.into(), on));
+        if let Some((id, name)) = &app {
+            let sub = Rule::ALL.iter().enumerate().map(|(i, (s, r))| Entry::Item(200 + i, s.to_string(), c.apps.rule(id) == *r)).collect();
+            m.push(Entry::More(format!("From {}", name.replace('&', "&&")), sub));
+            m.push(Entry::Line);
         }
+        item(&mut m, 2, "Settings…", false);
+        item(&mut m, 13, "Sound…", false);
+        item(&mut m, 14, "This PC…", false);
+        item(&mut m, 21, "Shelf…", false);
+        for (i, (_, name)) in sets.iter().enumerate() {
+            item(&mut m, 140 + i, &format!("{name}…"), false);
+        }
+        m.push(Entry::Line);
+        let mut sub = vec![];
+        item(&mut sub, 16, "Time", c.time);
+        item(&mut sub, 15, "Date", c.date);
+        item(&mut sub, 17, "Weather", c.weather);
+        item(&mut sub, 71, "Batteries", c.island_batteries);
+        sub.push(Entry::Line);
+        for (i, (s, l)) in Load::ALL.iter().enumerate() {
+            item(&mut sub, 210 + i, s, c.loads().any(|x| x == *l));
+        }
+        m.push(Entry::More("Show on the island".into(), sub));
+        if !c.profiles.is_empty() {
+            let sub = c.profiles.iter().enumerate().map(|(i, p)| Entry::Item(160 + i, p.name.replace('&', "&&"), self.st.audio.uses(p))).collect();
+            m.push(Entry::More("Sound profile".into(), sub));
+        }
+        item(&mut m, 19, "Quiet", self.st.quiet);
+        item(&mut m, 18, "Open on hover", c.hover);
+        item(&mut m, 7, "Minimise in full screen", c.minimise_fullscreen);
+        m.push(Entry::Line);
+        match &self.update {
+            Some(UpdateNews::Ready(v)) => item(&mut m, 82, &format!("Restart to update to {v}"), false),
+            Some(UpdateNews::Out(v)) => item(&mut m, 83, &format!("Get version {v}…"), false),
+            _ => item(&mut m, 81, "Check for updates", false),
+        }
+        item(&mut m, 12, "Quit", false);
+        let mut p = POINT::default();
+        unsafe { let _ = GetCursorPos(&mut p); }
+        // A menu holds its thread until it closes. On one of its own, the island keeps moving.
+        std::thread::spawn(move || ui.send(Msg::Menu(track(&m, p))));
         self.menu = Some(Offer { sets: sets.into_iter().map(|s| s.0).collect(), app });
     }
 
@@ -1690,7 +1781,7 @@ impl App {
                 Do::Rule(id, name, Rule::ALL[n - 200].1)
             }
             14 => return self.open(Page::Pc),
-            20 => set(Flag::Load),
+            n @ 210..=213 => Do::Load(Load::ALL[n - 210].1),
             21 => return self.open(Page::Shelf),
             71 => set(Flag::Batteries),
             81 => Do::Check,
@@ -1743,6 +1834,10 @@ impl App {
 
     /// Does what the menu or the settings window asked for.
     fn change(&mut self, d: Do) {
+        trace::note(|| match &d {
+            Do::Flag(_) | Do::Turn(..) | Do::Notch(_) | Do::Motion(_) | Do::Idle(_) | Do::Load(_) | Do::Solid(_) | Do::Source(_) | Do::Look(_) => format!("setting {d:?}"),
+            _ => format!("setting {}", trace::kind(&d)),
+        });
         let before = self.cfg.clone();
         let fahrenheit = self.fahrenheit();
         let mix = settings::mix_now(&self.cfg, self.back, self.accent);
@@ -1771,10 +1866,10 @@ impl App {
                     Flag::Connect => &mut c.connect_alerts,
                     Flag::History => &mut c.battery_history,
                     Flag::Sensors => &mut c.sensors,
-                    Flag::Load => &mut c.load,
                     Flag::Shelf => &mut c.shelf_on,
                     Flag::Downloads => &mut c.downloads,
                     Flag::AutoUpdate => &mut c.auto_update,
+                    Flag::Detailed => &mut c.detailed_log,
                     Flag::Schedule => &mut c.quiet.schedule,
                     Flag::QuietCalls => &mut c.quiet.calls,
                     Flag::QuietCodes => &mut c.quiet.codes,
@@ -1809,6 +1904,7 @@ impl App {
             Do::Solid(on) => c.true_black = on,
             Do::Idle(i) => c.idle = i,
             Do::Motion(m) => c.motion = m,
+            Do::Load(l) => *c.load_mut(l) ^= true,
             Do::Fahrenheit(f) if f != fahrenheit => c.fahrenheit = Some(f),
             Do::Display(name) => c.display = name,
             Do::Device(id) => {
@@ -1879,6 +1975,18 @@ impl App {
                 c.reset();
                 self.say("Everything is as it was at first");
             }
+            Do::Report => {
+                if let Some(ui) = self.ui.clone().filter(|_| !std::mem::replace(&mut self.reporting, true)) {
+                    let c = c.clone();
+                    self.say("Writing the report\u{2026}");
+                    std::thread::spawn(move || {
+                        for_sending(&c);
+                        ui.send(Msg::Reported);
+                    });
+                }
+                return;
+            }
+            Do::Folder => return shell::open(shell::data_dir().to_string_lossy().into_owned()),
             Do::Check => {
                 if let Some(t) = &self.updates {
                     let _ = t.send(update::Cmd::CheckNow);
@@ -1920,6 +2028,7 @@ impl App {
                 self.st.sensors.sync(self.in_use.clone(), now());
             }
         }
+        trace::set(c.detailed_log);
         if c.auto_update != before.auto_update {
             if let Some(t) = &self.updates {
                 let _ = t.send(update::Cmd::Auto(c.auto_update));
@@ -1960,9 +2069,34 @@ impl App {
     }
 }
 
+/// A line of the menu.
+enum Entry {
+    /// What it answers, its words and whether it is ticked.
+    Item(usize, String, bool),
+    More(String, Vec<Entry>),
+    Line,
+}
+
+/// Builds the menu, with the menus inside it.
+unsafe fn build(all: &[Entry]) -> Result<HMENU> {
+    let m = CreatePopupMenu()?;
+    for e in all {
+        let _ = match e {
+            Entry::Item(id, s, on) => AppendMenuW(m, MF_STRING | if *on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) }, *id, &HSTRING::from(s)),
+            Entry::More(s, sub) => match build(sub) {
+                Ok(sub) => AppendMenuW(m, MF_POPUP, sub.0 as usize, &HSTRING::from(s)),
+                Err(e) => Err(e),
+            },
+            Entry::Line => AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null()),
+        };
+    }
+    Ok(m)
+}
+
 /// Shows a menu and waits for the choice, 0 for none.
-fn track(m: HMENU, p: POINT) -> usize {
+fn track(all: &[Entry], p: POINT) -> usize {
     unsafe {
+        let Ok(m) = build(all) else { return 0 };
         let Ok(owner) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), PCWSTR::null(), WS_POPUP, p.x, p.y, 0, 0, None, None, None, None) else { return 0 };
         // Without this the menu does not close when clicking elsewhere.
         let before = GetForegroundWindow();
@@ -2054,14 +2188,16 @@ fn sample_history(t: i64) -> History {
     h
 }
 
-fn sample_stats() -> impl Iterator<Item = Reading> {
-    (0..60).map(|i| {
+/// A minute of readings with the moment of each.
+fn sample_stats() -> impl Iterator<Item = (f64, Reading)> {
+    let t0 = now() - 62.0;
+    (0..62).map(move |i| {
         let t = i as f32;
         let wave = |a: f32, b: f32| 0.5 + 0.3 * (t * a).sin() + 0.2 * (t * b + 1.0).sin();
-        Reading {
+        (t0 + i as f64, Reading {
             cpu: 0.08 + 0.35 * wave(0.21, 0.83), gpu: Some(0.2 + 0.5 * wave(0.11, 0.47)), memory: (((14.2 + 1.2 * wave(0.05, 0.13)) * 1.074e9) as u64, 34_270_000_000),
             disk: (412_000_000_000, 999_000_000_000), net: (4.0e6 * wave(0.31, 1.1).powi(3), 6.0e5 * wave(0.4, 0.9)), up: 275_000,
-        }
+        })
     })
 }
 
@@ -2152,13 +2288,24 @@ pub fn run() -> Result<()> {
         std::process::exit((args.get(i + 1).map(String::as_str) != Some(update::VERSION)) as i32);
     }
     // One copy at a time.
-    let lock = unsafe { CreateMutexW(None, false, w!("FlowIsland.single"))? };
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        return Ok(());
-    }
+    let again = args.iter().any(|a| a == shell::AGAIN);
+    let mut tries = if again { 50 } else { 1 };
+    let lock = loop {
+        let lock = unsafe { CreateMutexW(None, false, w!("FlowIsland.single"))? };
+        if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+            break lock;
+        }
+        let _ = unsafe { CloseHandle(lock) };
+        tries -= 1;
+        if tries == 0 {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100)); // The one that crashed is on its way out.
+    };
     let demo = args.iter().any(|a| a == "--demo");
     let path = shell::data_dir().join("settings.json");
     let cfg = Config::load(&path);
+    trace::set(cfg.detailed_log);
     let scale = display_for(&cfg.display).2 * cfg.scale_percent as f32 / 100.0;
     let mut g = Gfx::new(CANVAS_W, CANVAS_H, scale, !args.iter().any(|a| a == "--memory"))?;
     let mut hwnd = window(w!("FlowIslandWindow"), g.direct())?;
@@ -2183,7 +2330,7 @@ pub fn run() -> Result<()> {
         app.device_news(sample_devices().into_iter().take(2).chain([sample_buds()]).collect(), now());
         app.st.weather = Some(sample_weather());
         app.st.history = sample_history(unix());
-        sample_stats().for_each(|r| app.st.stats.push(r));
+        sample_stats().for_each(|r| app.st.stats.push(r.1, r.0));
         if !args.iter().any(|a| a == "--calm") {
             app.test_notifications();
         }
@@ -2205,6 +2352,7 @@ pub fn run() -> Result<()> {
             app.st.show_hud(Hud::Update(UpdateNews::Updated(update::VERSION.into())), now());
         }
     }
+    let _ = unsafe { RegisterPowerSettingNotification(HANDLE(hwnd.0), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE) };
     shell::tray(hwnd, WM_TRAY, true);
     if args.iter().any(|a| a == "--settings") {
         app.open_settings();
@@ -2213,11 +2361,12 @@ pub fn run() -> Result<()> {
     let r = main_loop(&mut app, end);
     shell::tray(hwnd, WM_TRAY, false);
     if app.save {
-        let _ = app.cfg.save(&app.path);
+        keep::write(app.path.clone(), app.cfg.text());
     }
     if app.cfg.battery_history {
         app.keep_history();
     }
+    keep::finish();
     if let (true, Some(UpdateNews::Ready(v))) = (app.leave != Leave::Nothing, app.update.clone()) {
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
@@ -2270,6 +2419,7 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
                 if !unsafe { GetMessageW(&mut m, None, 0, 0) }.as_bool() {
                     return Ok(());
                 }
+                watch::at(watch::MESSAGES);
                 unsafe {
                     let _ = TranslateMessage(&m);
                     DispatchMessageW(&m);
@@ -2391,11 +2541,40 @@ impl Film {
     }
 }
 
+/// A report without personal details, shown to the user beside a page where it can be sent. Nothing leaves this PC by itself.
+fn for_sending(cfg: &Config) {
+    let who: Vec<String> = ["USERNAME", "COMPUTERNAME"].iter().filter_map(|n| std::env::var(n).ok()).collect();
+    let mut s = String::from("This is for FlowIsland's public page of problems. Towns, people, files and app names are left out. Look through it before you send it.\n\n");
+    s += &report_text(cfg);
+    s += &format!("\nSettings\n{}\n", crate::core::privacy::settings(cfg));
+    for (title, p) in [("Log", shell::data_dir().join("log.txt"))].into_iter().chain(keep::trace_files().map(|p| ("Detailed log", p))) {
+        let b = std::fs::read(p).unwrap_or_default();
+        s += &format!("\n{title}\n{}\n", String::from_utf8_lossy(&b[b.len().saturating_sub(1 << 20)..]));
+    }
+    let p = shell::data_dir().join("FlowIsland report.txt");
+    match crate::core::files::write(&p, &crate::core::privacy::clean(&s, &crate::core::privacy::secrets(cfg, &who))) {
+        Ok(()) => {
+            shell::reveal(p);
+            shell::open(format!("https://github.com/ox1d3x3/flowisland/issues/new?body=What%20happened%3A%0A%0A%0AWhat%20I%20did%20just%20before%3A%0A%0A%0ADrag%20%22FlowIsland%20report.txt%22%20here%3A%0A%0A%0AVersion%20{}", update::VERSION));
+        }
+        Err(e) => shell::log(&format!("could not write the report: {e}")),
+    }
+}
+
 /// Writes what the app can see to `report.txt` beside the settings, for bug reports.
 fn report() -> Result<()> {
+    let s = report_text(&Config::load(&shell::data_dir().join("settings.json")));
+    let p = shell::data_dir().join("report.txt");
+    let _ = std::fs::create_dir_all(shell::data_dir());
+    if let Err(e) = std::fs::write(&p, s) {
+        shell::log(&format!("could not write the report: {e}"));
+    }
+    Ok(())
+}
+
+fn report_text(cfg: &Config) -> String {
     let (tx, rx) = channel();
     let (sound, _) = audio::start(Ui { tx, hwnd: 0 });
-    let cfg = Config::load(&shell::data_dir().join("settings.json"));
     let mut s = format!(
         "FlowIsland {}\nThis PC's battery {:?}\nOn the island {}, read wireless devices {}, left off {}\n{}",
         env!("CARGO_PKG_VERSION"), system::battery(), cfg.island_batteries, cfg.devices, cfg.hidden_devices.len(), devices::report()
@@ -2417,12 +2596,7 @@ fn report() -> Result<()> {
     if cfg.weather {
         s += &format!("Weather service {}\n", weather::check());
     }
-    let p = shell::data_dir().join("report.txt");
-    let _ = std::fs::create_dir_all(shell::data_dir());
-    if let Err(e) = std::fs::write(&p, s) {
-        shell::log(&format!("could not write the report: {e}"));
-    }
-    Ok(())
+    s
 }
 
 /// Development aid: plays a short story on the real island and writes every picture, for the
@@ -2810,7 +2984,7 @@ fn snapshot(dir: &str) -> Result<()> {
     app.st.sensors = Default::default();
     app.st.page = Page::Pc;
     shot(&mut app, "85-pc-empty");
-    sample_stats().for_each(|r| app.st.stats.push(r));
+    sample_stats().for_each(|r| app.st.stats.push(r.1, r.0));
     shot(&mut app, "86-pc");
     app.st.page = Page::Home;
     app.pointer = Some((390.0, 40.0));
@@ -2820,7 +2994,11 @@ fn snapshot(dir: &str) -> Result<()> {
     app.st.media = None;
     app.cfg.load = true;
     shot(&mut app, "88-load");
-    app.cfg.load = false;
+    (app.cfg.load_gpu, app.cfg.load_memory, app.cfg.load_net) = (true, true, true);
+    shot(&mut app, "89-loads");
+    for (_, l) in Load::ALL {
+        *app.cfg.load_mut(l) = false;
+    }
     let t = now();
     let file = |n: u64| [("FlowIsland setup.exe.crdownload".to_string(), n), ("Holiday photos.zip.crdownload".to_string(), 3 * n)];
     app.st.downloads.sync(&[], t);
@@ -2876,7 +3054,7 @@ fn snapshot(dir: &str) -> Result<()> {
     let shots = [
         (62, "", Tab::Themes, 0.0, None), (63, "Neon", Tab::Themes, 420.0, Some((300.0, 520.0))), (64, "Aurora", Tab::Island, 0.0, None), (65, "Lavender", Tab::Behaviour, 0.0, None),
         (66, "Sky", Tab::Alerts, 0.0, None), (67, "Graphite", Tab::Devices, 0.0, None), (68, "Gold", Tab::Advanced, 0.0, None), (69, "Rose", Tab::Themes, 0.0, None), (70, "Ember", Tab::About, 0.0, None),
-        (76, "", Tab::Apps, 0.0, None), (77, "Lavender", Tab::Quiet, 0.0, None), (78, "", Tab::Quiet, 999.0, None), (79, "Graphite", Tab::Sound, 0.0, None), (80, "Aurora", Tab::Keys, 0.0, None),
+        (76, "", Tab::Apps, 0.0, None), (77, "Lavender", Tab::Quiet, 0.0, None), (78, "", Tab::Quiet, 999.0, None), (79, "Graphite", Tab::Sound, 0.0, None), (80, "Aurora", Tab::Keys, 0.0, None), (97, "Gold", Tab::Advanced, 999.0, None),
     ];
     for (n, theme, tab, scroll, pointer) in shots {
         app.cfg.theme = THEMES.iter().find(|t| t.0 == theme).map(|t| t.1);

@@ -8,6 +8,7 @@ mod downloads;
 mod gfx;
 mod headset;
 mod hid;
+mod keep;
 mod media;
 mod notify;
 mod pages;
@@ -19,12 +20,13 @@ mod shelf;
 mod shell;
 mod stats;
 mod system;
+mod trace;
 mod update;
 mod view;
 mod watch;
 mod weather;
 
-pub use shell::log;
+pub use shell::{crashed, log};
 
 use crate::core::audio::{Audio, Level};
 use crate::core::device::Device;
@@ -76,8 +78,37 @@ pub enum Msg {
     Typed(Ask, Option<String>),
     /// What was chosen in the menu, or 0.
     Menu(usize),
+    /// The report for sending is written.
+    Reported,
     /// `asked` when the user chose to check.
     Update { news: UpdateNews, asked: bool },
+}
+
+impl Msg {
+    /// What it is about, for the detailed log.
+    fn name(&self) -> &'static str {
+        match self {
+            Msg::Notices(_) => "notifications",
+            Msg::Access(_) => "notification access",
+            Msg::Media(_) => "media",
+            Msg::Weather(_) => "weather",
+            Msg::Volume(_) => "volume",
+            Msg::Mic(_) => "microphone level",
+            Msg::Audio(_) => "sound",
+            Msg::Dragged(_) => "files over the island",
+            Msg::Dropped(_) => "files dropped",
+            Msg::Shelf(_) => "shelf",
+            Msg::Files(_) => "downloads",
+            Msg::Stats(_) => "load",
+            Msg::Sensors(_) => "microphone or camera use",
+            Msg::Devices(_) => "devices",
+            Msg::Headset(..) => "headset",
+            Msg::Typed(..) => "typed",
+            Msg::Menu(_) => "menu closed",
+            Msg::Reported => "report written",
+            Msg::Update { .. } => "update",
+        }
+    }
 }
 
 /// What a line of text was asked for.

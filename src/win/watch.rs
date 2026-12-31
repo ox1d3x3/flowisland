@@ -1,5 +1,6 @@
 //! Notices when drawing gets stuck and writes down where, so that trouble on one PC can be
 //! understood from its log.
+use super::trace;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 const NAMES: [&str; 14] = ["sleep", "waiting for the screen", "messages", "events", "step", "drawing", "finishing the picture", "moving the window", "showing the picture", "drawing settings", "finishing settings", "opening settings", "closing settings", "a file being dragged"];
@@ -28,7 +29,8 @@ fn micros() -> u64 {
     (super::now() * 1e6) as u64
 }
 
-fn write(s: &str) {
+pub fn write(s: &str) {
+    trace::note(|| s.into());
     if LINES.fetch_add(1, Relaxed) < 40 {
         super::log(s);
     }
@@ -40,6 +42,9 @@ pub fn at(stage: usize) {
     let was = STAGE.load(Relaxed);
     STAGE.store(if stage == FINISH && was == SETTINGS { FINISH_SETTINGS } else { stage }, Relaxed);
     let ms = t.saturating_sub(SINCE.swap(t, Relaxed)) / 1000;
+    if was != ASLEEP && was != DRAG && (if was == WAIT { 40 } else { 12 }..80).contains(&ms) {
+        trace::note(|| format!("slow: {} took {ms} ms", NAMES[was]));
+    }
     if was != ASLEEP && was != DRAG && ms >= 80 {
         write(&format!("slow: {} took {ms} ms", NAMES[was]));
     }
@@ -50,8 +55,12 @@ pub fn start() {
     std::thread::spawn(|| {
         let mut told = 0;
         loop {
-            std::thread::sleep(std::time::Duration::from_secs(1));
+            std::thread::sleep(std::time::Duration::from_millis(if trace::on() { 250 } else { 1000 }));
             let (stage, since) = (STAGE.load(Relaxed), SINCE.load(Relaxed));
+            let ms = micros().saturating_sub(since) / 1000;
+            if stage != ASLEEP && ms > 400 {
+                trace::note(|| format!("still in: {} after {ms} ms", NAMES[stage]));
+            }
             if stage != ASLEEP && stage != DRAG && since != told && micros().saturating_sub(since) > 2_000_000 {
                 told = since;
                 write(&format!("stuck: {}", NAMES[stage]));

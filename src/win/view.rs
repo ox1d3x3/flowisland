@@ -6,14 +6,14 @@ use crate::core::config::Config;
 use crate::core::device::{Class, Device, Link};
 use crate::core::headset::{self, Set, State, Status};
 use crate::core::shelf::count;
-use crate::core::stats::bytes;
+use crate::core::stats::{bytes, Load};
 use crate::core::state::{DeviceNews, Group, Hud, Island, Media, Mode, Notice, Page};
 use crate::core::update::UpdateNews;
 use crate::core::theme::{Palette, Rgb};
 use crate::core::weather::degrees;
 use windows::core::Result;
 
-pub const CANVAS_W: f32 = 540.0;
+pub const CANVAS_W: f32 = 700.0;
 pub const CANVAS_H: f32 = 660.0;
 pub const PAD: f32 = 18.0;
 const ROW: f32 = 58.0;
@@ -221,7 +221,7 @@ enum Item {
     Date,
     Weather,
     Batteries,
-    Load,
+    Load(Load),
     /// Pop-ups are held back.
     Quiet,
     /// Dots for the camera and the microphone in use.
@@ -234,7 +234,7 @@ impl Item {
             Item::Time | Item::Date => Page::Calendar,
             Item::Weather => Page::Weather,
             Item::Batteries => Page::Devices,
-            Item::Load => Page::Pc,
+            Item::Load(_) => Page::Pc,
             Item::Quiet | Item::Sensors => Page::Home,
         }
     }
@@ -256,8 +256,13 @@ fn idle_items(g: &Gfx, st: &Island, cfg: &Config, (clock, date, f): (&str, &str,
     if tags > 0.0 {
         v.push((Item::Batteries, tags - 4.0)); // Each has a gap before it.
     }
-    if cfg.load {
-        v.push((Item::Load, 20.0 + g.text_width("100%", Font::Small)));
+    // Room for the longest value, so that nothing moves when a value changes.
+    let loads = cfg.loads().map(|l| (Item::Load(l), 20.0 + g.text_width(if l == Load::Net { "999 KB/s" } else { "100%" }, Font::Small)));
+    for l in loads {
+        // The island can only grow so wide.
+        if idle_width(&v) + GAP + l.1 < CANVAS_W - 80.0 {
+            v.push(l);
+        }
     }
     if st.quiet {
         v.push((Item::Quiet, 12.0));
@@ -581,11 +586,21 @@ fn idle(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
                 }
             }
             Item::Batteries => { device_tags(g, v, x + w); }
-            Item::Load => {
-                let load = v.st.stats.now().map_or(0.0, |r| r.cpu);
-                let c = if load > 0.9 { v.pal.fix(RED) } else { v.pal.fg };
-                chip(g, x + 7.0, r.y + r.h / 2.0, 1.0, c, 0.9);
-                g.text(&format!("{:.0}%", load * 100.0), Font::Small, Rect { x: x + 18.0, w: w - 16.0, ..text }, c, 0.9, Align::Left);
+            Item::Load(l) => {
+                let now = v.st.stats.now();
+                let part = now.and_then(|r| match l {
+                    Load::Cpu => Some(r.cpu),
+                    Load::Gpu => r.gpu,
+                    Load::Memory => Some(r.memory_part()),
+                    Load::Net => None,
+                });
+                let c = if part.is_some_and(|p| p > 0.9) { v.pal.fix(RED) } else { v.pal.fg };
+                load_sign(g, l, x + 7.0, r.y + r.h / 2.0, c, 0.9);
+                let s = match (l, now) {
+                    (Load::Net, Some(r)) => format!("{}/s", bytes(r.net.0 as f64)),
+                    _ => part.map_or("–".into(), |p| format!("{:.0}%", p * 100.0)),
+                };
+                g.text(&s, Font::Small, Rect { x: x + 18.0, w: w - 16.0, ..text }, c, 0.9, Align::Left);
             }
             Item::Sensors => draw_dots(g, v, x, r.y + r.h / 2.0),
             Item::Quiet => moon(g, x + 6.0, r.y + r.h / 2.0, 6.0, v.pal.accent, 0.95),
@@ -1493,6 +1508,35 @@ pub fn moon(g: &Gfx, x: f32, y: f32, r: f32, c: Rgb, a: f32) {
 pub fn tray(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
     g.path(&[(x - 7.5 * k, y + 1.0 * k), (x - 7.5 * k, y + 6.0 * k), (x + 7.5 * k, y + 6.0 * k), (x + 7.5 * k, y + 1.0 * k), (x + 3.2 * k, y + 1.0 * k), (x + 1.8 * k, y + 3.2 * k), (x - 1.8 * k, y + 3.2 * k), (x - 3.2 * k, y + 1.0 * k), (x - 7.5 * k, y + 1.0 * k)], 1.5 * k.sqrt(), c, a);
     g.path(&[(x - 4.6 * k, y - 1.8 * k), (x - 4.6 * k, y - 6.5 * k), (x + 4.6 * k, y - 6.5 * k), (x + 4.6 * k, y - 1.8 * k)], 1.5 * k.sqrt(), c, a * 0.75);
+}
+
+/// What a load on the closed island belongs to, about 14 units wide.
+fn load_sign(g: &Gfx, l: Load, x: f32, y: f32, c: Rgb, a: f32) {
+    match l {
+        Load::Cpu => chip(g, x, y, 1.0, c, a),
+        // A graphics card with its fan.
+        Load::Gpu => {
+            g.line(&[(x - 7.0, y - 5.5), (x - 7.0, y + 5.5)], 1.4, c, a);
+            g.frame_line(Rect::new(x - 5.0, y - 4.5, 12.0, 7.5), 2.0, 1.4, c, a);
+            g.dot(x + 1.0, y - 0.75, 1.9, c, a);
+            g.line(&[(x - 2.5, y + 5.2), (x + 3.0, y + 5.2)], 1.4, c, a);
+        }
+        // A memory module with its contacts.
+        Load::Memory => {
+            g.frame_line(Rect::new(x - 7.0, y - 4.5, 14.0, 7.0), 1.6, 1.4, c, a);
+            for i in [-4.5, -1.5, 1.5, 4.5] {
+                g.line(&[(x + i, y + 3.2), (x + i, y + 5.4)], 1.3, c, a);
+            }
+            for i in [-3.0, 0.0, 3.0] {
+                g.line(&[(x + i, y - 2.0), (x + i, y)], 1.4, c, a);
+            }
+        }
+        Load::Net => {
+            g.line(&[(x, y - 5.5), (x, y + 3.0)], 1.5, c, a);
+            g.line(&[(x - 3.8, y - 0.8), (x, y + 3.0), (x + 3.8, y - 0.8)], 1.5, c, a);
+            g.line(&[(x - 5.0, y + 5.8), (x + 5.0, y + 5.8)], 1.4, c, a);
+        }
+    }
 }
 
 /// A processor, about 14 units wide at `k` 1.

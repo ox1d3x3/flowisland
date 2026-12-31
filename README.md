@@ -142,7 +142,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 - Laptop battery and charging messages.
 - **File shelf**: drag files onto the island, and out again wherever you need them. They stay where they are on your PC.
 - **Downloads**: name, size so far and speed while a browser saves to your Downloads folder, and a message to click once a file is complete.
-- **How busy the PC is**: processor, graphics, memory and network over the last minute, room on the drive and time since the start. The load can stay on the closed island.
+- **How busy the PC is**: processor, graphics, memory and network over the last minute, room on the drive and time since the start. Any of these can stay on the closed island.
 - **Microphone and camera**: a message when an app begins to use one, and an orange or green dot for as long as it does. The open island names the app.
 - Can slip away while a game, video or presentation is full screen.
 
@@ -192,7 +192,7 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 |---|---|---|---|
 | **Themes** | Theme | Black, White, Match Windows, 16 themes, your own | Black |
 | | Take the colour from | The theme, Music and apps, Windows, No colour | Music and apps |
-| **Island** | Shown while nothing is going on | Time, Date, Weather, Batteries, Processor load | All but the load |
+| **Island** | Shown while nothing is going on | Time, Date, Weather, Batteries, System load (Processor, Graphics, Memory, Network) | All but the load |
 | | Weather | A town, or this PC's location; Celsius or Fahrenheit | This PC's location, and what is usual in your region |
 | | Shape | Floating, Notch | Floating |
 | | Size | 75% to 150% | 100% |
@@ -218,6 +218,7 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 | | Coloured light | 0% to 200% | 100% |
 | | Glow on the media bar, OLED pixel shift | On or off | On |
 | | Corners when open | 8 to 28 | 28 |
+| | Detailed log | On or off | Off |
 | **Updates** | Install updates automatically | On or off | On |
 
 While batteries are kept on the island, **Hide** dims the island instead, so the levels stay in view.
@@ -273,7 +274,14 @@ The ways to read them come from [Battery Hub](https://github.com/battery-hub/bat
 
 **Updates can't connect.** A firewall or security program may be blocking `FlowIsland.exe`; allow it to reach GitHub. The last lines of `report.txt` say what went wrong. You can always download a new version by hand.
 
-**Something else.** `log.txt` in the same folder says what went wrong.
+**Something else, such as a stop or a crash.**
+
+1. Turn on **Settings › Advanced › Detailed log**.
+2. Let it go wrong again.
+3. Choose **Make a report**. FlowIsland writes `FlowIsland report.txt`, shows it in its folder and opens a new issue on GitHub.
+4. Look through the file, then drag it onto that page and describe what you did.
+
+The report leaves out towns, people, files, sound profiles and app names, and your Windows user name. It does name your devices. Issues are public, so read it first; nothing is sent until you send it.
 
 ## Limits
 
@@ -291,7 +299,7 @@ FlowIsland has no accounts or tracking. It connects to two places:
 - **GitHub**, to look for and download updates. It sends nothing about you beyond what any download does, and its version number. Turn off **Install updates automatically** and it connects only when you choose **Check now**.
 - **[Open-Meteo](https://open-meteo.com)**, for the weather. It sends your position rounded to about a kilometre, or the name of the town you type, and nothing else. Untick **Weather** under **Show on the island** and it never connects there.
 
-Notifications are kept in memory only. The settings file holds your choices, the town you picked, the ids of devices you unticked, your sound profiles, where the files on the shelf are, the names you let through quiet hours, the apps that sent notifications with your rule for each, and a count per app of what you open and dismiss. **Settings › Alerts › Forget what it learned** clears those counts and every app without a rule. A second file, `batteries.json`, holds thirty days of battery levels by device id; **Settings › Devices** deletes it.
+Notifications are kept in memory only. The settings file holds your choices, the town you picked, the ids of devices you unticked, your sound profiles, where the files on the shelf are, the names you let through quiet hours, the apps that sent notifications with your rule for each, and a count per app of what you open and dismiss. **Settings › Alerts › Forget what it learned** clears those counts and every app without a rule. The detailed log, if you switch it on, notes kinds of events only, never titles, texts, files or people, and stays on your PC. A second file, `batteries.json`, holds thirty days of battery levels by device id; **Settings › Devices** deletes it.
 
 ## Ideas
 

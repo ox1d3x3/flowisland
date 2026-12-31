@@ -283,6 +283,7 @@ impl Gfx {
 
     /// Starts over after the graphics card was reset or its driver replaced.
     fn rebuild(&mut self) -> Result<()> {
+        watch::write("the graphics card was reset, starting over");
         self.forget_all();
         match &mut self.out {
             Out::Memory(m) => m.rt = unsafe { Memory::target(&self.factory)? },

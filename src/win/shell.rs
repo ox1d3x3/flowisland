@@ -28,6 +28,32 @@ pub fn log(s: &str) {
     }
 }
 
+/// Started again after a crash.
+pub const AGAIN: &str = "--again";
+
+/// Writes down what went wrong and starts anew, unless it went wrong right after the start.
+pub fn crashed(what: &str) {
+    log(&format!("crash: {what}"));
+    super::keep::finish(); // The last lines of the detailed log matter most.
+    if super::now() > 60.0 {
+        if let Ok(p) = std::env::current_exe() {
+            let _ = std::process::Command::new(p).arg(AGAIN).spawn();
+        }
+    }
+}
+
+/// Memory in MB and handles this program has.
+pub fn holds() -> (usize, u32) {
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    let (mut m, mut n) = (PROCESS_MEMORY_COUNTERS::default(), 0);
+    unsafe {
+        let _ = GetProcessMemoryInfo(GetCurrentProcess(), &mut m, std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32);
+        let _ = GetProcessHandleCount(GetCurrentProcess(), &mut n);
+    }
+    (m.PagefileUsage >> 20, n)
+}
+
 /// Opens an address, settings page or app without ever showing an error box.
 pub fn open(target: String) {
     std::thread::spawn(move || unsafe {
@@ -41,7 +67,7 @@ pub fn open(target: String) {
             ..Default::default()
         };
         if let Err(e) = ShellExecuteExW(&mut i) {
-            log(&format!("could not open {target}: {e}"));
+            log(&format!("could not open {}: {e}", if target.contains(":\\") { "a file" } else { &target }));
         }
     });
 }
