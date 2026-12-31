@@ -1,4 +1,7 @@
+use super::audio::{Profile, MAX_PROFILES};
+use super::keys::Keys;
 use super::rank::Habits;
+use super::rules::{clock, Apps, Quiet, MAX_PEOPLE};
 use super::theme::Mix;
 use super::weather::Place;
 use serde::{Deserialize, Serialize};
@@ -121,6 +124,21 @@ pub struct Config {
     pub idle_light: u32,
     pub welcomed: bool,
     pub habits: Habits,
+    /// Rules for apps, and the apps that can be given one.
+    #[serde(deserialize_with = "or_usual")]
+    pub apps: Apps,
+    #[serde(deserialize_with = "or_usual")]
+    pub quiet: Quiet,
+    #[serde(deserialize_with = "or_usual")]
+    pub keys: Keys,
+    /// Sound devices to switch to together.
+    #[serde(deserialize_with = "or_usual")]
+    pub profiles: Vec<Profile>,
+}
+
+/// A part this version can't read, such as one from a newer version, must not cost the rest.
+fn or_usual<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
 }
 
 pub const MAX_MIXES: usize = 12;
@@ -137,10 +155,12 @@ pub enum Dial {
     IdleAfter,
     IdleLight,
     LowBattery,
+    QuietFrom,
+    QuietTo,
 }
 
 impl Dial {
-    pub const ALL: [Dial; 9] = [Dial::Size, Dial::Light, Dial::Corners, Dial::Gap, Dial::HoverAfter, Dial::CloseAfter, Dial::IdleAfter, Dial::IdleLight, Dial::LowBattery];
+    pub const ALL: [Dial; 11] = [Dial::Size, Dial::Light, Dial::Corners, Dial::Gap, Dial::HoverAfter, Dial::CloseAfter, Dial::IdleAfter, Dial::IdleLight, Dial::LowBattery, Dial::QuietFrom, Dial::QuietTo];
     /// Least, most and step.
     pub fn range(self) -> (u32, u32, u32) {
         match self {
@@ -153,6 +173,7 @@ impl Dial {
             Dial::IdleAfter => (5, 120, 5),
             Dial::IdleLight => (10, 90, 2),
             Dial::LowBattery => (0, 50, 5),
+            Dial::QuietFrom | Dial::QuietTo => (0, 1425, 15),
         }
     }
     pub fn say(self, v: u32) -> String {
@@ -162,6 +183,7 @@ impl Dial {
             Dial::Corners | Dial::Gap => v.to_string(),
             Dial::HoverAfter | Dial::CloseAfter => format!("{:.1$} s", v as f32 / 1000.0, if self == Dial::HoverAfter { 2 } else { 1 }),
             Dial::IdleAfter => format!("{v} s"),
+            Dial::QuietFrom | Dial::QuietTo => clock(v),
         }
     }
 }
@@ -208,6 +230,10 @@ impl Default for Config {
             idle_light: 42,
             welcomed: false,
             habits: Habits::default(),
+            apps: Apps::default(),
+            quiet: Quiet::default(),
+            keys: Keys::default(),
+            profiles: vec![],
         }
     }
 }
@@ -225,6 +251,8 @@ impl Config {
             c.turn(d, v);
         }
         c.mixes.truncate(MAX_MIXES);
+        c.profiles.truncate(MAX_PROFILES);
+        c.quiet.people.truncate(MAX_PEOPLE);
         c
     }
     pub fn source(&self) -> Source {
@@ -253,6 +281,8 @@ impl Config {
             Dial::IdleAfter => self.idle_after,
             Dial::IdleLight => self.idle_light,
             Dial::LowBattery => self.low_battery as u32,
+            Dial::QuietFrom => self.quiet.from,
+            Dial::QuietTo => self.quiet.to,
         }
     }
     /// Sets a dial to the nearest step it has.
@@ -269,6 +299,8 @@ impl Config {
             Dial::IdleAfter => self.idle_after = v,
             Dial::IdleLight => self.idle_light = v,
             Dial::LowBattery => self.low_battery = v as u8,
+            Dial::QuietFrom => self.quiet.from = v,
+            Dial::QuietTo => self.quiet.to = v,
         }
     }
     /// Everything as it was at first, except what the user made or what this PC taught.
@@ -276,6 +308,9 @@ impl Config {
         *self = Self {
             mixes: std::mem::take(&mut self.mixes),
             habits: std::mem::take(&mut self.habits),
+            apps: std::mem::take(&mut self.apps),
+            profiles: std::mem::take(&mut self.profiles),
+            quiet: Quiet { people: std::mem::take(&mut self.quiet.people), ..Quiet::default() },
             failed_update: std::mem::take(&mut self.failed_update),
             place: self.place.take(),
             welcomed: self.welcomed,
@@ -313,8 +348,9 @@ mod tests {
         assert!(!c.minimise_fullscreen && c.look == Look::Black && !c.mono && c.notch && c.time && c.date && c.weather && c.hover && c.place.is_none() && c.sound && c.glow && c.devices && c.island_batteries && c.auto_update && c.low_battery == 20 && c.scale_percent == 150);
         assert!(c.theme.is_none() && c.source() == Source::Media && c.gap == 8 && c.motion == Motion::Fluid && c.hover_delay == 80);
         // Colours survive, and a damaged one costs nothing else.
-        fs::write(&p, r##"{"notch":true,"theme":{"back":"#0B1020","accent":"oops","second":"#B28DFF"},"gap":900,"hover_delay":0}"##).unwrap();
+        fs::write(&p, r##"{"notch":true,"theme":{"back":"#0B1020","accent":"oops","second":"#B28DFF"},"gap":900,"hover_delay":0,"keys":{"on":true,"map":{"Fly":{}}},"apps":7,"quiet":{"schedule":true}}"##).unwrap();
         let c = Config::load(&p);
+        assert!(c.apps == Default::default() && c.keys == Default::default() && c.quiet.schedule && c.quiet.from == 1320);
         assert_eq!(c.theme, Some(Mix { back: Hex(0x0B1020), accent: Hex(0), second: Hex(0xB28DFF) }));
         assert!(c.notch && c.gap == 40 && c.hover_delay == 40 && c.source() == Source::Theme);
         fs::remove_dir_all(dir).unwrap();

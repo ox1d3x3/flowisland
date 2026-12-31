@@ -49,6 +49,10 @@ pub enum Act {
     Slide(Channel, f32, f32),
     Mute(Channel),
     UseSound(String),
+    /// Switches to this sound profile.
+    Profile(usize),
+    /// Quiet now, or not any more.
+    Quiet,
     Page(Page),
     /// Opens the panel on this page.
     Show(Page),
@@ -159,7 +163,7 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
             (CARD_W, 66.0 + if n > 1 { n as f32 * 34.0 + 6.0 } else { 0.0 })
         }
         Mode::Welcome => (WIDE, 158.0),
-        Mode::Expanded if st.page == Page::Sound => (WIDE, 52.0 + sound_height(st).1 + 14.0),
+        Mode::Expanded if st.page == Page::Sound => (WIDE, 52.0 + sound_height(st, cfg).1 + 14.0),
         Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices) => (WIDE, 50.0 + pages::height(st) + 14.0),
         Mode::Expanded if st.page == Page::Headset => (WIDE, 52.0 + headset_height(st).1 + 14.0),
         Mode::Expanded => {
@@ -192,6 +196,8 @@ enum Item {
     Date,
     Weather,
     Batteries,
+    /// Pop-ups are held back.
+    Quiet,
 }
 
 impl Item {
@@ -200,6 +206,7 @@ impl Item {
             Item::Time | Item::Date => Page::Calendar,
             Item::Weather => Page::Weather,
             Item::Batteries => Page::Devices,
+            Item::Quiet => Page::Home,
         }
     }
 }
@@ -219,6 +226,9 @@ fn idle_items(g: &Gfx, st: &Island, cfg: &Config, (clock, date, f): (&str, &str,
     let tags: f32 = tags(st, cfg).iter().map(|d| tag_width(g, d)).sum();
     if tags > 0.0 {
         v.push((Item::Batteries, tags - 4.0)); // Each has a gap before it.
+    }
+    if st.quiet {
+        v.push((Item::Quiet, 12.0));
     }
     v
 }
@@ -247,8 +257,8 @@ fn tag_width(g: &Gfx, d: &Device) -> f32 {
 }
 
 /// Full and visible height of the Sound page's list.
-pub fn sound_height(st: &Island) -> (f32, f32) {
-    let all: f32 = st.audio.lines().iter().map(Line::height).sum();
+pub fn sound_height(st: &Island, cfg: &Config) -> (f32, f32) {
+    let all: f32 = st.audio.lines(&cfg.profiles).iter().map(Line::height).sum();
     (all, all.min(SOUND_H))
 }
 
@@ -520,6 +530,7 @@ fn idle(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
                 }
             }
             Item::Batteries => { device_tags(g, v, x + w); }
+            Item::Quiet => moon(g, x + 6.0, r.y + r.h / 2.0, 6.0, v.pal.accent, 0.95),
         }
         hits.push(Hit { r: area, act: Act::Show(item.page()), swipe: None });
         x += w + GAP;
@@ -625,6 +636,14 @@ fn hud(g: &mut Gfx, v: &View) {
         Some(Hud::TimerDone) => {
             g.ring(r.x + 19.0, cy, 8.0, 1.0, 2.4, v.pal.accent, 1.0);
             label(g, "Time's up", v.pal.fg);
+        }
+        Some(Hud::Mic(muted)) => {
+            microphone(g, v, r.x + 21.0, cy, *muted);
+            label(g, if *muted { "Microphone off" } else { "Microphone on" }, v.pal.fg);
+        }
+        Some(Hud::Quiet(on)) => {
+            moon(g, r.x + 20.0, cy, 7.0, v.pal.accent, if *on { 1.0 } else { 0.4 });
+            label(g, if *on { "Quiet" } else { "Quiet is off" }, v.pal.fg);
         }
         Some(Hud::Copied) => {
             let x = r.x + 19.0;
@@ -897,6 +916,12 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
 
     stage(g, v, 4);
     g.text("Notifications", Font::Title, Rect::new(x, y, 150.0, 22.0), v.pal.fg, 0.9, Align::Left);
+    // Holds pop-ups back, or lets them come again.
+    let b = Rect::new(x + g.text_width("Notifications", Font::Title) + 10.0, y - 1.0, 24.0, 24.0);
+    let c = b.centre();
+    g.dot(c.0, c.1, 12.0, if v.st.quiet { v.pal.accent } else { v.pal.fg }, if hot(v, b) { 0.28 } else if v.st.quiet { 0.2 } else { 0.09 });
+    moon(g, c.0, c.1, 5.5, if v.st.quiet { v.pal.accent } else { v.pal.fg }, if v.st.quiet { 1.0 } else { 0.75 });
+    hits.push(Hit { r: b, act: Act::Quiet, swipe: None });
     if !v.rows.is_empty() {
         let b = Rect::new(right - 60.0, y, 60.0, 22.0);
         g.text("Clear all", Font::Small, b, if hot(v, b) { v.pal.fg } else { v.pal.accent }, 1.0, Align::Right);
@@ -1225,13 +1250,13 @@ fn sound(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     let (x, w) = (r.x + PAD, r.w - 2.0 * PAD);
     heading(g, v, "Sound", 200.0, hits);
 
-    let (full, seen) = sound_height(v.st);
+    let (full, seen) = sound_height(v.st, v.cfg);
     let port = Rect::new(r.x, r.y + 50.0, r.w, seen);
     let a = &v.st.audio;
     hits.push(Hit { r: port, act: Act::Nothing, swipe: None });
     g.clip_rect(port, |g| {
         let mut y = port.y - v.scroll;
-        for line in a.lines() {
+        for line in a.lines(&v.cfg.profiles) {
             let row = Rect::new(x, y, w, line.height());
             y += row.h;
             // Lines only partly in view are drawn but cannot be pressed at a place that is cut off.
@@ -1249,6 +1274,26 @@ fn sound(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
                         slider(g, v, *ch, l, Rect { x: x + 122.0, w: w - 122.0, ..row }, &mut mine);
                     } else {
                         slider(g, v, *ch, l, row, &mut mine);
+                    }
+                }
+                Line::Profile(i) => {
+                    let p = &v.cfg.profiles[*i];
+                    let (used, b) = (a.uses(p), Rect::new(row.x - 8.0, row.y + 1.0, row.w + 16.0, row.h - 2.0));
+                    if used || hot(v, b) {
+                        g.fill(b, 12.0, if used { v.pal.accent } else { v.pal.fg }, if used { 0.16 } else { 0.08 });
+                    }
+                    let (out, mic) = a.devices_of(p);
+                    let there = out.is_some() || mic.is_some();
+                    let kind = out.map_or(Class::Headset, |e| e.kind);
+                    if p.out.is_some() { output_icon(g, v, kind, row.x + 10.0, row.centre().1) } else { microphone(g, v, row.x + 10.0, row.centre().1, false) }
+                    g.text(&p.name, Font::Body, Rect { x: row.x + 34.0, w: 170.0, ..row }, v.pal.fg, if there { 0.95 } else { 0.4 }, Align::Left);
+                    let s = if !there { "Not connected" } else { p.mic.as_ref().map_or("", |m| m.1.as_str()) };
+                    g.text(s, Font::Small, Rect { x: row.x + 210.0, w: row.w - 210.0 - 28.0, ..row }, v.pal.fg, 0.5, Align::Right);
+                    if used {
+                        tick(g, v, row);
+                    }
+                    if there {
+                        mine.push(Hit { r: b, act: Act::Profile(*i), swipe: None });
                     }
                 }
                 Line::Output(i) => choice(g, v, &a.outputs[*i], row, false, &mut mine),
@@ -1277,11 +1322,29 @@ fn choice(g: &mut Gfx, v: &View, e: &Endpoint, r: Rect, mic: bool, hits: &mut Ve
     }
     g.text(&e.name, Font::Body, Rect::new(r.x + 34.0, r.y, tw, r.h), v.pal.fg, if e.default { 1.0 } else { 0.8 }, Align::Left);
     if e.default {
-        let t = r.x + r.w - 10.0;
-        g.path(&[(t - 5.0, cy), (t - 1.0, cy + 4.0), (t + 6.0, cy - 5.0)], 2.0, v.pal.accent, 1.0);
+        tick(g, v, r);
     } else {
         hits.push(Hit { r: b, act: Act::UseSound(e.id.clone()), swipe: None });
     }
+}
+
+/// Marks the one in use, at the right end of its line.
+fn tick(g: &Gfx, v: &View, r: Rect) {
+    let (t, cy) = (r.x + r.w - 10.0, r.centre().1);
+    g.path(&[(t - 5.0, cy), (t - 1.0, cy + 4.0), (t + 6.0, cy - 5.0)], 2.0, v.pal.accent, 1.0);
+}
+
+/// A crescent.
+pub fn moon(g: &Gfx, x: f32, y: f32, r: f32, c: Rgb, a: f32) {
+    use std::f32::consts::{PI, TAU};
+    // Two circles, the second cut out of the first.
+    let (d, k, turn) = (0.62 * r, 0.86 * r, -0.7f32);
+    let outer = ((r * r + d * d - k * k) / (2.0 * r * d)).acos();
+    let inner = ((d * d + k * k - r * r) / (2.0 * d * k)).acos();
+    let on = |cx: f32, cy: f32, k: f32, q: f32| (x + cx + k * q.cos(), y + cy + k * q.sin());
+    let mut p: Vec<_> = (0..=24).map(|i| on(0.0, 0.0, r, turn + outer + (TAU - 2.0 * outer) * i as f32 / 24.0)).collect();
+    p.extend((1..16).map(|i| on(d * turn.cos(), d * turn.sin(), k, turn + PI + inner - 2.0 * inner * i as f32 / 16.0)));
+    g.area(&p, c, a);
 }
 
 fn microphone(g: &Gfx, v: &View, x: f32, cy: f32, muted: bool) {

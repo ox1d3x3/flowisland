@@ -5,11 +5,15 @@ use super::view::{self, View};
 use super::{now, pages, unix};
 use crate::core::config::{Config, Dial, IdleMode, Look, Motion, Source, MAX_MIXES};
 use crate::core::device::{Device, Link};
+use crate::core::audio::{Profile, MAX_PROFILES};
+use crate::core::keys::{Combo, Hotkey};
+use crate::core::rules::{clock, Rule, MAX_PEOPLE};
 use crate::core::spring::Spring;
 use crate::core::state::{Island, Mode};
 use crate::core::theme::{Hex, Mix, Palette, Rgb, THEMES};
 use crate::core::update::UpdateNews;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use windows::core::{w, Result, BOOL};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -36,16 +40,24 @@ pub enum Tab {
     Island,
     Behaviour,
     Alerts,
+    Apps,
+    Quiet,
+    Sound,
+    Keys,
     Devices,
     Advanced,
     About,
 }
 
-const TABS: [(Tab, &str); 7] = [
+const TABS: [(Tab, &str); 11] = [
     (Tab::Themes, "Themes"),
     (Tab::Island, "Island"),
     (Tab::Behaviour, "Behaviour"),
     (Tab::Alerts, "Alerts"),
+    (Tab::Apps, "Apps"),
+    (Tab::Quiet, "Quiet hours"),
+    (Tab::Sound, "Sound"),
+    (Tab::Keys, "Shortcuts"),
     (Tab::Devices, "Devices"),
     (Tab::Advanced, "Advanced"),
     (Tab::About, "Updates"),
@@ -68,6 +80,12 @@ pub enum Flag {
     Devices,
     Connect,
     AutoUpdate,
+    QuietNow,
+    Schedule,
+    QuietCalls,
+    QuietCodes,
+    QuietAlarms,
+    Keys,
 }
 
 /// The three colours of a combination.
@@ -98,6 +116,8 @@ pub enum Do {
     Square(Rect),
     Hue(Rect),
     Slide(Dial, Rect),
+    /// The next keys pressed become this shortcut.
+    Record(Hotkey),
     // Handled by the app.
     Flag(Flag),
     Turn(Dial, u32),
@@ -112,6 +132,16 @@ pub enum Do {
     Fahrenheit(bool),
     Display(String),
     Device(String),
+    /// App id, its name and what it may do.
+    Rule(String, String, Rule),
+    Day(usize),
+    AddPerson,
+    DropPerson(usize),
+    Combo(Hotkey, Option<Combo>),
+    SaveProfile,
+    UseProfile(usize),
+    RenameProfile(usize),
+    DropProfile(usize),
     Surprise,
     Keep,
     Drop(usize),
@@ -136,13 +166,17 @@ pub enum Ev {
     Up(f32, f32),
     LostCapture,
     Wheel(f32),
-    Key(VIRTUAL_KEY),
+    /// A key, and which of Ctrl, Alt, Shift and Win are held.
+    Key(VIRTUAL_KEY, [bool; 4]),
     Char(char),
     Paint,
     /// New scaling, and where Windows wants the window.
     Dpi(RECT),
     Close,
 }
+
+/// A shortcut is being typed, so keys with Alt are not for the window's menu.
+static RECORDING: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let xy = || ((lp.0 & 0xffff) as i16 as f32, (lp.0 >> 16 & 0xffff) as i16 as f32);
@@ -153,7 +187,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_LBUTTONUP => Ev::Up(xy().0, xy().1),
         WM_CAPTURECHANGED => Ev::LostCapture,
         WM_MOUSEWHEEL => Ev::Wheel((wp.0 >> 16 & 0xffff) as i16 as f32 / 120.0),
-        WM_KEYDOWN => Ev::Key(VIRTUAL_KEY(wp.0 as u16)),
+        WM_SYSCHAR if wp.0 != 32 => return LRESULT(0),
+        _ if m == WM_KEYDOWN || m == WM_SYSKEYDOWN && RECORDING.load(Relaxed) => {
+            let held = |k: VIRTUAL_KEY| GetKeyState(k.0 as i32) < 0;
+            Ev::Key(VIRTUAL_KEY(wp.0 as u16), [held(VK_CONTROL), held(VK_MENU), held(VK_SHIFT), held(VK_LWIN) || held(VK_RWIN)])
+        }
         WM_CHAR => Ev::Char(char::from_u32(wp.0 as u32).unwrap_or('\0')),
         WM_PAINT => {
             let _ = ValidateRect(Some(h), None);
@@ -183,6 +221,8 @@ pub struct Info<'a> {
     pub fahrenheit: bool,
     pub animate: bool,
     pub update: Option<&'a UpdateNews>,
+    /// Shortcuts another app has.
+    pub taken: &'a BTreeSet<Hotkey>,
 }
 
 /// One line on a card.
@@ -228,6 +268,7 @@ struct State {
     hsv: [f32; 3],
     /// Digits typed so far, while the colour field has the keyboard.
     typed: Option<String>,
+    recording: Option<Hotkey>,
     note: String,
     /// The next click on Reset means it.
     armed: bool,
@@ -302,7 +343,7 @@ impl Panel {
     fn with(hwnd: HWND, g: Gfx, demo: Island, startup: bool, displays: Vec<Display>) -> Self {
         let s = State {
             tab: Tab::Themes, scroll: Spring::new(0.0, 0.25, 0.0), full: (0.0, 0.0), enter: Spring::new(0.0, 0.32, 0.0), hits: vec![], pointer: None, press: None,
-            moving: HashMap::new(), mark: Spring::new(0.0, 0.3, 0.2), part: Part::Accent, hsv: [0.0; 3], typed: None, note: String::new(), armed: false, startup, displays, demo,
+            moving: HashMap::new(), mark: Spring::new(0.0, 0.3, 0.2), part: Part::Accent, hsv: [0.0; 3], typed: None, recording: None, note: String::new(), armed: false, startup, displays, demo,
         };
         Self { hwnd, g, s, caption: u32::MAX, dirty: true, moving: false }
     }
@@ -351,6 +392,9 @@ impl Panel {
         self.s.note = s.into();
         self.dirty = true;
     }
+    pub fn recording(&self) -> bool {
+        self.s.recording.is_some()
+    }
     pub fn part(&self) -> Part {
         self.s.part
     }
@@ -367,6 +411,12 @@ impl Panel {
     }
 
     pub fn on(&mut self, e: Ev) -> Option<Do> {
+        let r = self.handle(e);
+        RECORDING.store(self.recording(), Relaxed);
+        r
+    }
+
+    fn handle(&mut self, e: Ev) -> Option<Do> {
         let k = self.g.scale;
         let s = &mut self.s;
         self.dirty = true;
@@ -390,6 +440,7 @@ impl Panel {
                 if hit != Some(Do::Type) {
                     s.typed = None;
                 }
+                s.recording = None;
                 if hit != Some(Do::Reset) {
                     s.armed = false;
                 }
@@ -407,6 +458,7 @@ impl Panel {
                     Do::Tab(t) => s.show(t),
                     Do::Part(p) => s.part = p,
                     Do::Type => s.typed = Some(String::new()),
+                    Do::Record(h) => s.recording = Some(h),
                     Do::Square(_) | Do::Hue(_) | Do::Slide(..) => {}
                     Do::Reset if !s.armed => s.armed = true,
                     a => {
@@ -417,7 +469,8 @@ impl Panel {
             }
             Ev::LostCapture => s.press = None,
             Ev::Wheel(d) => s.roll(-d * 70.0),
-            Ev::Key(key) => match key {
+            Ev::Key(key, held) if s.recording.is_some() => return s.record(key, held),
+            Ev::Key(key, held) => match key {
                 VK_ESCAPE if s.typed.is_some() => s.typed = None,
                 VK_ESCAPE => return Some(Do::Close),
                 VK_DOWN => s.roll(60.0),
@@ -426,12 +479,11 @@ impl Panel {
                 VK_PRIOR => s.roll(-300.0),
                 VK_TAB => {
                     let at = TABS.iter().position(|t| t.0 == s.tab).unwrap_or(0);
-                    let back = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
-                    s.show(TABS[(at + if back { TABS.len() - 1 } else { 1 }) % TABS.len()].0);
+                    s.show(TABS[(at + if held[2] { TABS.len() - 1 } else { 1 }) % TABS.len()].0);
                 }
                 _ => {}
             },
-            Ev::Char('\u{16}') => return Some(Do::Paste),
+            Ev::Char('\u{16}') if s.tab == Tab::Themes => return Some(Do::Paste),
             Ev::Char(c) => return s.typing(c),
             Ev::Dpi(r) => {
                 let dpi = unsafe { GetDpiForWindow(self.hwnd) } as f32 / 96.0;
@@ -507,7 +559,32 @@ impl State {
             self.mark.target = TABS.iter().position(|x| x.0 == t).unwrap_or(0) as f32;
         }
         self.typed = None;
+        self.recording = None;
         self.armed = false;
+    }
+
+    fn record(&mut self, key: VIRTUAL_KEY, [ctrl, alt, shift, win]: [bool; 4]) -> Option<Do> {
+        let h = self.recording?;
+        let c = Combo { ctrl, alt, shift, win, key: key.0 };
+        self.note.clear();
+        match key {
+            VK_CONTROL | VK_MENU | VK_SHIFT | VK_LWIN | VK_RWIN => return None,
+            VK_ESCAPE => {}
+            VK_BACK | VK_DELETE => {
+                self.recording = None;
+                return Some(Do::Combo(h, None));
+            }
+            _ if c.fits() => {
+                self.recording = None;
+                return Some(Do::Combo(h, Some(c)));
+            }
+            _ => {
+                self.note = "Hold Ctrl, Alt or Win and press a letter, number or F key".into();
+                return None;
+            }
+        }
+        self.recording = None;
+        None
     }
 
     fn hit(&self, p: (f32, f32)) -> Option<Do> {
@@ -753,6 +830,76 @@ impl Pen<'_> {
                     row("Warn when a battery is below", "", Ctl::Dial(Dial::LowBattery)),
                 ]);
             }
+            Tab::Apps => {
+                let v: Vec<Row> = c.apps.list().into_iter().map(|(id, a)| row(a.name.clone(), "", pick(&a.rule, &Rule::ALL, |r| Do::Rule(id.clone(), a.name.clone(), r)))).collect();
+                self.words(y, "Smart sorts for you and keeps to quiet hours. Always show pops up even then. Silent only joins the list. Block keeps an app out of the island; Windows still lists it.");
+                if v.is_empty() {
+                    self.card(y, vec![row("No app has sent a notification yet", "Each one appears here once it does", Ctl::Nothing)]);
+                } else {
+                    self.card(y, v);
+                }
+            }
+            Tab::Quiet => {
+                let q = &c.quiet;
+                let now = match () {
+                    _ if i.st.quiet && !q.now => format!("Until {}", clock(q.to)),
+                    _ if q.skip => format!("Off until {}", clock(q.from)),
+                    _ => "Until you switch it off".into(),
+                };
+                self.card(y, vec![row("Quiet now", now, flag(i.st.quiet, Flag::QuietNow))]);
+                self.head(y, "On a schedule");
+                let mut v = vec![
+                    row("Follow the schedule", "", flag(q.schedule, Flag::Schedule)),
+                    row("From", "", Ctl::Dial(Dial::QuietFrom)),
+                    row("Until", if q.to <= q.from { "The next day" } else { "" }, Ctl::Dial(Dial::QuietTo)),
+                    row("Starts on", "", Ctl::Pick(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].iter().enumerate().map(|(n, d)| (d.to_string(), q.days[n], Do::Day(n))).collect())),
+                ];
+                v[1..].iter_mut().for_each(|r| r.on = q.schedule);
+                self.card(y, v);
+                self.head(y, "What gets through");
+                let mut v = vec![
+                    row("Calls", "", flag(q.calls, Flag::QuietCalls)),
+                    row("Security codes", "", flag(q.codes, Flag::QuietCodes)),
+                    row("Alarms", "From the Windows Clock app", flag(q.alarms, Flag::QuietAlarms)),
+                    row("People", "Whoever's name is in the title of a notification", if q.people.len() < MAX_PEOPLE { Ctl::Buttons(vec![("Add a name…".into(), Do::AddPerson)]) } else { Ctl::Nothing }),
+                ];
+                v.extend(q.people.iter().enumerate().map(|(n, p)| row(p.clone(), "", Ctl::Buttons(vec![("Remove".into(), Do::DropPerson(n))]))));
+                self.card(y, v);
+                self.words(y, "Everything else waits in the list, without a pop-up or a sound. Apps set to Always show get through as well.");
+            }
+            Tab::Sound => {
+                self.words(y, "A profile is an output and a microphone that belong together. Choose both in Windows or on the island's Sound page, then save them here.");
+                let a = &i.st.audio;
+                let mut v: Vec<Row> = c.profiles.iter().enumerate().map(|(n, p)| {
+                    let about = parts(p);
+                    let there = a.devices_of(p) != (None, None);
+                    let about = if there { about } else { format!("{about}, not connected") };
+                    let first = if a.uses(p) { "In use" } else { "Use" };
+                    row(p.name.clone(), about, Ctl::Buttons(vec![(first.into(), Do::UseProfile(n)), ("Rename…".into(), Do::RenameProfile(n)), ("Remove".into(), Do::DropProfile(n))]))
+                }).collect();
+                if c.profiles.len() < MAX_PROFILES {
+                    let now = a.profile().map_or("No sound device is in use".into(), |p| parts(&p));
+                    v.push(row("In use now", now, Ctl::Buttons(vec![("Save as a profile".into(), Do::SaveProfile)])));
+                }
+                self.card(y, v);
+                self.words(y, "Switch from the Sound page, the right-click menu or with a shortcut.");
+            }
+            Tab::Keys => {
+                self.card(y, vec![row("Keyboard shortcuts", "They work in every app", flag(c.keys.on, Flag::Keys))]);
+                self.head(y, "Click one to change it");
+                let v = Hotkey::ALL.into_iter().map(|h| {
+                    let here = self.s.recording == Some(h);
+                    let s = if here { "Press the new keys…".into() } else { c.keys.map.get(&h).map_or("Not set".into(), |k| k.to_string()) };
+                    let about = match h {
+                        _ if here => "Escape keeps the old ones, Backspace removes them",
+                        _ if i.taken.contains(&h) => "Windows or another app already uses these keys",
+                        Hotkey::Open => "Copies the code, if it has one",
+                        _ => "",
+                    };
+                    Row { on: c.keys.on, ..row(h.name(), about, Ctl::Buttons(vec![(s, Do::Record(h))])) }
+                }).collect();
+                self.card(y, v);
+            }
             Tab::Devices => {
                 self.card(y, vec![row("Read wireless devices", "Batteries of mice, keyboards, headsets and controllers", flag(c.devices, Flag::Devices))]);
                 self.head(y, "Batteries on the closed island");
@@ -778,7 +925,7 @@ impl Pen<'_> {
                 ]);
                 self.head(y, "Start over");
                 let s = if self.s.armed { "Click again to reset" } else { "Reset settings" };
-                self.card(y, vec![row("Everything as it was at first", "Keeps your saved colours, your town and what sorting learned", Ctl::Buttons(vec![(s.into(), Do::Reset)]))]);
+                self.card(y, vec![row("Everything as it was at first", "Keeps your colours, town, rules, sound profiles and what sorting learned", Ctl::Buttons(vec![(s.into(), Do::Reset)]))]);
             }
             Tab::About => {
                 let (s, b) = match i.update {
@@ -803,6 +950,13 @@ impl Pen<'_> {
     fn head(&mut self, y: &mut f32, s: &str) {
         self.g.text(s, Font::Small, Rect::new(X + 4.0, *y + 6.0, WIDE, 20.0), self.pal.fg, 0.6, Align::Left);
         *y += 30.0;
+    }
+
+    /// A few lines about the page.
+    fn words(&mut self, y: &mut f32, s: &str) {
+        let lines = (self.g.text_width(s, Font::Small) / (WIDE - 40.0)).ceil();
+        self.g.text_lines(s, Font::Small, Rect::new(X + 4.0, *y + 4.0, WIDE - 8.0, 17.0 * lines), self.pal.fg, 0.6, Align::Left, true);
+        *y += 17.0 * lines + 14.0;
     }
 
     fn panel(&self, r: Rect) {
@@ -852,7 +1006,7 @@ impl Pen<'_> {
                 self.g.fill(bar, 11.0, self.pal.fg, 0.07);
                 let mut x = bar.x + 3.0;
                 for ((s, on, a), w) in all.into_iter().zip(ws) {
-                    let b = Rect::new(x, bar.y + 3.0, w, 26.0);
+                    let b = Rect::new(x + 1.0, bar.y + 3.0, w - 2.0, 26.0);
                     if on {
                         self.g.fill(b, 8.5, self.pal.accent, 1.0);
                     } else if self.hot(b) {
@@ -1073,6 +1227,14 @@ fn clipped(p: &mut Pen, r: Rect, f: impl FnOnce(&mut Pen)) {
     p.g.pop_clip();
 }
 
+/// What a sound profile is made of.
+fn parts(p: &Profile) -> String {
+    match (&p.out, &p.mic) {
+        (Some(o), Some(m)) if o.1 == m.1 => format!("{} and its microphone", o.1),
+        (o, m) => o.iter().chain(m).map(|d| d.1.as_str()).collect::<Vec<_>>().join(" and "),
+    }
+}
+
 fn slot(y: f32, n: usize) -> Rect {
     let gap = (WIDE - 4.0 * TILE.0) / 3.0;
     Rect::new(X + (n % 4) as f32 * (TILE.0 + gap), y + (n / 4) as f32 * (TILE.1 + 10.0), TILE.0, TILE.1)
@@ -1104,6 +1266,24 @@ fn sign(g: &Gfx, t: Tab, x: f32, y: f32, c: Rgb, a: f32) {
         Tab::Alerts => {
             g.path(&[(x - 7.0, y + 4.0), (x - 4.8, y + 1.0), (x - 4.8, y - 2.0), (x - 2.6, y - 5.6), (x, y - 6.6), (x + 2.6, y - 5.6), (x + 4.8, y - 2.0), (x + 4.8, y + 1.0), (x + 7.0, y + 4.0), (x - 7.0, y + 4.0)], w, c, a);
             g.line(&[(x - 1.6, y + 6.8), (x + 1.6, y + 6.8)], w, c, a);
+        }
+        Tab::Apps => {
+            for (dx, dy) in [(-7.0, -7.0), (1.2, -7.0), (-7.0, 1.2), (1.2, 1.2)] {
+                g.frame_line(Rect::new(x + dx, y + dy, 5.8, 5.8), 1.8, w, c, a);
+            }
+        }
+        Tab::Quiet => view::moon(g, x, y, 7.5, c, a),
+        Tab::Sound => {
+            for (dx, h) in [(-6.6, 3.0), (-2.2, 6.5), (2.2, 4.4), (6.6, 2.0)] {
+                g.line(&[(x + dx, y - h), (x + dx, y + h)], 2.0, c, a);
+            }
+        }
+        Tab::Keys => {
+            g.frame_line(Rect::new(x - 8.0, y - 5.5, 16.0, 11.0), 2.6, w, c, a);
+            for dx in [-4.0, 0.0, 4.0] {
+                g.dot(x + dx, y - 1.8, 0.95, c, a);
+            }
+            g.line(&[(x - 3.0, y + 2.2), (x + 3.0, y + 2.2)], 1.5, c, a);
         }
         Tab::Devices => {
             g.frame_line(Rect::new(x - 5.0, y - 7.5, 10.0, 15.0), 5.0, w, c, a);

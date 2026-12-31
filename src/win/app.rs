@@ -2,21 +2,23 @@
 use super::gfx::{Gfx, Rect};
 use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{ask, audio, devices, film, headset, media, notify, now, pages, settings, shell, system, unix, update, watch, weather, Msg, Ui, WM_WAKE};
-use crate::core::audio::{Audio, Channel, Level};
+use super::{ask, audio, devices, film, headset, media, notify, now, pages, settings, shell, system, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
+use crate::core::audio::{Audio, Channel, Level, Profile, MAX_PROFILES};
 use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
 use crate::core::device::{Class, Device, Event, Link};
 use crate::core::headset::{Brand, Choice, Power, Powers, State, Status, Switch, Topic};
+use crate::core::keys::{Combo, Hotkey};
 use crate::core::pace::Pace;
 use crate::core::rank::Kind;
+use crate::core::rules::{Rule, MAX_PEOPLE};
 use crate::core::spring::Spring;
 use crate::core::state::{DeviceNews, Hud, Island, Media, Mode, Page, Raw};
 use crate::core::theme::{dominant, Hex, Mix, Palette, Rgb, DEFAULT_ACCENT, THEMES};
 use crate::core::update::{UpdateNews, RELEASES};
 use crate::core::weather::{Day, Hour, Weather};
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use windows::core::{w, Result, HSTRING, PCWSTR};
@@ -62,6 +64,8 @@ pub enum Ev {
     Hardware,
     Woke,
     Panel(settings::Ev),
+    /// A keyboard shortcut, by its place in `Hotkey::ALL`.
+    Hotkey(usize),
 }
 
 thread_local! {
@@ -94,6 +98,7 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_POWERBROADCAST => { push(Ev::Tick); push(Ev::Woke) }
         WM_DEVICECHANGE => { push(Ev::Hardware); return LRESULT(1) }
         WM_WAKE => push(Ev::Wake),
+        WM_HOTKEY => push(Ev::Hotkey(wp.0)),
         WM_CLOSE | WM_ENDSESSION => unsafe { PostQuitMessage(0) },
         _ => {
             if TASKBAR.with(|t| m != 0 && *t.borrow() == m) {
@@ -131,8 +136,11 @@ struct App {
     rx: Receiver<Msg>,
     /// For what has to be done elsewhere.
     ui: Option<Ui>,
-    /// The question for a town is on the screen.
+    /// A question is on the screen.
     asking: bool,
+    /// Shortcuts Windows was asked for, and those it refused.
+    keys: BTreeMap<Hotkey, Combo>,
+    taken: BTreeSet<Hotkey>,
     notify: Option<Sender<notify::Cmd>>,
     media: Option<Sender<media::Cmd>>,
     audio: Option<Sender<audio::Cmd>>,
@@ -228,6 +236,12 @@ fn system_accent() -> Rgb {
     UISettings::new()
         .and_then(|u| u.GetColorValue(UIColorType::Accent))
         .map_or(DEFAULT_ACCENT, |c| Rgb(c.R as f32 / 255.0, c.G as f32 / 255.0, c.B as f32 / 255.0).readable())
+}
+
+/// Days since Monday, and minutes since midnight.
+fn weekday() -> (usize, u32) {
+    let t = unsafe { GetLocalTime() };
+    ((t.wDayOfWeek as usize + 6) % 7, t.wHour as u32 * 60 + t.wMinute as u32)
 }
 
 fn time_strings() -> (String, String) {
@@ -335,7 +349,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, save: false, rx, ui: None, asking: false, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, save: false, rx, ui: None, asking: false, keys: BTreeMap::new(), taken: BTreeSet::new(), notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -503,6 +517,12 @@ impl App {
                 if let Some(d) = self.panel.as_mut().and_then(|p| p.on(e)) {
                     self.change(d);
                 }
+                self.bind_keys();
+            }
+            Ev::Hotkey(i) => {
+                if let Some(h) = Hotkey::ALL.get(i) {
+                    self.hotkey(*h);
+                }
             }
             Ev::Woke => {
                 self.look_for_devices();
@@ -521,7 +541,12 @@ impl App {
         let t = now();
         match m {
             Msg::Notices(list) => {
-                let fresh = self.st.sync(list, &self.cfg.habits, t);
+                self.hush();
+                let day = unix() / 86_400;
+                for r in list.iter().filter(|r| r.id < SAMPLE_ID || self.demo) {
+                    self.save |= self.cfg.apps.met(&r.app_id, &r.app, day);
+                }
+                let fresh = self.st.sync(list, &self.cfg, t);
                 let loud = fresh.iter().filter_map(|id| self.st.notice(*id)).any(|n| n.kind != Kind::Promo);
                 if loud && self.cfg.sound && !self.full {
                     unsafe { let _ = PlaySoundW(w!("Notification.Default"), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT | SND_SYSTEM); }
@@ -552,13 +577,10 @@ impl App {
                 }
             }
             Msg::Mic(_) if self.sliding_volume(Channel::Mic) => {}
-            Msg::Place(name) => {
+            Msg::Typed(what, answer) => {
                 self.asking = false;
-                if let Some(name) = name {
-                    (self.st.no_weather, self.st.weather) = (None, None);
-                    self.ask_weather(weather::Cmd::Find(name));
-                    self.cfg.weather = true;
-                    self.open(Page::Weather);
+                if let Some(s) = answer.map(|s| s.trim().chars().take(60).collect::<String>()).filter(|s| !s.is_empty()) {
+                    self.typed(what, s);
                 }
             }
             Msg::Mic(l) => self.st.audio.mic = Some(l),
@@ -664,12 +686,131 @@ impl App {
         }
     }
 
-    fn choose_place(&mut self) {
+    fn ask(&mut self, what: Ask) {
         let Some(ui) = self.ui.clone().filter(|_| !self.asking) else { return };
-        let old = self.cfg.place.as_ref().map_or("", |p| &p.name).to_string();
+        let (title, question, old) = match what {
+            Ask::Place => ("Weather", "Town or city:", self.cfg.place.as_ref().map_or("", |p| &p.name)),
+            Ask::Person => ("Quiet hours", "Name, as it stands in notifications:", ""),
+            Ask::Profile(i) => ("Sound profile", "Name:", self.cfg.profiles.get(i).map_or("", |p| &p.name)),
+        };
+        let old = old.to_string();
         self.asking = true;
         // On a thread of its own, or the island and its settings would stand still until the answer.
-        std::thread::spawn(move || ui.send(Msg::Place(ask::line("Weather", "Town or city:", &old))));
+        std::thread::spawn(move || ui.send(Msg::Typed(what, ask::line(title, question, &old))));
+    }
+
+    fn typed(&mut self, what: Ask, s: String) {
+        let before = self.cfg.clone();
+        match what {
+            Ask::Place => {
+                (self.st.no_weather, self.st.weather) = (None, None);
+                self.ask_weather(weather::Cmd::Find(s));
+                self.cfg.weather = true;
+                self.save = true;
+                return self.open(Page::Weather);
+            }
+            Ask::Person => {
+                let p = &mut self.cfg.quiet.people;
+                if !p.contains(&s) && p.len() < MAX_PEOPLE {
+                    p.push(s);
+                }
+            }
+            Ask::Profile(i) => {
+                if let Some(p) = self.cfg.profiles.get_mut(i) {
+                    p.name = s;
+                }
+            }
+        }
+        self.follow(before);
+    }
+
+    /// Finds out whether it is time to be quiet.
+    fn hush(&mut self) {
+        let (day, minute) = weekday();
+        let q = self.cfg.quiet.at(day, minute);
+        if std::mem::replace(&mut self.st.quiet, q) != q {
+            self.dirty = true;
+            if let Some(p) = &mut self.panel {
+                p.refresh();
+            }
+        }
+    }
+
+    fn toggle_quiet(&mut self) {
+        let before = self.cfg.clone();
+        let (day, minute) = weekday();
+        self.cfg.quiet.toggle(day, minute);
+        self.follow(before);
+    }
+
+    /// Asks Windows for the shortcuts in use, or gives them back.
+    fn bind_keys(&mut self) {
+        // While a new one is being typed, the old ones must reach the settings window.
+        let free = !self.cfg.keys.on || self.panel.as_ref().is_some_and(|p| p.recording());
+        if if free { self.keys.is_empty() } else { self.keys == self.cfg.keys.map } {
+            return;
+        }
+        self.taken.clear();
+        for (i, h) in Hotkey::ALL.iter().enumerate() {
+            if self.keys.contains_key(h) {
+                unsafe { let _ = UnregisterHotKey(Some(self.hwnd), i as i32); }
+            }
+        }
+        self.keys = if free { BTreeMap::new() } else { self.cfg.keys.map.clone() };
+        for (i, h) in Hotkey::ALL.iter().enumerate() {
+            let Some(c) = self.keys.get(h) else { continue };
+            let mut m = MOD_NOREPEAT;
+            for (on, k) in [(c.ctrl, MOD_CONTROL), (c.alt, MOD_ALT), (c.shift, MOD_SHIFT), (c.win, MOD_WIN)] {
+                if on {
+                    m |= k;
+                }
+            }
+            if let Err(e) = unsafe { RegisterHotKey(Some(self.hwnd), i as i32, m, c.key as u32) } {
+                shell::log(&format!("shortcut {c} refused: {e}"));
+                self.taken.insert(*h);
+            }
+        }
+        if let Some(p) = &mut self.panel {
+            p.refresh();
+        }
+    }
+
+    fn hotkey(&mut self, h: Hotkey) {
+        let t = now();
+        let shown = self.st.peeked().map(|n| (n.raw.id, n.code.clone()));
+        match h {
+            Hotkey::Island if !self.full => {
+                self.act(Act::Toggle);
+                self.foreground = unsafe { GetForegroundWindow() }.0 as isize;
+                self.left_at = t + KEY_OPEN; // There is no pointer to keep it open.
+            }
+            Hotkey::Open => match shown {
+                Some((_, Some(code))) => self.act(Act::Copy(code)),
+                Some((id, _)) => self.act(Act::Open(id)),
+                None => {}
+            },
+            Hotkey::Dismiss => if let Some((id, _)) = shown {
+                self.act(Act::Dismiss(vec![id]));
+            },
+            Hotkey::Mic => {
+                self.act(Act::Mute(Channel::Mic));
+                if let Some(l) = self.st.audio.mic {
+                    self.st.show_hud(Hud::Mic(l.muted), t);
+                }
+            }
+            Hotkey::Output => if let Some(id) = self.st.audio.step_output(1).map(|e| e.id.clone()) {
+                self.act(Act::UseSound(id));
+            },
+            Hotkey::Profile => if let Some(i) = self.st.audio.next_profile(&self.cfg.profiles) {
+                self.act(Act::Profile(i));
+            },
+            Hotkey::Quiet => {
+                self.toggle_quiet();
+                self.st.show_hud(Hud::Quiet(self.st.quiet), t);
+            }
+            _ => {}
+        }
+        self.wake_up();
     }
 
     /// Brings the calendar up to date, or moves it.
@@ -812,12 +953,28 @@ impl App {
                 }
                 self.sound(audio::Cmd::Use(id));
             }
+            Act::Profile(i) => {
+                let Some(p) = self.cfg.profiles.get(i) else { return };
+                let (out, mic) = self.st.audio.devices_of(p);
+                let (out, mic) = (out.map(|e| e.id.clone()), mic.map(|e| e.id.clone()));
+                let name = if (&out, &mic) == (&None, &None) { format!("{} isn't connected", p.name) } else { p.name.clone() };
+                if out.is_some() {
+                    self.output = out.clone(); // One message is enough, with the profile's name.
+                }
+                for id in out.into_iter().chain(mic) {
+                    self.act(Act::UseSound(id));
+                }
+                if !self.st.expanded {
+                    self.st.show_hud(Hud::Output(name), t);
+                }
+            }
+            Act::Quiet => self.toggle_quiet(),
             Act::Page(p) => self.go(p),
             // Without open on hover, the first click opens the whole island to choose from.
             Act::Show(p) => self.open(if self.cfg.hover { p } else { Page::Home }),
             Act::Month(0) => self.turn_calendar(0),
             Act::Month(n) => self.turn_calendar(self.st.calendar.away + n),
-            Act::ChoosePlace => self.choose_place(),
+            Act::ChoosePlace => self.ask(Ask::Place),
             Act::Link(u) => shell::open(u.into()),
             Act::OnIsland(id) => {
                 if !self.cfg.hidden_devices.remove(&id) {
@@ -888,6 +1045,7 @@ impl App {
 
     fn tick(&mut self) {
         let t = now();
+        self.hush();
         let s = time_strings();
         if (&s.0, &s.1) != (&self.clock, &self.date) {
             (self.clock, self.date) = s;
@@ -917,6 +1075,7 @@ impl App {
         let f = unsafe { GetForegroundWindow() }.0 as isize;
         if f != self.foreground {
             self.foreground = f;
+            self.left_at = self.left_at.min(t); // Opened by key, and now something else is in use.
             unsafe { let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
         }
         // Windows does not always tell when the island shrinks away from under the pointer.
@@ -983,7 +1142,7 @@ impl App {
 
     fn most_scroll(&self) -> f32 {
         if self.st.page == Page::Sound {
-            let (all, seen) = view::sound_height(&self.st);
+            let (all, seen) = view::sound_height(&self.st, &self.cfg);
             all - seen
         } else if self.st.page == Page::Headset {
             let (all, seen) = view::headset_height(&self.st);
@@ -1287,12 +1446,27 @@ impl App {
         let c = &self.cfg;
         // Headsets whose settings can be changed.
         let sets: Vec<(String, String)> = self.st.devices.present().filter(|d| d.brand.is_some()).take(10).map(|d| (d.id.clone(), d.name.replace('&', "&&"))).collect();
+        // The app whose notification is under the pointer.
+        let id = self.pointer.and_then(|p| self.hit(p)).and_then(|h| match &h.act {
+            Act::Open(id) => Some(*id),
+            Act::Dismiss(ids) => ids.first().copied(),
+            Act::Group(app) => self.st.notices.iter().find(|n| n.raw.app_id == *app).map(|n| n.raw.id),
+            _ => None,
+        });
+        let app = id.and_then(|id| self.st.notice(id)).map(|n| (n.raw.app_id.clone(), n.raw.app.clone()));
         let picked = unsafe {
             let Ok(m) = CreatePopupMenu() else { return };
             let item = |m: HMENU, id: usize, s: &str, on: bool| {
                 let _ = AppendMenuW(m, MF_STRING | if on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) }, id, &HSTRING::from(s));
             };
             let line = |m: HMENU| { let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null()); };
+            if let (Some((id, name)), Ok(sub)) = (&app, CreatePopupMenu()) {
+                for (i, (s, r)) in Rule::ALL.iter().enumerate() {
+                    item(sub, 200 + i, s, c.apps.rule(id) == *r);
+                }
+                let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, &HSTRING::from(format!("From {}", name.replace('&', "&&"))));
+                line(m);
+            }
             item(m, 2, "Settings…", false);
             item(m, 13, "Sound…", false);
             for (i, (_, name)) in sets.iter().enumerate() {
@@ -1306,6 +1480,13 @@ impl App {
                 item(sub, 71, "Batteries", c.island_batteries);
                 let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, w!("Show on the island"));
             }
+            if let (false, Ok(sub)) = (c.profiles.is_empty(), CreatePopupMenu()) {
+                for (i, p) in c.profiles.iter().enumerate() {
+                    item(sub, 160 + i, &p.name.replace('&', "&&"), self.st.audio.uses(p));
+                }
+                let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, w!("Sound profile"));
+            }
+            item(m, 19, "Quiet", self.st.quiet);
             item(m, 18, "Open on hover", c.hover);
             item(m, 7, "Minimise in full screen", c.minimise_fullscreen);
             line(m);
@@ -1342,6 +1523,12 @@ impl App {
             16 => set(Flag::Time),
             17 => set(Flag::Weather),
             18 => set(Flag::Hover),
+            19 => set(Flag::QuietNow),
+            n @ 160..=169 => return self.act(Act::Profile(n as usize - 160)),
+            n @ 200..=203 => {
+                let Some((id, name)) = app else { return };
+                Do::Rule(id, name, Rule::ALL[n as usize - 200].1)
+            }
             71 => set(Flag::Batteries),
             81 => Do::Check,
             82 => Do::Update,
@@ -1378,7 +1565,7 @@ impl App {
     fn info(&self) -> Info<'_> {
         Info {
             cfg: &self.cfg, st: &self.st, back: self.back, accent: self.accent, second: self.second, tone: self.tone.pos, system_accent: self.system_accent,
-            windows_light: self.windows_light, clock: &self.clock, date: &self.date, fahrenheit: self.fahrenheit(), animate: self.animate, update: self.update.as_ref(),
+            windows_light: self.windows_light, clock: &self.clock, date: &self.date, fahrenheit: self.fahrenheit(), animate: self.animate, update: self.update.as_ref(), taken: &self.taken,
         }
     }
 
@@ -1401,6 +1588,7 @@ impl App {
                     p.set_startup(shell::runs_at_startup());
                 }
             }
+            Do::Flag(Flag::QuietNow) => return self.toggle_quiet(),
             Do::Flag(f) => {
                 let on = match f {
                     Flag::Time => &mut c.time,
@@ -1416,7 +1604,12 @@ impl App {
                     Flag::Devices => &mut c.devices,
                     Flag::Connect => &mut c.connect_alerts,
                     Flag::AutoUpdate => &mut c.auto_update,
-                    Flag::Startup => return,
+                    Flag::Schedule => &mut c.quiet.schedule,
+                    Flag::QuietCalls => &mut c.quiet.calls,
+                    Flag::QuietCodes => &mut c.quiet.codes,
+                    Flag::QuietAlarms => &mut c.quiet.alarms,
+                    Flag::Keys => &mut c.keys.on,
+                    Flag::Startup | Flag::QuietNow => return,
                 };
                 *on ^= true;
             }
@@ -1452,6 +1645,26 @@ impl App {
                     c.hidden_devices.insert(id);
                 }
             }
+            Do::Rule(id, name, r) => c.apps.set(&id, &name, r),
+            Do::Day(d) => c.quiet.days[d] ^= true,
+            Do::AddPerson => return self.ask(Ask::Person),
+            Do::DropPerson(n) if n < c.quiet.people.len() => { c.quiet.people.remove(n); }
+            Do::Combo(h, k) => c.keys.set(h, k),
+            Do::SaveProfile => {
+                let s = match self.st.audio.profile() {
+                    None => "No sound device is in use",
+                    Some(p) if c.profiles.iter().any(|q: &Profile| (&q.out, &q.mic) == (&p.out, &p.mic)) => "You already have this one",
+                    Some(_) if c.profiles.len() >= MAX_PROFILES => "Remove one first",
+                    Some(p) => {
+                        c.profiles.push(p);
+                        "Saved"
+                    }
+                };
+                self.say(s);
+            }
+            Do::UseProfile(i) => return self.act(Act::Profile(i)),
+            Do::RenameProfile(i) => return self.ask(Ask::Profile(i)),
+            Do::DropProfile(i) if i < c.profiles.len() => { c.profiles.remove(i); }
             Do::Keep => {
                 let s = if c.mixes.contains(&mix) {
                     "You already saved this one"
@@ -1477,12 +1690,13 @@ impl App {
                 }
                 _ => self.say("There is no colour on the clipboard"),
             },
-            Do::Place => return self.choose_place(),
+            Do::Place => return self.ask(Ask::Place),
             Do::Here => c.place = None,
             Do::Popups => shell::open("ms-settings:notifications".into()),
             Do::Samples => self.test_notifications(),
             Do::Forget => {
                 c.habits.clear();
+                c.apps.forget();
                 self.say("Forgotten");
             }
             Do::Reset => {
@@ -1528,6 +1742,11 @@ impl App {
             self.ask_weather(weather::Cmd::Want(c.weather, c.place.clone()));
             (self.st.weather, self.st.no_weather) = (None, None);
         }
+        if (&self.cfg.apps, &self.cfg.quiet) != (&before.apps, &before.quiet) {
+            self.hush();
+            self.st.sort_again(&self.cfg, now());
+        }
+        self.bind_keys();
         if !self.cfg.pixel_shift {
             self.shift = (0, 0);
         }
@@ -1547,7 +1766,7 @@ impl App {
         let mut list: Vec<Raw> = self.st.notices.iter().map(|n| n.raw.clone()).collect();
         list.retain(|r| r.id < SAMPLE_ID);
         self.st.dismiss(&(SAMPLE_ID..SAMPLE_ID + 8).collect::<Vec<_>>());
-        self.st.sync(list.clone(), &self.cfg.habits, now());
+        self.st.sync(list.clone(), &self.cfg, now());
         list.extend(samples());
         self.st.expanded = false;
         self.msg(Msg::Notices(list));
@@ -1555,6 +1774,8 @@ impl App {
 }
 
 const SAMPLE_ID: u32 = 0xF100_0000;
+/// Seconds the island stays open after a shortcut opened it.
+const KEY_OPEN: f64 = 8.0;
 
 fn samples() -> Vec<Raw> {
     let t = unix();
@@ -1714,8 +1935,10 @@ pub fn run() -> Result<()> {
     let mut app = App::new(hwnd, g, rx, cfg, path, demo)?;
     let ui = Ui { tx, hwnd: hwnd.0 as isize };
     app.ui = Some(ui.clone());
+    app.bind_keys();
+    app.hush();
     if demo {
-        app.st.sync(vec![], &app.cfg.habits, now());
+        app.st.sync(vec![], &app.cfg, now());
         app.st.set_media(Some(sample_media()), now());
         app.st.audio = sample_audio();
         app.device_news(sample_devices().into_iter().take(2).chain([sample_buds()]).collect(), now());
@@ -1972,7 +2195,7 @@ fn record(dir: &str) -> Result<()> {
     let mut app = App::new(hwnd, Gfx::new(CANVAS_W, CANVAS_H, 2.0, false)?, rx, Config::default(), PathBuf::new(), true)?;
     (app.animate, app.fahrenheit, app.clock, app.date) = (true, false, "9:41".into(), "Thu 31 Dec".into());
     app.battery = None;
-    app.st.sync(vec![], &app.cfg.habits, now());
+    app.st.sync(vec![], &app.cfg, now());
     app.st.audio = Audio { outputs: vec![], mic: None, ..sample_audio() };
     let mut near = sample_devices();
     near.truncate(2);
@@ -2045,7 +2268,7 @@ fn record(dir: &str) -> Result<()> {
     app.st.show_hud(Hud::Device(DeviceNews::Connected, late), now());
     play(&mut app, &mut panel, away, 2.4, None, false);
     // A code arrives.
-    app.st.sync(samples().into_iter().filter(|r| r.title == "Security code").collect(), &app.cfg.habits, now());
+    app.st.sync(samples().into_iter().filter(|r| r.title == "Security code").collect(), &app.cfg, now());
     play(&mut app, &mut panel, away, 2.4, None, false);
     app.st.end_peek();
     app.st.dismiss(&(SAMPLE_ID..SAMPLE_ID + 8).collect::<Vec<_>>());
@@ -2089,7 +2312,7 @@ fn snapshot(dir: &str) -> Result<()> {
     app.clock = "6:19".into();
     app.date = "Thu 31 Dec".into();
     app.battery = Some((82, false));
-    app.st.sync(vec![], &app.cfg.habits, now());
+    app.st.sync(vec![], &app.cfg, now());
     let shot = |app: &mut App, name: &str| {
         for _ in 0..400 {
             app.active_at = now();
@@ -2117,7 +2340,7 @@ fn snapshot(dir: &str) -> Result<()> {
     app.st.welcome = true;
     shot(&mut app, "03-welcome");
     app.st.welcome = false;
-    app.st.sync(samples(), &app.cfg.habits, now());
+    app.st.sync(samples(), &app.cfg, now());
     shot(&mut app, "04-peek-code");
     app.st.dismiss(&[p + 2, p + 4]);
     shot(&mut app, "05-peek-message");
@@ -2128,7 +2351,7 @@ fn snapshot(dir: &str) -> Result<()> {
     app.pointer = None;
     app.st.end_peek();
     app.st.dismiss(&(p..p + 8).collect::<Vec<_>>());
-    app.st.sync(vec![], &app.cfg.habits, now());
+    app.st.sync(vec![], &app.cfg, now());
     app.st.set_media(Some(sample_media()), now());
     shot(&mut app, "07-music");
     app.st.timer_len = 1500.0;
@@ -2147,7 +2370,7 @@ fn snapshot(dir: &str) -> Result<()> {
     shot(&mut app, "12-power");
     app.st.set_media(Some(sample_media()), now());
     app.st.expanded = true;
-    app.st.sync(samples(), &app.cfg.habits, now());
+    app.st.sync(samples(), &app.cfg, now());
     app.pointer = Some((200.0, 330.0));
     shot(&mut app, "13-expanded");
     app.cfg.notch = true;
@@ -2209,8 +2432,8 @@ fn snapshot(dir: &str) -> Result<()> {
     shot(&mut app, "26-always-music");
     app.st.expanded = true;
     shot(&mut app, "27-panel");
-    app.st.sync(vec![], &app.cfg.habits, now());
-    app.st.sync(samples(), &app.cfg.habits, now());
+    app.st.sync(vec![], &app.cfg, now());
+    app.st.sync(samples(), &app.cfg, now());
     app.cfg.true_black = false;
     app.pointer = Some((230.0, 141.0));
     shot(&mut app, "28-panel-full-glass");
@@ -2265,15 +2488,15 @@ fn snapshot(dir: &str) -> Result<()> {
     app.go(Page::Weather);
     shot(&mut app, "59-no-weather");
     app.st.set_media(Some(sample_media()), now());
-    app.st.sync(vec![], &app.cfg.habits, now());
-    app.st.sync(samples(), &app.cfg.habits, now());
+    app.st.sync(vec![], &app.cfg, now());
+    app.st.sync(samples(), &app.cfg, now());
     app.st.devices.sync(sample_devices(), 20);
     app.cfg.look = Look::White;
     app.st.page = Page::Home;
     app.pointer = None;
     shot(&mut app, "31-white-panel");
     app.st.dismiss(&(p..p + 8).collect::<Vec<_>>());
-    app.st.sync(vec![], &app.cfg.habits, now());
+    app.st.sync(vec![], &app.cfg, now());
     app.st.media = None;
     app.st.audio = Audio::default();
     app.st.devices = Default::default();
@@ -2292,8 +2515,8 @@ fn snapshot(dir: &str) -> Result<()> {
     app.cfg.notch = true;
     shot(&mut app, "18-white-notch");
     app.cfg.notch = false;
-    app.st.sync(vec![], &app.cfg.habits, now());
-    app.st.sync(samples(), &app.cfg.habits, now());
+    app.st.sync(vec![], &app.cfg, now());
+    app.st.sync(samples(), &app.cfg, now());
     shot(&mut app, "19-white-peek");
     app.st.expanded = true;
     app.pointer = Some((200.0, 330.0));
@@ -2316,10 +2539,38 @@ fn snapshot(dir: &str) -> Result<()> {
     app.st.dismiss(&(p..p + 8).collect::<Vec<_>>());
     app.cfg = Config::default();
     app.cfg.mixes = vec![Mix::surprise(1), Mix::surprise(2)];
+    app.st.show_hud(Hud::Mic(true), now() + 60.0);
+    shot(&mut app, "71-mic");
+    app.st.show_hud(Hud::Quiet(true), now() + 60.0);
+    shot(&mut app, "72-quiet");
+    app.st.tick(now() + 100.0, false);
+    // Rules, quiet hours, profiles and shortcuts.
+    let two = |id: &str, name: &str| Some((id.to_string(), name.to_string()));
+    app.cfg.profiles = vec![
+        Profile { name: "Headset".into(), out: two("2", "Arctis Nova 7"), mic: two("4", "Arctis Nova 7") },
+        Profile { name: "Speakers and webcam".into(), out: two("1", "Speakers"), mic: two("5", "Webcam") },
+        Profile { name: "Earbuds".into(), out: two("9", "Ear (2)"), mic: None },
+    ];
+    for (i, r) in samples().iter().enumerate() {
+        app.cfg.apps.set(&r.app_id, &r.app, [Rule::Block, Rule::Always, Rule::Smart, Rule::Always, Rule::Smart, Rule::Silent, Rule::Smart, Rule::Always][i]);
+    }
+    (app.cfg.quiet.now, app.cfg.quiet.schedule, app.cfg.keys.on) = (true, true, true);
+    app.cfg.quiet.people = vec!["Ana".into(), "Priya".into()];
+    app.taken.insert(Hotkey::Quiet);
+    app.hush();
+    shot(&mut app, "73-quiet-idle");
+    app.st.sync(samples(), &app.cfg, now());
+    app.st.expanded = true;
+    shot(&mut app, "74-quiet-panel");
+    app.st.page = Page::Sound;
+    shot(&mut app, "75-profiles");
+    app.st.page = Page::Home;
+    app.st.expanded = false;
     let mut window = settings::Panel::picture(2.0, preview_island())?;
     let shots = [
         (62, "", Tab::Themes, 0.0, None), (63, "Neon", Tab::Themes, 420.0, Some((300.0, 520.0))), (64, "Aurora", Tab::Island, 0.0, None), (65, "Lavender", Tab::Behaviour, 0.0, None),
         (66, "Sky", Tab::Alerts, 0.0, None), (67, "Graphite", Tab::Devices, 0.0, None), (68, "Gold", Tab::Advanced, 0.0, None), (69, "Rose", Tab::Themes, 0.0, None), (70, "Ember", Tab::About, 0.0, None),
+        (76, "", Tab::Apps, 0.0, None), (77, "Lavender", Tab::Quiet, 0.0, None), (78, "", Tab::Quiet, 999.0, None), (79, "Graphite", Tab::Sound, 0.0, None), (80, "Aurora", Tab::Keys, 0.0, None),
     ];
     for (n, theme, tab, scroll, pointer) in shots {
         app.cfg.theme = THEMES.iter().find(|t| t.0 == theme).map(|t| t.1);

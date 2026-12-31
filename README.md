@@ -92,6 +92,8 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 ### Notifications
 - Every notification opens from the island. Click to open the app, swipe to dismiss, or hold the pointer over it to keep it open.
 - One-time codes get a **Copy** button.
+- **A rule for each app**: smart, always show, silent or block. Right-click a notification to choose one on the spot.
+- **Quiet hours** hold pop-ups and sounds back, on a schedule or whenever you press the moon. Calls, security codes, alarms and people you name can still get through.
 - **Smart sorting** puts calls, codes, security alerts and reminders first, then messages, and promotions last. It learns from what you open and dismiss, on this PC only.
 
 ### Wireless devices
@@ -112,6 +114,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 
 ### Sound
 - **Volume card.** Turn the wheel over the island, or point at the volume message. It has a large slider that also shows how loud the sound is right now, up to four outputs to switch between, and a microphone switch.
+- **Sound profiles.** Save an output with its microphone and switch both at once, such as a headset for calls and speakers for the rest.
 - **Sound page.** Every output and microphone, and the volume of each app.
 - A message when sound moves to another device.
 
@@ -133,6 +136,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 - Turning off **Animation effects** in Windows turns off the motion here too.
 
 ### Also
+- [Keyboard shortcuts](#keyboard-shortcuts) that work in every app, with keys of your choice.
 - Timers of 5, 15, 25 and 45 minutes, shown beside music when both run.
 - Laptop battery and charging messages.
 - Can slip away while a game, video or presentation is full screen.
@@ -153,7 +157,25 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 | Click a speaker or microphone icon | Mute or unmute |
 | Click a notification | Open its app |
 | Swipe sideways, or press the cross | Dismiss it |
-| Right-click the island or tray icon | Settings, Sound, the switches you use most, and Quit |
+| Press the moon beside **Notifications** | Hold pop-ups back, or let them come again |
+| Right-click a notification | Choose a rule for its app |
+| Right-click the island or tray icon | Settings, Sound, sound profiles, the switches you use most, and Quit |
+
+### Keyboard shortcuts
+
+Switch them on under **Settings › Shortcuts**. Click one there to choose other keys, or press Backspace to remove it. If Windows or another app already uses the keys, the page says so.
+
+| At first | To |
+|---|---|
+| Ctrl + Alt + I | Open or close the island |
+| Ctrl + Alt + N | Open the notification on show, or copy its code |
+| Ctrl + Alt + D | Dismiss the notification on show |
+| Ctrl + Alt + M | Mute or unmute the microphone |
+| Ctrl + Alt + O | Switch to the next output |
+| Ctrl + Alt + P | Switch to the next sound profile |
+| Ctrl + Alt + Q | Quiet now, or not any more |
+
+On keyboards with an AltGr key, Ctrl + Alt is the same as AltGr. If you type characters with it, choose other keys.
 
 ## Settings
 
@@ -178,6 +200,12 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 | | Start with Windows | On or off | Off |
 | **Alerts** | Notification sound, volume changes, devices connecting | On or off | On |
 | | Warn when a battery is below | Never, or 5% to 50% | 20% |
+| **Apps** | A rule for each app that has sent something | Smart, Always show, Silent, Block | Smart |
+| **Quiet hours** | Quiet now | On or off | Off |
+| | On a schedule | From, until and the days it starts on | Off, 22:00 to 07:00 every day |
+| | What gets through | Calls, security codes, alarms, people by name | All, and nobody by name |
+| **Sound** | Sound profiles | Up to six | None |
+| **Shortcuts** | Keyboard shortcuts | On or off, and any keys | Off |
 | **Devices** | Read wireless devices, and which batteries the island shows | On or off | On |
 | **Advanced** | Feel | Calm, Fluid, Lively, Quick | Fluid |
 | | Background | Solid, Glass | Solid |
@@ -225,6 +253,8 @@ The ways to read them come from [Battery Hub](https://github.com/battery-hub/bat
 
 **No notifications appear.** Open the panel. If it says Windows is blocking access, choose **Fix this** and allow FlowIsland.
 
+**A notification didn't pop up.** Look for the moon on the island: it is quiet, and the notification waits in the list. Otherwise see whether its app is set to Silent or Block under **Settings › Apps**.
+
 **Everything pops up twice.** Turn on Do not disturb in Windows.
 
 **A device is missing or shows no level.** Turn it on and use it for a moment, then wait a minute. Close the maker's own software if it is open, as it can hold the device. To see what FlowIsland finds, run `FlowIsland.exe --report` in the program's folder, then open `report.txt` in `%LOCALAPPDATA%\FlowIsland`. It lists product ids, device names, sound devices and whether GitHub and the weather service can be reached, but no addresses or serial numbers.
@@ -255,13 +285,15 @@ FlowIsland has no accounts or tracking. It connects to two places:
 - **GitHub**, to look for and download updates. It sends nothing about you beyond what any download does, and its version number. Turn off **Install updates automatically** and it connects only when you choose **Check now**.
 - **[Open-Meteo](https://open-meteo.com)**, for the weather. It sends your position rounded to about a kilometre, or the name of the town you type, and nothing else. Untick **Weather** under **Show on the island** and it never connects there.
 
-Notifications are kept in memory only. The settings file holds your choices, the town you picked, the ids of devices you unticked, and a count per app of what you open and dismiss. **Settings › Alerts › Forget what it learned** clears those counts.
+Notifications are kept in memory only. The settings file holds your choices, the town you picked, the ids of devices you unticked, your sound profiles, the names you let through quiet hours, the apps that sent notifications with your rule for each, and a count per app of what you open and dismiss. **Settings › Alerts › Forget what it learned** clears those counts and every app without a rule.
 
 ## Roadmap
 
-1. Rules per app, quiet hours and priority contacts
-2. Keyboard shortcuts
-3. Battery history and time left
+1. Battery history and time left
+2. Microphone and camera alerts
+3. PC stats
+4. Download progress
+5. A shelf to keep files at hand
 
 ## Build from source
 
