@@ -53,6 +53,8 @@ pub enum Msg {
     Devices(Vec<Device>),
     /// About the headset whose page is open, by device id.
     Headset(String, Status),
+    /// The town typed in, or none.
+    Place(Option<String>),
     /// `asked` when the user chose to check.
     Update { news: UpdateNews, asked: bool },
 }

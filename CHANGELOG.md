@@ -4,6 +4,7 @@
 
 ### Fixed
 - **Stutter, and freezing with the settings window open.** Pictures could pile up faster than Windows shows them, and then drawing stopped, at times for seconds. Each picture now waits for the screen first, which also shows the pointer's newest position.
+- The island and the settings window keep moving while FlowIsland asks for a town.
 - A fast mouse, such as one with an 8 kHz receiver, can't hold drawing up any more.
 
 ### Changed

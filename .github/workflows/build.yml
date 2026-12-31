@@ -61,6 +61,10 @@ jobs:
           python tools/settings.py shots
           if ($LASTEXITCODE) { throw 'the settings window does not work' }
           $p.WaitForExit(60000) | Out-Null
+          $p = Start-Process target/release/FlowIsland.exe -ArgumentList '--demo --calm --settings --seconds 32' -PassThru
+          python tools/monkey.py 7 22
+          if ($LASTEXITCODE) { throw 'the settings window stops answering' }
+          $p.WaitForExit(60000) | Out-Null
           python tools/smooth.py "$env:LOCALAPPDATA/FlowIsland/log.txt"
           if ($LASTEXITCODE) { throw 'motion is not even' }
           Remove-Item "$env:LOCALAPPDATA/FlowIsland/settings.json" -ErrorAction SilentlyContinue

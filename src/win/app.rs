@@ -129,6 +129,10 @@ struct App {
     path: PathBuf,
     save: bool,
     rx: Receiver<Msg>,
+    /// For what has to be done elsewhere.
+    ui: Option<Ui>,
+    /// The question for a town is on the screen.
+    asking: bool,
     notify: Option<Sender<notify::Cmd>>,
     media: Option<Sender<media::Cmd>>,
     audio: Option<Sender<audio::Cmd>>,
@@ -331,7 +335,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, save: false, rx, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, save: false, rx, ui: None, asking: false, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -548,6 +552,15 @@ impl App {
                 }
             }
             Msg::Mic(_) if self.sliding_volume(Channel::Mic) => {}
+            Msg::Place(name) => {
+                self.asking = false;
+                if let Some(name) = name {
+                    (self.st.no_weather, self.st.weather) = (None, None);
+                    self.ask_weather(weather::Cmd::Find(name));
+                    self.cfg.weather = true;
+                    self.open(Page::Weather);
+                }
+            }
             Msg::Mic(l) => self.st.audio.mic = Some(l),
             Msg::Audio(mut a) => {
                 // While a slider is held it leads, and what Windows reports is a moment old.
@@ -652,14 +665,11 @@ impl App {
     }
 
     fn choose_place(&mut self) {
+        let Some(ui) = self.ui.clone().filter(|_| !self.asking) else { return };
         let old = self.cfg.place.as_ref().map_or("", |p| &p.name).to_string();
-        if let Some(name) = ask::line("Weather", "Town or city:", &old) {
-            self.st.no_weather = None;
-            self.st.weather = None;
-            self.ask_weather(weather::Cmd::Find(name));
-            self.cfg.weather = true;
-            self.open(Page::Weather);
-        }
+        self.asking = true;
+        // On a thread of its own, or the island and its settings would stand still until the answer.
+        std::thread::spawn(move || ui.send(Msg::Place(ask::line("Weather", "Town or city:", &old))));
     }
 
     /// Brings the calendar up to date, or moves it.
@@ -1703,6 +1713,7 @@ pub fn run() -> Result<()> {
     let (tx, rx) = channel();
     let mut app = App::new(hwnd, g, rx, cfg, path, demo)?;
     let ui = Ui { tx, hwnd: hwnd.0 as isize };
+    app.ui = Some(ui.clone());
     if demo {
         app.st.sync(vec![], &app.cfg.habits, now());
         app.st.set_media(Some(sample_media()), now());
