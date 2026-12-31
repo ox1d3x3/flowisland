@@ -5,6 +5,7 @@ use crate::core::audio::{same_device, Channel, Endpoint, Level, Line};
 use crate::core::config::Config;
 use crate::core::device::{Class, Device, Link};
 use crate::core::headset::{self, Set, State, Status};
+use crate::core::stats::bytes;
 use crate::core::state::{DeviceNews, Group, Hud, Island, Media, Mode, Notice, Page};
 use crate::core::update::UpdateNews;
 use crate::core::theme::{Palette, Rgb};
@@ -77,6 +78,8 @@ pub enum Act {
     Group(String),
     FixAccess,
     OpenDnd,
+    /// Shows a file of the Downloads folder in Explorer, or the folder for an empty name.
+    Reveal(String),
     WelcomeDone,
 }
 
@@ -154,9 +157,11 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
             (idle_width(&items) + count + if items.is_empty() && count > 0.0 { 10.0 } else { 28.0 }, 30.0)
         }
         Mode::Activity if st.live_media(now) => (196.0 + tags, 34.0),
-        Mode::Activity => (112.0 + tags, 34.0),
+        Mode::Activity if st.timer_end.is_some() => (112.0 + tags, 34.0),
+        Mode::Activity => (226.0 + tags, 34.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Device(..))) => (292.0, 58.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Sensor(_))) => (260.0, 58.0),
+        Mode::Hud if matches!(st.hud(), Some(Hud::Downloaded(_))) => (300.0, 58.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Output(_))) => (252.0, 34.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Update(_))) => (252.0, 34.0),
         Mode::Hud => (212.0, 34.0),
@@ -174,7 +179,7 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
         Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices | Page::Battery | Page::Pc) => (WIDE, 50.0 + pages::height(st) + 14.0),
         Mode::Expanded if st.page == Page::Headset => (WIDE, 52.0 + headset_height(st).1 + 14.0),
         Mode::Expanded => {
-            let mut h = 52.0 + sensors_height(st);
+            let mut h = 52.0 + sensors_height(st) + st.downloads.active(now).len().min(3) as f32 * SENSOR_H;
             if st.media.is_some() {
                 h += MEDIA_H;
             }
@@ -411,7 +416,7 @@ pub fn draw(g: &mut Gfx, v: &View) -> Result<Vec<Hit>> {
         match v.mode {
             Mode::Idle => idle(g, v, &mut hits),
             Mode::Activity => activity(g, v, &mut hits),
-            Mode::Hud => hud(g, v),
+            Mode::Hud => hud(g, v, &mut hits),
             Mode::Peek(id) => peek(g, v, id, &mut hits),
             Mode::Volume => volume(g, v, &mut hits),
             Mode::Welcome => welcome(g, v, &mut hits),
@@ -628,10 +633,25 @@ fn activity(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         g.ring(r.x + 19.0, cy, 8.0, 1.0, 2.4, v.pal.fg, 0.16);
         g.ring(r.x + 19.0, cy, 8.0, t, 2.4, v.pal.accent, 1.0);
         g.text(&hms((end - v.now).ceil()), Font::Pill, Rect::new(r.x + 34.0, r.y, r.w - 48.0, r.h), v.pal.fg, 0.95, Align::Right);
+    } else if let Some(d) = v.st.downloads.active(v.now).first() {
+        falling(g, v, r.x + 19.0, cy);
+        let got = bytes(d.got as f64);
+        let w = g.text_width(&got, Font::Small) + 4.0;
+        g.text(d.title(), Font::Pill, Rect::new(r.x + 35.0, r.y, r.w - 55.0 - w, r.h), v.pal.fg, 0.92, Align::Left);
+        g.text(&got, Font::Small, Rect::new(r.x + r.w - w - 14.0, r.y, w, r.h), v.pal.fg, 0.7, Align::Right);
     }
 }
 
-fn hud(g: &mut Gfx, v: &View) {
+/// An arrow that falls into a tray, over and over.
+fn falling(g: &Gfx, v: &View, x: f32, cy: f32) {
+    let t = (v.now as f32 * 0.9).fract();
+    let (y, a) = (cy - 6.0 + 7.0 * t * t * (3.0 - 2.0 * t), (1.0 - (2.0 * t - 1.0).powi(4)) * 0.95);
+    g.line(&[(x, y - 4.0), (x, y + 3.0)], 1.9, v.pal.accent, a);
+    g.path(&[(x - 3.4, y - 0.2), (x, y + 3.4), (x + 3.4, y - 0.2)], 1.9, v.pal.accent, a);
+    g.path(&[(x - 6.5, cy + 3.5), (x - 6.5, cy + 7.0), (x + 6.5, cy + 7.0), (x + 6.5, cy + 3.5)], 1.7, v.pal.fg, 0.8);
+}
+
+fn hud(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     let (r, cy) = (v.r, v.r.y + v.r.h / 2.0);
     let label = |g: &mut Gfx, s: &str, c: Rgb| g.text(s, Font::Pill, Rect::new(r.x + 38.0, r.y, r.w - 76.0, r.h), c, 0.95, Align::Centre);
     match v.st.hud() {
@@ -706,6 +726,14 @@ fn hud(g: &mut Gfx, v: &View) {
             let t = Rect::new(r.x + 46.0, r.y + 11.0, r.w - 62.0, 18.0);
             g.text(&u.app, Font::Title, t, v.pal.fg, 0.96, Align::Left);
             g.text(&format!("{} in use", u.what()), Font::Small, Rect { y: r.y + 30.0, h: 16.0, ..t }, v.pal.fg, 0.6, Align::Left);
+        }
+        Some(Hud::Downloaded(d)) => {
+            g.dot(r.x + 28.0, r.y + 29.0, 15.0, v.pal.fix(GREEN), 0.2);
+            g.line(&[(r.x + 22.0, r.y + 29.0), (r.x + 26.5, r.y + 33.5), (r.x + 34.5, r.y + 24.0)], 2.2, v.pal.fix(GREEN), 1.0);
+            let t = Rect::new(r.x + 52.0, r.y + 11.0, r.w - 68.0, 18.0);
+            g.text(&d.name, Font::Title, t, v.pal.fg, 0.96, Align::Left);
+            g.text(&format!("Downloaded, {}. Click to show it", bytes(d.size as f64)), Font::Small, Rect { y: r.y + 30.0, h: 16.0, ..t }, v.pal.fg, 0.6, Align::Left);
+            hits.push(Hit { r, act: Act::Reveal(d.name.clone()), swipe: None });
         }
         Some(Hud::Copied) => {
             let x = r.x + 19.0;
@@ -888,6 +916,18 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         g.text(&u.app, Font::Pill, Rect::new(x + 30.0, row.y, w - 40.0 - ww, row.h), v.pal.fg, 0.95, Align::Left);
         g.text(u.what(), Font::Small, Rect::new(right - ww - 2.0, row.y, ww, row.h), v.pal.fg, 0.6, Align::Right);
         hits.push(Hit { r: row, act: Act::Link(if u.camera { "ms-settings:privacy-webcam" } else { "ms-settings:privacy-microphone" }), swipe: None });
+        y += SENSOR_H;
+    }
+
+    for d in v.st.downloads.active(v.now).into_iter().take(3) {
+        let row = Rect::new(x - 8.0, y - 2.0, w + 16.0, SENSOR_H - 4.0);
+        g.fill(row, 11.0, v.pal.fg, if hot(v, row) { 0.13 } else { 0.06 });
+        falling(g, v, x + 10.0, row.centre().1);
+        let s = format!("{} · {}/s", bytes(d.got as f64), bytes(d.speed as f64));
+        let sw = g.text_width(&s, Font::Small) + 4.0;
+        g.text(d.title(), Font::Pill, Rect::new(x + 30.0, row.y, w - 40.0 - sw, row.h), v.pal.fg, 0.95, Align::Left);
+        g.text(&s, Font::Small, Rect::new(right - sw - 2.0, row.y, sw, row.h), v.pal.fg, 0.6, Align::Right);
+        hits.push(Hit { r: row, act: Act::Reveal(String::new()), swipe: None });
         y += SENSOR_H;
     }
 

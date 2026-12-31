@@ -103,6 +103,8 @@ pub struct Config {
     pub connect_alerts: bool,
     /// Say and show when an app uses the microphone or the camera.
     pub sensors: bool,
+    /// Show what a browser is downloading.
+    pub downloads: bool,
     /// Percentage for the low battery warning. 0 is off.
     pub low_battery: u8,
     /// Fetch and install new versions. Off: only when asked.
@@ -224,6 +226,7 @@ impl Default for Config {
             low_battery: 20,
             battery_history: true,
             sensors: true,
+            downloads: true,
             load: false,
             auto_update: true,
             failed_update: String::new(),

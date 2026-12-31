@@ -2,6 +2,7 @@
 use super::audio::Audio;
 use super::calendar::Calendar;
 use super::device::{Device, Devices};
+use super::downloads::{Done, Downloads};
 use super::headset::Status;
 use super::history::History;
 use super::config::Config;
@@ -97,6 +98,7 @@ pub enum Hud {
     Quiet(bool),
     /// An app began to use the microphone or the camera.
     Sensor(Use),
+    Downloaded(Done),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -162,6 +164,7 @@ pub struct Island {
     pub pc: Option<Device>,
     pub sensors: Sensors,
     pub stats: Stats,
+    pub downloads: Downloads,
     pub history: History,
     /// Whose battery page was opened last, by device id, and the days it shows.
     pub battery: Option<String>,
@@ -340,7 +343,7 @@ impl Island {
             Mode::Peek(id)
         } else if self.hud.is_some() {
             Mode::Hud
-        } else if self.live_media(now) || self.timer_end.is_some() {
+        } else if self.live_media(now) || self.timer_end.is_some() || !self.downloads.active(now).is_empty() {
             Mode::Activity
         } else {
             Mode::Idle
@@ -386,6 +389,7 @@ impl Island {
             Hud::Device(..) => 4.0,
             Hud::Power { .. } => 3.0,
             Hud::Update(_) | Hud::Sensor(_) => 4.0,
+            Hud::Downloaded(_) => 6.0,
             Hud::Output(_) => 2.2,
             _ => 1.6,
         };

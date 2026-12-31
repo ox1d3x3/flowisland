@@ -46,6 +46,15 @@ pub fn open(target: String) {
     });
 }
 
+/// Shows a file in its folder.
+pub fn reveal(p: PathBuf) {
+    // Explorer wants its own way of quoting. A file name can't hold a quotation mark.
+    use std::os::windows::process::CommandExt;
+    if let Err(e) = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", p.display())).spawn() {
+        log(&format!("could not show a file: {e}"));
+    }
+}
+
 pub fn open_app(app_id: &str) {
     if !app_id.is_empty() {
         open(format!("shell:AppsFolder\\{app_id}"));
