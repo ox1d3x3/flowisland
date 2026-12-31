@@ -1,6 +1,6 @@
 [package]
 name = "flowisland"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/ox1d3x3/flowisland"

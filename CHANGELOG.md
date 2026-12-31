@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.1
+
+### Fixed
+- **Stutter, and freezing with the settings window open.** Pictures could pile up faster than Windows shows them, and then drawing stopped, at times for seconds. Each picture now waits for the screen first, which also shows the pointer's newest position.
+- A fast mouse, such as one with an 8 kHz receiver, can't hold drawing up any more.
+
+### Changed
+- With **Open on hover** off, the first click opens the whole island. Choose the calendar, weather or batteries from there. With it on, resting the pointer opens the whole island too.
+- Open on hover reacts after 0.08 seconds instead of 0.22.
+- The log says how even motion was on your display, and where drawing got stuck if it did.
+
 ## 1.2.0
 
 ### Added

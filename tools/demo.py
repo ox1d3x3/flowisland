@@ -1,9 +1,8 @@
 """Puts the pictures from `FlowIsland.exe --film DIR` together as an animation: python demo.py DIR out.webp
 
-Needs numpy, Pillow and ffmpeg."""
+Needs numpy and Pillow."""
 import multiprocessing
 import pathlib
-import subprocess
 import sys
 
 import numpy as np
@@ -76,5 +75,6 @@ def picture(n):
 if __name__ == "__main__":
     with multiprocessing.Pool() as p:
         p.map(picture, range(len(lines)), 8)
-    codec = ["-c:v", "libwebp_anim", "-lossless", "0", "-q:v", "82", "-compression_level", "4", "-loop", "0"]
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-framerate", "100/3", "-i", str(folder / "f%04d.png"), *codec, sys.argv[2]], check=True)
+    # Pillow's encoder: the one in ffmpeg leaves ghosts of earlier pictures.
+    first, *rest = [Image.open(folder / f"f{n:04}.png").convert("RGB") for n in range(len(lines))]
+    first.save(sys.argv[2], save_all=True, append_images=rest, duration=30, loop=0, quality=90, method=2, kmin=7, kmax=12)
