@@ -1,4 +1,5 @@
 use super::audio::{Profile, MAX_PROFILES};
+use super::files;
 use super::keys::Keys;
 use super::rank::Habits;
 use super::rules::{clock, Apps, Quiet, MAX_PEOPLE};
@@ -6,7 +7,8 @@ use super::stats::Load;
 use super::theme::Mix;
 use super::weather::Place;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, fs, io, path::Path};
+use serde_json::Value;
+use std::{collections::BTreeSet, io, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IdleMode {
@@ -281,10 +283,7 @@ impl Default for Config {
 
 impl Config {
     pub fn load(path: &Path) -> Self {
-        let mut c: Self = fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let mut c: Self = files::read(path).unwrap_or_else(|s| s.map_or_else(Self::default, |s| Self::rescue(&s)));
         c.scale_percent = c.scale_percent.clamp(75, 150);
         c.low_battery = c.low_battery.min(50);
         for d in Dial::ALL {
@@ -360,12 +359,27 @@ impl Config {
     }
     /// Writes to a temporary file first, so a crash cannot leave half a file.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
+        files::write(path, &self.text())
+    }
+
+    pub fn text(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_default()
+    }
+
+    /// Keeps every setting that still makes sense, so that one that doesn't can't take the others with it.
+    fn rescue(s: &str) -> Self {
+        let Ok(Value::Object(saved)) = serde_json::from_str(s) else { return Self::default() };
+        let Ok(Value::Object(mut all)) = serde_json::to_value(Self::default()) else { return Self::default() };
+        for (k, v) in saved {
+            let before = all.insert(k.clone(), v);
+            if serde_json::from_value::<Self>(Value::Object(all.clone())).is_err() {
+                match before {
+                    Some(b) => all.insert(k, b),
+                    None => all.remove(&k),
+                };
+            }
         }
-        let tmp = path.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
-        fs::rename(tmp, path)
+        serde_json::from_value(Value::Object(all)).unwrap_or_default()
     }
 }
 
@@ -373,6 +387,7 @@ impl Config {
 mod tests {
     use super::*;
     use crate::core::theme::Hex;
+    use std::fs;
     #[test]
     fn round_trip_and_corrupt() {
         let dir = std::env::temp_dir().join(format!("flowisland-test-{}", std::process::id()));
@@ -384,6 +399,10 @@ mod tests {
         assert_eq!(Config::load(&p), c);
         fs::write(&p, "{ broken").unwrap();
         assert_eq!(Config::load(&p), Config::default());
+        assert_eq!(fs::read_to_string(p.with_extension("bad.json")).unwrap(), "{ broken"); // Not lost.
+        fs::write(&p, r#"{"notch":true,"motion":"Warp","idle":"Hide","habits":3}"#).unwrap(); // One odd word.
+        let c = Config::load(&p);
+        assert!(c.notch && c.idle == IdleMode::Hide && c.motion == Motion::Fluid);
         fs::write(&p, r#"{"notch":true,"scale_percent":9000,"hide_fullscreen":true}"#).unwrap();
         let c = Config::load(&p);
         assert!(!c.minimise_fullscreen && c.look == Look::Black && !c.mono && c.notch && c.time && c.date && c.weather && c.hover && c.place.is_none() && c.sound && c.glow && c.devices && c.island_batteries && c.auto_update && c.low_battery == 20 && c.scale_percent == 150);
