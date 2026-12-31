@@ -2,8 +2,8 @@ name: bench
 on: { push: { branches: ['bench/**'] } }
 permissions: { contents: read }
 jobs:
-  b:
-    runs-on: windows-11-arm
+  a:
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - run: cargo build --locked --release
@@ -16,6 +16,17 @@ jobs:
           python tools/bubble.py shots
           $p.WaitForExit(30000) | Out-Null
           python tools/sheet.py shots bubble
+          exit 0
+  b:
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo build --locked --release
+      - shell: pwsh
+        run: |
+          python -m pip install --quiet pillow
+          python -c "import ctypes; ctypes.windll.user32.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 0)"
+          mkdir shots
           mkdir "$env:LOCALAPPDATA\FlowIsland" -Force | Out-Null
           '{"detailed_log":true,"welcomed":true}' | Set-Content "$env:LOCALAPPDATA\FlowIsland\settings.json"
           $p = Start-Process target/release/FlowIsland.exe -ArgumentList '--seconds 110' -PassThru
