@@ -24,7 +24,8 @@ def check(what, ok):
     print("ok  " if ok else "BAD ", what, flush=True)
     if not ok: bad.append(what)
 
-file.write_text('{"detailed_log": true}')
+# With the weather on, as at anyone's first start: Windows' question about the place must not cover the card.
+file.unlink(missing_ok=True)
 print("before", now())
 p = subprocess.Popen([sys.argv[1], "--seconds", "12"])
 time.sleep(5)
@@ -41,6 +42,7 @@ check(f"one press on the first card stops Windows' pop-ups: {now()}", now() == 1
 p.wait(30)
 s = json.loads(file.read_text())
 check(f"it remembers what was there: {s.get('popups_before')}", bool(s.get("popups_before")) and s.get("welcomed"))
+s["weather"] = False; file.write_text(json.dumps(s))
 p = subprocess.Popen([sys.argv[1], "--settings", "--seconds", "14"])
 time.sleep(5)
 wnd, r, o = u.FindWindowW("FlowIslandSettings", None), wintypes.RECT(), wintypes.POINT(0, 0)

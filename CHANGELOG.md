@@ -6,6 +6,9 @@
 - **Set up notifications with one press.** The first card and **Settings › Alerts** now turn on Do not disturb in Windows for you, so that only the island shows notifications. **Put it back** restores what was there before. No administrator is needed. If Windows forgets it after a restart, FlowIsland sets it again, unless you turned it off yourself.
 - **A second battery warning.** When a wireless device is nearly empty, the island says so once more and for longer. The first warning stays longer too.
 
+### Fixed
+- At the very first start, Windows' question about sharing your location no longer covers the island's first card. It comes after you have answered the card.
+
 ## 1.10.0
 
 ### Added
