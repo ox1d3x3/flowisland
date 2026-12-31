@@ -1696,6 +1696,9 @@ fn report() -> Result<()> {
         }
     }
     s += &format!("Updates\n  {}\n", update::probe());
+    if cfg.weather {
+        s += &format!("Weather service {}\n", weather::check());
+    }
     let p = shell::data_dir().join("report.txt");
     let _ = std::fs::create_dir_all(shell::data_dir());
     if let Err(e) = std::fs::write(&p, s) {

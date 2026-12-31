@@ -214,7 +214,7 @@ The ways to read them come from [Battery Hub](https://github.com/battery-hub/bat
 
 **Everything pops up twice.** Turn on Do not disturb in Windows.
 
-**A device is missing or shows no level.** Turn it on and use it for a moment, then wait a minute. Close the maker's own software if it is open, as it can hold the device. To see what FlowIsland finds, run `FlowIsland.exe --report` in the program's folder, then open `report.txt` in `%LOCALAPPDATA%\FlowIsland`. It lists product ids, device names, sound devices and whether GitHub can be reached, but no addresses or serial numbers.
+**A device is missing or shows no level.** Turn it on and use it for a moment, then wait a minute. Close the maker's own software if it is open, as it can hold the device. To see what FlowIsland finds, run `FlowIsland.exe --report` in the program's folder, then open `report.txt` in `%LOCALAPPDATA%\FlowIsland`. It lists product ids, device names, sound devices and whether GitHub and the weather service can be reached, but no addresses or serial numbers.
 
 **A headset's page says another app is using it.** Headsets talk to one app at a time. Close the maker's app on your phone.
 

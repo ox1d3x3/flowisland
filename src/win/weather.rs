@@ -78,6 +78,17 @@ pub fn start(ui: Ui, on: bool, place: Option<Place>) -> Sender<Cmd> {
     tx
 }
 
+/// Whether the service answers and is understood, for the report. Asks about London, not about here.
+pub fn check() -> String {
+    let find = || get(&search_url("London"), 1 << 20).and_then(|b| found(&b.unwrap_or_default()))?.ok_or("no London".into());
+    let place: Result<Place, String> = find();
+    match place.map(|p| fetch(Some(&p))) {
+        Ok(News::Now(w)) => format!("reached: {} {}, {} hours and {} days ahead", w.place, crate::core::weather::degrees(w.temp, false), w.hours.len(), w.days.len()),
+        Ok(_) => "did not answer as expected, see the log".into(),
+        Err(e) => format!("not reached: {e}"),
+    }
+}
+
 fn fetch(place: Option<&Place>) -> News {
     let here;
     let p = match place {

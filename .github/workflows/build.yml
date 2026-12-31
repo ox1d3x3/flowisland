@@ -39,6 +39,7 @@ jobs:
           }
           Start-Process target/release/FlowIsland.exe -ArgumentList '--report' -Wait
           Get-Content "$env:LOCALAPPDATA/FlowIsland/report.txt"
+          if (-not (Select-String -Quiet 'Weather service reached: London' "$env:LOCALAPPDATA/FlowIsland/report.txt")) { Write-Output '::warning::the weather service did not answer' }
           $log = Get-Content "$env:LOCALAPPDATA/FlowIsland/log.txt"
           $log
           if ($log -match 'crash|stopped') { throw 'see log' }
