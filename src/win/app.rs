@@ -2,7 +2,7 @@
 use super::gfx::{Gfx, Rect};
 use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{ask, audio, devices, film, headset, media, notify, now, pages, settings, shell, system, unix, update, watch, weather, Msg, Ui, WM_WAKE};
+use super::{ask, audio, clock, devices, film, headset, media, notify, now, pages, settings, shell, system, unix, update, watch, weather, Msg, Ui, WM_WAKE};
 use crate::core::audio::{Audio, Channel, Level};
 use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
@@ -22,7 +22,6 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use windows::core::{w, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*;
-use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT, SND_SYSTEM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -133,6 +132,8 @@ struct App {
     ui: Option<Ui>,
     /// The question for a town is on the screen.
     asking: bool,
+    /// The menu is open, with these headsets on it.
+    menu: Option<Vec<String>>,
     notify: Option<Sender<notify::Cmd>>,
     media: Option<Sender<media::Cmd>>,
     audio: Option<Sender<audio::Cmd>>,
@@ -335,7 +336,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, save: false, rx, ui: None, asking: false, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, save: false, rx, ui: None, asking: false, menu: None, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -549,6 +550,12 @@ impl App {
                 } else if changed && self.cfg.volume && !self.st.expanded {
                     self.st.show_hud(Hud::Volume { level: l.at, muted: l.muted }, t);
                     self.active_at = t;
+                }
+            }
+            Msg::Menu(n) => {
+                self.left_at = t;
+                if let Some(sets) = self.menu.take() {
+                    self.picked(n, &sets);
                 }
             }
             Msg::Mic(_) if self.sliding_volume(Channel::Mic) => {}
@@ -941,7 +948,7 @@ impl App {
             self.dirty = true;
         }
         // Nothing is on screen and nobody is using it, so a restart goes unnoticed.
-        let quiet = self.mode == Mode::Idle && self.panel.is_none() && !self.full && self.pointer.is_none() && self.press.is_none() && t - self.active_at > UPDATE_AFTER;
+        let quiet = self.mode == Mode::Idle && self.panel.is_none() && !self.full && self.pointer.is_none() && self.press.is_none() && self.menu.is_none() && t - self.active_at > UPDATE_AFTER;
         if quiet && self.cfg.auto_update && matches!(self.update, Some(UpdateNews::Ready(_))) {
             self.quit(Leave::Restart);
         }
@@ -1001,7 +1008,7 @@ impl App {
     /// Moves everything forward. Returns true while something is still moving.
     fn step(&mut self, dt: f32) -> bool {
         let t = now();
-        let hold = self.pointer.is_some() || self.press.is_some();
+        let hold = self.pointer.is_some() || self.press.is_some() || self.menu.is_some();
         if !self.full {
             self.st.tick(t, hold);
         }
@@ -1246,7 +1253,7 @@ impl App {
             self.settle_window(x, y, r);
         }
         watch::at(watch::SHOW);
-        if self.g.present(self.hwnd, x, y, rows, self.alpha.pos.clamp(0.004, 1.0)).is_err() {
+        if !self.g.present(self.hwnd, x, y, rows, self.alpha.pos.clamp(0.004, 1.0)).unwrap_or(false) {
             self.dirty = true;
         }
         if !std::mem::replace(&mut self.shown, true) {
@@ -1284,10 +1291,11 @@ impl App {
     }
 
     fn menu(&mut self) {
+        let Some(ui) = self.ui.clone().filter(|_| self.menu.is_none()) else { return };
         let c = &self.cfg;
         // Headsets whose settings can be changed.
         let sets: Vec<(String, String)> = self.st.devices.present().filter(|d| d.brand.is_some()).take(10).map(|d| (d.id.clone(), d.name.replace('&', "&&"))).collect();
-        let picked = unsafe {
+        unsafe {
             let Ok(m) = CreatePopupMenu() else { return };
             let item = |m: HMENU, id: usize, s: &str, on: bool| {
                 let _ = AppendMenuW(m, MF_STRING | if on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) }, id, &HSTRING::from(s));
@@ -1317,20 +1325,17 @@ impl App {
             item(m, 12, "Quit", false);
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
-            // Without this the menu does not close when clicking elsewhere.
-            let before = GetForegroundWindow();
-            let _ = SetForegroundWindow(self.hwnd);
-            let r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, None, self.hwnd, None);
-            let _ = PostMessageW(Some(self.hwnd), WM_NULL, WPARAM(0), LPARAM(0));
-            let _ = DestroyMenu(m);
-            // Hand the keyboard back to whatever the user was working in.
-            if !before.is_invalid() && GetForegroundWindow() == self.hwnd {
-                let _ = SetForegroundWindow(before);
-            }
-            r.0
-        };
+            // A menu holds its thread until it closes. On one of its own, the island keeps moving.
+            let m = m.0 as isize;
+            std::thread::spawn(move || ui.send(Msg::Menu(track(HMENU(m as _), p))));
+        }
+        self.menu = Some(sets.into_iter().map(|s| s.0).collect());
+    }
+
+    /// Does what was chosen in the menu.
+    fn picked(&mut self, n: usize, sets: &[String]) {
         let set = |f| Do::Flag(f);
-        self.change(match picked {
+        self.change(match n {
             2 => return self.open_settings(),
             7 => set(Flag::Fullscreen),
             12 => {
@@ -1347,7 +1352,7 @@ impl App {
             82 => Do::Update,
             83 => return shell::open(format!("{RELEASES}latest")),
             n @ 140..=149 => {
-                if let Some((id, _)) = sets.get(n as usize - 140) {
+                if let Some(id) = sets.get(n - 140) {
                     self.open_headset(id.clone());
                 }
                 return;
@@ -1358,8 +1363,11 @@ impl App {
 
     fn open_settings(&mut self) {
         if self.panel.is_none() {
+            watch::at(watch::OPEN);
             let dpi = display_for(&self.cfg.display).2;
-            match Panel::open(self.monitor, dpi, self.g.direct(), preview_island(), shell::runs_at_startup(), displays()) {
+            let made = Panel::open(self.monitor, dpi, self.g.direct(), preview_island(), shell::runs_at_startup(), displays());
+            watch::at(watch::EVENTS);
+            match made {
                 Ok(p) => self.panel = Some(Box::new(p)),
                 Err(e) => shell::log(&format!("could not open the settings: {e}")),
             }
@@ -1497,7 +1505,9 @@ impl App {
             Do::Update => return self.quit(Leave::Restart),
             Do::Link(u) => shell::open(u.into()),
             Do::Close => {
+                watch::at(watch::CLOSE);
                 self.panel = None;
+                watch::at(watch::EVENTS);
                 self.save = true;
             }
             _ => {}
@@ -1551,6 +1561,24 @@ impl App {
         list.extend(samples());
         self.st.expanded = false;
         self.msg(Msg::Notices(list));
+    }
+}
+
+/// Shows a menu and waits for the choice, 0 for none.
+fn track(m: HMENU, p: POINT) -> usize {
+    unsafe {
+        let Ok(owner) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), PCWSTR::null(), WS_POPUP, p.x, p.y, 0, 0, None, None, None, None) else { return 0 };
+        // Without this the menu does not close when clicking elsewhere.
+        let before = GetForegroundWindow();
+        let _ = SetForegroundWindow(owner);
+        let r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, None, owner, None);
+        let _ = DestroyMenu(m);
+        // Hand the keyboard back to whatever the user was working in.
+        if !before.is_invalid() && GetForegroundWindow() == owner {
+            let _ = SetForegroundWindow(before);
+        }
+        let _ = DestroyWindow(owner);
+        r.0 as usize
     }
 }
 
@@ -1780,6 +1808,7 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
     let mut m = MSG::default();
     let mut moving = true;
     let mut film = Film::default();
+    let mut drawn = 0.0;
     watch::start();
     // Pictures are due every few milliseconds, also while a game keeps the processor busy.
     unsafe { let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL); }
@@ -1805,11 +1834,10 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
                 app.pace.start(now());
             }
         }
-        // Waits for the screen first, so that what follows uses the newest input and is shown
-        // at the very next refresh, whatever the monitor's rate.
+        // One picture for each refresh. Waits first, so that what follows uses the newest input
+        // and is shown at the very next one, whatever the monitor's rate.
         watch::at(watch::WAIT);
-        let island_ready = !(moving || app.dirty) || app.g.ready();
-        let panel_ready = !panel(app) || app.panel.as_ref().is_some_and(|p| p.ready());
+        clock::follow(drawn, app.hz);
         watch::at(watch::MESSAGES);
         // A mouse can send thousands of messages a second. They must not hold up the picture.
         let from = now();
@@ -1833,12 +1861,12 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
             film.tell(app, true);
             return Ok(());
         }
-        let island = (moving || app.dirty) && island_ready;
-        let settings = panel(app) && panel_ready;
+        let (island, settings) = (moving || app.dirty, panel(app));
         if !island && !settings {
             continue;
         }
         let t = now();
+        drawn = t;
         let dt = app.pace.step(t);
         if island {
             app.dirty = false;
@@ -1856,15 +1884,6 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
         if settings {
             watch::at(watch::SETTINGS);
             app.draw_panel(dt);
-        }
-        // Where the screen doesn't set the pace, the compositor does.
-        let paced = if island { app.shown && app.g.direct() } else { app.panel.as_ref().is_some_and(|p| p.paced()) };
-        if !paced && (moving || !island) {
-            watch::at(watch::WAIT);
-            let before = now();
-            if unsafe { DwmFlush() }.is_err() || now() - before < 0.0002 && now() - t < 0.001 {
-                std::thread::sleep(std::time::Duration::from_millis(3));
-            }
         }
     }
 }

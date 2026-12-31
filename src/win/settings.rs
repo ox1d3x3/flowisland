@@ -357,15 +357,6 @@ impl Panel {
     pub fn busy(&self) -> bool {
         (self.dirty || self.moving) && !unsafe { IsIconic(self.hwnd) }.as_bool()
     }
-    /// Waits until the screen can take a picture. False if it still can't after a moment.
-    pub fn ready(&self) -> bool {
-        self.g.ready()
-    }
-    /// The screen itself sets its pace, so nothing else has to.
-    pub fn paced(&self) -> bool {
-        self.g.direct()
-    }
-
     pub fn on(&mut self, e: Ev) -> Option<Do> {
         let k = self.g.scale;
         let s = &mut self.s;
@@ -469,7 +460,7 @@ impl Panel {
         self.moving = moving;
         self.dirty = ok.is_err();
         if ok.is_ok() && !self.hwnd.is_invalid() {
-            self.dirty |= self.g.paint(self.hwnd).is_err();
+            self.dirty |= !self.g.paint(self.hwnd).unwrap_or(false);
             self.dress(base, i.tone > 0.5);
         }
     }

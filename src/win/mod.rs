@@ -2,6 +2,7 @@ mod airpods;
 pub mod app;
 mod ask;
 mod audio;
+mod clock;
 mod devices;
 mod gfx;
 mod headset;
@@ -53,6 +54,8 @@ pub enum Msg {
     Devices(Vec<Device>),
     /// About the headset whose page is open, by device id.
     Headset(String, Status),
+    /// What was chosen in the menu, or 0.
+    Menu(usize),
     /// The town typed in, or none.
     Place(Option<String>),
     /// `asked` when the user chose to check.

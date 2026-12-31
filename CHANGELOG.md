@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.2
+
+### Fixed
+- **The island and Settings stood still for up to a second**, above all while the pointer moved: a page opened late, and the light stayed behind the pointer. FlowIsland waited for Windows to confirm each picture, and on some PCs that answer doesn't always come. It now follows the beat of the screen instead, and a new picture takes the place of one that hasn't been shown yet, so nothing is left to wait for.
+- The island keeps moving while its right-click menu is open.
+
 ## 1.2.1
 
 ### Fixed
