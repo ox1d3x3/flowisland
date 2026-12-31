@@ -206,6 +206,8 @@ struct App {
     region: (i32, i32, i32, i32),
     pace: Pace,
     hz: f64,
+    /// Seconds the last present took.
+    present: f64,
     demo: bool,
 }
 
@@ -339,7 +341,7 @@ impl App {
             vol: Spring::new(0.0, 0.22, 0.0), beat: f32::NAN, peak: Default::default(), metering: false, ghost: (0.0, Rect::default()), side: 0.0, turned: 0.0, animate: shell::animations(),
             windows_light, panel: None, sliding: None, mode: Mode::Idle, page: Page::Home, accent, accent_to: accent, system_accent: accent, pointer: None, left_at: 0.0, rests: None, fahrenheit: uses_fahrenheit(),
             active_at: now(), press: None, clock, date, battery: system::battery(), output: None, volume: None, full: false, foreground: 0,
-            shift: (0, 0), shift_at: now(), shown: false, dirty: true, tick_ms: 0, bars_on: false, place: Default::default(), region: Default::default(), pace: Pace::new(refresh_rate(monitor)), hz: refresh_rate(monitor), demo, cfg,
+            shift: (0, 0), shift_at: now(), shown: false, dirty: true, tick_ms: 0, bars_on: false, place: Default::default(), region: Default::default(), pace: Pace::new(refresh_rate(monitor)), hz: refresh_rate(monitor), present: 0.0, demo, cfg,
         };
         app.feel();
         Ok(app)
@@ -1234,9 +1236,11 @@ impl App {
         if self.g.direct() {
             self.settle_window(x, y, r);
         }
+        let before = now();
         if self.g.present(self.hwnd, x, y, rows, self.alpha.pos.clamp(0.004, 1.0)).is_err() {
             self.dirty = true;
         }
+        self.present = now() - before;
         if !std::mem::replace(&mut self.shown, true) {
             unsafe { let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE); }
         }
@@ -1686,7 +1690,7 @@ pub fn run() -> Result<()> {
     let demo = args.iter().any(|a| a == "--demo");
     let path = shell::data_dir().join("settings.json");
     let cfg = Config::load(&path);
-    let scale = display_for(&cfg.display).2 * cfg.scale_percent as f32 / 100.0;
+    let scale = display_for(&cfg.display).2 * cfg.scale_percent as f32 / 100.0 * std::env::var("FI_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0f32);
     let mut g = Gfx::new(CANVAS_W, CANVAS_H, scale, !args.iter().any(|a| a == "--memory"))?;
     let mut hwnd = window(w!("FlowIslandWindow"), g.direct())?;
     if let Err(e) = g.attach(hwnd) {
@@ -1767,6 +1771,7 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
     let (mut frames, mut work) = (0u64, 0.0);
     // How evenly motion was shown, for the log.
     let (mut steady, mut late, mut since) = (0u64, 0u64, None);
+    let (mut laps, mut slept): (Vec<[f64; 4]>, u32) = (vec![], 0);
     loop {
         let panel = |app: &App| app.panel.as_ref().is_some_and(|p| p.busy());
         if !moving && !app.dirty && !panel(app) {
@@ -1804,6 +1809,17 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
                 "ran {:.0}s, {frames} frames, {:.2} ms each, {} at {:.0} Hz, {late} of {steady} moving frames late",
                 now(), work * 1000.0 / frames.max(1) as f64, if app.g.direct() { "direct" } else { "through memory" }, app.hz
             ));
+            for (i, name) in ["gap", "draw", "present", "wait"].iter().enumerate() {
+                let mut v: Vec<f64> = laps.iter().map(|l| l[i] * 1000.0).collect();
+                v.sort_by(f64::total_cmp);
+                let at = |p: f64| v.get((v.len() as f64 * p) as usize).copied().unwrap_or(0.0);
+                shell::log(&format!("bench {name}: n {} min {:.2} p10 {:.2} p50 {:.2} p90 {:.2} p99 {:.2} max {:.2}", v.len(), at(0.0), at(0.1), at(0.5), at(0.9), at(0.99), v.last().unwrap_or(&0.0)));
+            }
+            let p = 1.0 / app.hz.max(20.0);
+            let early = laps.iter().filter(|l| l[0] < 0.6 * p).count();
+            shell::log(&format!("bench early {early} late {} slept {slept} of {}", laps.iter().filter(|l| l[0] > 1.5 * p).count(), laps.len()));
+            let first: Vec<String> = laps.iter().take(70).map(|l| format!("{:.1}", l[0] * 1000.0)).collect();
+            shell::log(&format!("bench first {}", first.join(" ")));
             return Ok(());
         }
         let island = moving || app.dirty;
@@ -1821,6 +1837,7 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
             }
             continue;
         }
+        let gap = since.map(|b: f64| t - b);
         if let Some(before) = since.replace(t) {
             steady += 1;
             late += (t - before > 1.5 / app.hz.max(20.0)) as u64;
@@ -1837,11 +1854,17 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
         }
         frames += 1;
         work += now() - t;
+        let (spent, presented) = (now() - t, app.present);
+        let waiting = now();
         if moving {
             // One picture per refresh, whatever the monitor's rate.
             let before = now();
             if !(app.shown && app.g.wait()) && unsafe { DwmFlush() }.is_err() || now() - before < 0.0002 && now() - t < 0.001 {
                 std::thread::sleep(std::time::Duration::from_millis(2));
+                slept += 1;
+            }
+            if let Some(g) = gap {
+                laps.push([g, spent - presented, presented, now() - waiting]);
             }
         }
     }
