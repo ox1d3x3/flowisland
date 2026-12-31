@@ -5,6 +5,7 @@ pub mod device;
 pub mod nothing;
 pub mod rank;
 pub mod razer;
+pub mod receivers;
 pub mod spring;
 pub mod state;
 pub mod theme;
