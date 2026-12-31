@@ -36,13 +36,17 @@ pub struct Config {
     pub glow: bool,
     /// Read the batteries of wireless devices.
     pub devices: bool,
-    /// Keep device batteries on the closed island.
-    pub battery_always: bool,
+    /// Keep batteries on the closed island.
+    pub island_batteries: bool,
     /// Devices left off the closed island, by id.
     pub hidden_devices: BTreeSet<String>,
     pub connect_alerts: bool,
     /// Percentage for the low battery warning. 0 is off.
     pub low_battery: u8,
+    /// Fetch and install new versions. Off: no connections at all.
+    pub auto_update: bool,
+    /// A version that did not run here, so it is not tried again.
+    pub failed_update: String,
     pub scale_percent: u32,
     pub welcomed: bool,
     pub habits: Habits,
@@ -63,10 +67,12 @@ impl Default for Config {
             hide_fullscreen: true,
             glow: true,
             devices: true,
-            battery_always: false,
+            island_batteries: true,
             hidden_devices: BTreeSet::new(),
             connect_alerts: true,
             low_battery: 20,
+            auto_update: true,
+            failed_update: String::new(),
             scale_percent: 100,
             welcomed: false,
             habits: Habits::default(),
@@ -111,7 +117,7 @@ mod tests {
         assert_eq!(Config::load(&p), Config::default());
         fs::write(&p, r#"{"notch":true,"scale_percent":9000}"#).unwrap();
         let c = Config::load(&p);
-        assert!(c.look == Look::Black && !c.mono && c.notch && c.sound && c.glow && c.devices && c.low_battery == 20 && c.scale_percent == 150);
+        assert!(c.look == Look::Black && !c.mono && c.notch && c.sound && c.glow && c.devices && c.island_batteries && c.auto_update && c.low_battery == 20 && c.scale_percent == 150);
         fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -14,7 +14,7 @@
 
 </div>
 
-FlowIsland is a single program of about 1 MB, written in Rust. It needs no installer, no administrator rights and no browser engine. It draws only when something changes, and it makes no network connections.
+FlowIsland is a single program of about 1 MB, written in Rust. It needs no installer, no administrator rights and no browser engine. It draws only when something changes, and it keeps itself up to date.
 
 ## Install
 
@@ -25,7 +25,7 @@ FlowIsland is a single program of about 1 MB, written in Rust. It needs no insta
 
 To start it with Windows, right-click the island and choose **Start with Windows**.
 
-**Update:** quit FlowIsland, replace the file and open it again. Your settings are kept.
+**Update:** FlowIsland does this itself, see [Updates](#updates). To do it by hand, quit, replace the file and open it again. Your settings are kept.
 **Remove:** turn off **Start with Windows**, quit, then delete the program and `%LOCALAPPDATA%\FlowIsland`.
 
 ## Features
@@ -39,12 +39,13 @@ To start it with Windows, right-click the island and choose **Start with Windows
 
 ### Wireless devices
 - Battery levels for mice, keyboards, headsets and controllers, over Bluetooth and many USB receivers.
-- **Always show batteries** keeps up to three levels on the closed island, also while music plays. Untick any device you don't want there.
+- Up to four levels stay on the closed island, also while music plays. A laptop's own battery is one of them. Untick any you don't want there.
+- Separate icons for mice, keyboards, headphones, earbuds, speakers, controllers, phones, watches, pens and laptops. A low battery moves to the front and turns red; a charging one is green with a bolt.
 - A message when a device connects or disconnects, and a warning at 20%. A mouse that falls asleep is dimmed, not reported as disconnected.
 
 ### Sound
-- Choose the output and the microphone without opening Windows settings.
-- Volume and mute for the output, the microphone and each app.
+- **Volume card.** Turn the wheel over the island, or point at the volume message. It has a large slider that also shows how loud the sound is right now, up to four outputs to switch between, and a microphone switch.
+- **Sound page.** Every output and microphone, and the volume of each app.
 - A message when sound moves to another device.
 
 ### Media
@@ -58,6 +59,11 @@ To start it with Windows, right-click the island and choose **Start with Windows
 - Colour from album art and app icons, from Windows, or none.
 - Kind to OLED: true black, small position shifts, and dimming or hiding when idle.
 
+### Motion
+- Springs that can change direction at any moment, old and new content fading into each other, and music bars that follow the real sound.
+- Follows your display's refresh rate up to about 150 frames a second, and draws nothing when nothing changes.
+- Turning off **Animation effects** in Windows turns off the motion here too.
+
 ### Also
 - Timers of 5, 15, 25 and 45 minutes, shown beside music when both run.
 - Laptop battery and charging messages.
@@ -68,8 +74,10 @@ To start it with Windows, right-click the island and choose **Start with Windows
 | Do this | To |
 |---|---|
 | Click the island | Open or close the panel |
-| Turn the wheel over the closed island | Change the volume |
-| Click the headphones button | Open the Sound page |
+| Turn the wheel over the closed island | Change the volume and open the volume card |
+| Hold Shift and turn the wheel | Switch to the next output |
+| Middle-click the closed island | Mute or unmute |
+| Click the output button in the panel, or the sliders button on the volume card | Open the Sound page |
 | Click a speaker or microphone icon | Mute or unmute |
 | Click a notification | Open its app |
 | Swipe sideways, or press the cross | Dismiss it |
@@ -88,17 +96,30 @@ Right-click the island.
 | Background | Solid, Glass | Solid |
 | When idle | Stay bright, Dim, Hide | Dim |
 | Size | 85%, 100%, 115%, 130% | 100% |
-| Wireless devices › Read wireless devices | On or off | On |
-| Wireless devices › Always show batteries | On or off, then tick devices | Off |
-| Wireless devices › Tell me when devices connect | On or off | On |
-| Wireless devices › Warn when a battery is low | On or off | On |
+| Devices and batteries › Read wireless devices | On or off | On |
+| Devices and batteries › Keep batteries on the island | On or off, then tick devices | On |
+| Devices and batteries › Tell me when devices connect | On or off | On |
+| Devices and batteries › Warn when a battery is low | On or off | On |
 | Glow on the media bar | On or off | On |
 | Notification sound | On or off | On |
 | Show volume changes | On or off | On |
 | Hide in full screen | On or off | On |
 | Start with Windows | On or off | Off |
+| Updates › Install updates automatically | On or off | On |
 
-With **Always show batteries** on, **Hide** dims the island instead, so the levels stay in view.
+While batteries are kept on the island, **Hide** dims the island instead, so the levels stay in view.
+
+## Updates
+
+FlowIsland looks for a new release on GitHub a minute after it starts and every six hours after that. When there is one, it:
+
+1. downloads the new program and compares it with the SHA-256 checksum published beside it;
+2. starts it once to see that it runs on your PC;
+3. swaps it in when the island has been idle for half a minute, or when you quit. A running timer is never interrupted.
+
+If the new version stops with an error in its first ten seconds, the previous one comes back and that version is not tried again. The checksum catches damaged downloads. The program is not code-signed, so trust in an update rests on this GitHub repository.
+
+Right-click › **Updates** has **Check now**, **What's new** and the switch for automatic updates. If the program is in a folder it can't write to, such as Program Files, it tells you about new versions instead.
 
 ## Supported devices
 
@@ -136,7 +157,7 @@ The receivers are read with publicly documented protocols. **Not every model has
 
 ## Privacy
 
-FlowIsland makes no network connections and has no accounts or tracking. Notifications are kept in memory only. The settings file holds your choices, the ids of devices you unticked, and a count per app of what you open and dismiss. **Forget sorting habits** in the menu clears those counts.
+FlowIsland has no accounts or tracking. Its only network connection is to GitHub, to look for and download updates. It sends nothing about you beyond what any download does, and its version number. Turn off **Install updates automatically** and it connects only when you choose **Check now**. Notifications are kept in memory only. The settings file holds your choices, the ids of devices you unticked, and a count per app of what you open and dismiss. **Forget sorting habits** in the menu clears those counts.
 
 ## Roadmap
 
@@ -164,7 +185,9 @@ From Linux with mingw-w64: `rustup target add x86_64-pc-windows-gnu`, then `carg
 
 `src/core` holds the logic and has no Windows code, so its tests run anywhere. `src/win` holds the window, drawing and device access. See [the design notes](docs/design.md) and [the changelog](CHANGELOG.md).
 
-Every push to `main` is built and tested on Windows. Pushing a tag such as `v1.0.0` also publishes a release.
+### Releases
+
+Every push to `main` is built and tested on Windows, including a full update from one version to another. If the version in `Cargo.toml` has no release yet, one is published with the matching part of `CHANGELOG.md` as its notes, and installed copies pick it up. To release, raise the version, add its section to the changelog and merge.
 
 ## Credits
 

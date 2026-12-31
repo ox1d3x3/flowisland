@@ -2,6 +2,7 @@
 use super::audio::Audio;
 use super::device::{Device, Devices};
 use super::rank::{classify, find_code, score, Habits, Kind};
+use super::update::UpdateNews;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -80,6 +81,7 @@ pub enum Hud {
     Device(DeviceNews, Device),
     /// Sound now plays here.
     Output(String),
+    Update(UpdateNews),
     TimerDone,
     Copied,
 }
@@ -90,6 +92,8 @@ pub enum Mode {
     Activity,
     Hud,
     Peek(u32),
+    /// Volume and output, while the pointer is on the island.
+    Volume,
     Welcome,
     Expanded,
 }
@@ -110,6 +114,8 @@ pub struct Group {
 }
 
 const MAX_NOTICES: usize = 100;
+/// The volume card closes this long after the pointer leaves.
+const VOLUME_LINGER: f64 = 0.8;
 const MAX_QUEUE: usize = 6;
 /// A paused player stops counting as a live activity after this many seconds.
 const PAUSED_LINGER: f64 = 30.0;
@@ -127,6 +133,9 @@ pub struct Island {
     pub page: Page,
     pub devices: Devices,
     pub audio: Audio,
+    /// The PC's own battery, shown beside the others.
+    pub pc: Option<Device>,
+    volume_until: Option<f64>,
     peek: Option<(u32, f64)>,
     queue: VecDeque<u32>,
     hud: Option<(Hud, f64)>,
@@ -201,6 +210,13 @@ impl Island {
                 self.peek = None;
             }
         }
+        if let Some(until) = self.volume_until {
+            if hold {
+                self.volume_until = Some(until.max(now + VOLUME_LINGER));
+            } else if now >= until {
+                self.volume_until = None;
+            }
+        }
         if self.hud.as_ref().is_some_and(|(_, until)| now >= *until) {
             self.hud = None;
         }
@@ -226,7 +242,7 @@ impl Island {
     /// When `tick` next needs to run, if ever.
     pub fn next_deadline(&self, now: f64) -> Option<f64> {
         let pause = self.paused_at.map(|p| p + PAUSED_LINGER).filter(|t| *t > now);
-        [self.peek.map(|p| p.1), self.hud.as_ref().map(|h| h.1), self.timer_end, pause]
+        [self.peek.map(|p| p.1), self.volume_until, self.hud.as_ref().map(|h| h.1), self.timer_end, pause]
             .into_iter()
             .flatten()
             .min_by(f64::total_cmp)
@@ -237,6 +253,8 @@ impl Island {
             Mode::Expanded
         } else if self.welcome {
             Mode::Welcome
+        } else if self.volume_until.is_some() {
+            Mode::Volume
         } else if let Some((id, _)) = self.peek {
             Mode::Peek(id)
         } else if self.hud.is_some() {
@@ -256,7 +274,23 @@ impl Island {
         self.hud.as_ref().map(|h| &h.0)
     }
 
+    /// Opens the volume card, which holds more than the small volume message.
+    pub fn show_volume(&mut self, now: f64) {
+        if self.audio.out.is_some() && !self.expanded && !self.welcome {
+            self.volume_until = Some(now + 1.6);
+            self.hud = None;
+        }
+    }
+
+    pub fn close_volume(&mut self) {
+        self.volume_until = None;
+    }
+
     pub fn show_hud(&mut self, hud: Hud, now: f64) {
+        // The card already shows both.
+        if self.volume_until.is_some() && matches!(hud, Hud::Volume { .. } | Hud::Output(_)) {
+            return;
+        }
         // A headset connecting also moves the sound to it. One message says both.
         if matches!(hud, Hud::Output(_)) && matches!(self.hud(), Some(Hud::Device(..))) {
             return;
@@ -264,6 +298,7 @@ impl Island {
         let secs = match hud {
             Hud::Device(..) => 4.0,
             Hud::Power { .. } => 3.0,
+            Hud::Update(_) => 4.0,
             Hud::Output(_) => 2.2,
             _ => 1.6,
         };
@@ -410,6 +445,25 @@ mod tests {
         }
         let g = i.groups(&h, 1003);
         assert_eq!((g[0].app_id.as_str(), g[1].ids.clone()), ("y", vec![3, 1]));
+    }
+
+    #[test]
+    fn volume_card_opens_holds_and_closes() {
+        let (mut i, h) = started();
+        i.show_volume(0.0);
+        assert_eq!(i.mode(0.0), Mode::Idle); // No sound device.
+        i.audio.out = Some(Default::default());
+        i.show_volume(0.0);
+        i.show_hud(Hud::Volume { level: 0.5, muted: false }, 0.0);
+        i.tick(50.0, true);
+        assert!(i.mode(50.0) == Mode::Volume && i.hud().is_none() && i.next_deadline(50.0).is_some());
+        i.sync(vec![raw(1, "a", "x")], &h, 50.0);
+        i.tick(80.0, true);
+        assert_eq!(i.mode(80.0), Mode::Volume); // Never pulled from under the pointer.
+        i.tick(81.0, false);
+        assert_eq!(i.mode(81.0), Mode::Peek(1)); // The notification waited its turn.
+        i.tick(90.0, false);
+        assert_eq!(i.mode(90.0), Mode::Idle);
     }
 
     #[test]

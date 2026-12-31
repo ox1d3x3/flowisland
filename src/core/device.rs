@@ -5,11 +5,34 @@ use std::collections::BTreeSet;
 pub enum Class {
     Mouse,
     Keyboard,
+    /// Over-ear or on-ear, with or without a microphone.
     Headset,
+    Earbuds,
+    Speaker,
     Controller,
     Phone,
+    Watch,
+    Pen,
+    Laptop,
+    Display,
     #[default]
     Other,
+}
+
+impl Class {
+    pub fn worn(self) -> bool {
+        matches!(self, Class::Headset | Class::Earbuds)
+    }
+
+    /// Bluetooth and Windows call earbuds headsets. The name often knows better.
+    pub fn refine(self, name: &str) -> Class {
+        match (self, class_from_name(name)) {
+            (Class::Headset | Class::Speaker | Class::Other, c @ (Class::Earbuds | Class::Speaker)) => c,
+            (Class::Speaker, Class::Headset) => Class::Headset,
+            (Class::Other, c) => c,
+            _ => self,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -91,8 +114,11 @@ impl Devices {
     }
 
     /// Devices for the closed island: those with a known level that the user has not unticked.
-    pub fn shown<'a>(&'a self, hidden: &'a BTreeSet<String>) -> impl Iterator<Item = &'a Device> {
-        self.present().filter(move |d| d.battery.is_some() && !hidden.contains(&d.id))
+    /// The emptiest comes first once it is low, so it is never the one left out.
+    pub fn shown(&self, hidden: &BTreeSet<String>, low: u8) -> Vec<&Device> {
+        let mut v: Vec<&Device> = self.present().filter(|d| d.battery.is_some() && !hidden.contains(&d.id)).collect();
+        v.sort_by_key(|d| if d.charging { u8::MAX } else { d.battery.filter(|b| *b <= low).unwrap_or(u8::MAX) });
+        v
     }
 }
 
@@ -100,12 +126,21 @@ impl Devices {
 pub fn class_from_name(name: &str) -> Class {
     let n = name.to_lowercase();
     let has = |w: &[&str]| w.iter().any(|w| n.contains(w));
+    let buds = ["buds", "airpods", "airdots", "earphone", "earbud", "wf-1000", "wf-c", "enco", "freeclip", "liberty", "in-ear"];
     if has(&["controller", "gamepad", "dualsense", "dualshock", "joy-con", "8bitdo"]) {
         Class::Controller
     } else if has(&["keyboard", "keys", "keychron", "blackwidow"]) {
         Class::Keyboard
-    } else if has(&["headset", "headphone", "earphone", "buds", "airpods", "airdots", "wh-1000", "wf-1000", "arctis", "cloud", "quietcomfort", "bose", "beats", "jabra", "soundcore", "enco", "freeclip"]) {
+    } else if has(&["headset", "headphone", "wh-1000", "wh-ch", "arctis", "cloud", "quietcomfort", "beats studio", "beats solo", "jabra evolve", "momentum"]) && !has(&buds) {
         Class::Headset
+    } else if has(&buds) {
+        Class::Earbuds
+    } else if has(&["speaker", "soundlink", "jbl flip", "jbl charge", "jbl go", "boombox", "soundbar", "homepod", "soundcore motion", "wonderboom"]) {
+        Class::Speaker
+    } else if has(&["watch", " band "]) {
+        Class::Watch
+    } else if has(&["stylus", "surface pen", "slim pen", "digital pen"]) {
+        Class::Pen
     } else if has(&["mouse", "master", "anywhere", "trackball", "superlight", "deathadder", "viper", "basilisk"]) {
         Class::Mouse
     } else if has(&["phone", "galaxy s", "pixel "]) {
@@ -119,9 +154,15 @@ pub fn class_from_name(name: &str) -> Class {
 pub fn class_from_cod(cod: u32) -> Class {
     match cod >> 8 & 0x1f {
         2 => Class::Phone,
-        4 => Class::Headset,
+        1 => Class::Laptop,
+        4 => match cod >> 2 & 0x3f {
+            5 | 7 | 8 | 10 => Class::Speaker,
+            _ => Class::Headset,
+        },
+        7 => Class::Watch,
         5 => match (cod >> 6 & 3, cod >> 2 & 0xf) {
             (_, 1 | 2) => Class::Controller,
+            (_, 7) => Class::Pen,
             (1, _) => Class::Keyboard,
             (2, _) => Class::Mouse,
             _ => Class::Other,
@@ -171,8 +212,16 @@ mod tests {
         let mut d = Devices::default();
         d.sync(vec![dev("a", Link::On, Some(10)), dev("b", Link::On, None), dev("c", Link::On, Some(250)), dev("d", Link::Off, Some(9))], 0);
         let hidden = BTreeSet::from(["a".to_string()]);
-        assert_eq!(d.shown(&hidden).map(|d| (d.id.as_str(), d.battery)).collect::<Vec<_>>(), [("c", Some(100))]);
+        assert_eq!(d.shown(&hidden, 20).into_iter().map(|d| (d.id.as_str(), d.battery)).collect::<Vec<_>>(), [("c", Some(100))]);
         assert_eq!(d.present().count(), 3);
+    }
+
+    #[test]
+    fn low_ones_come_first() {
+        let mut d = Devices::default();
+        d.sync(vec![dev("a", Link::On, Some(90)), dev("b", Link::On, Some(40)), dev("c", Link::On, Some(15)), dev("d", Link::On, Some(8))], 20);
+        let ids: String = d.shown(&BTreeSet::new(), 20).iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, "dcab");
     }
 
     #[test]
@@ -185,5 +234,12 @@ mod tests {
         assert_eq!(class_from_name("MX Keys"), Class::Keyboard);
         assert_eq!(class_from_name("Xbox Wireless Controller"), Class::Controller);
         assert_eq!(class_from_name("ABC"), Class::Other);
+        assert_eq!(class_from_cod(0x240414), Class::Speaker);
+        assert_eq!(Class::Headset.refine("AirPods Pro"), Class::Earbuds);
+        assert_eq!(Class::Headset.refine("Cloud Buds"), Class::Earbuds);
+        assert_eq!(Class::Headset.refine("WH-1000XM5"), Class::Headset);
+        assert_eq!(Class::Speaker.refine("Arctis Nova 7"), Class::Headset);
+        assert_eq!(Class::Speaker.refine("Realtek"), Class::Speaker);
+        assert_eq!(Class::Mouse.refine("Enco"), Class::Mouse);
     }
 }

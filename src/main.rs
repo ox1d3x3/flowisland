@@ -5,6 +5,7 @@ fn main() {
     std::panic::set_hook(Box::new(|p| flowisland::win::log(&format!("crash: {p}"))));
     if let Err(e) = flowisland::win::app::run() {
         flowisland::win::log(&format!("stopped: {e}"));
+        std::process::exit(1);
     }
 }
 

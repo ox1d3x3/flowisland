@@ -229,7 +229,8 @@ fn bluetooth() -> Vec<Found> {
         let class = [cod.map_or(Class::Other, class_from_cod), class_from_name(&name), match what { Some(1) => Class::Keyboard, Some(2) => Class::Mouse, _ => Class::Other }]
             .into_iter()
             .find(|c| *c != Class::Other)
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .refine(&name);
         let d = Device { id: format!("bt:{mac}"), name, class, battery, charging: false, link: if on { Link::On } else { Link::Off } };
         let f = Found { d, container: guid(n, &DEVPKEY_Device_ContainerId) };
         // Some devices are paired twice, as classic and low energy.

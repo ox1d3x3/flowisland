@@ -1,9 +1,11 @@
-//! Sound devices and levels, as shown on the Sound page.
+//! Sound devices and levels, as shown on the volume card and the Sound page.
+use super::device::Class;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Endpoint {
     pub id: String,
     pub name: String,
+    pub kind: Class,
     pub default: bool,
 }
 
@@ -62,6 +64,23 @@ impl Line {
 impl Audio {
     pub fn output(&self) -> Option<&Endpoint> {
         self.outputs.iter().find(|e| e.default)
+    }
+
+    /// The output `by` places along, going round at the ends.
+    pub fn step_output(&self, by: i32) -> Option<&Endpoint> {
+        let n = self.outputs.len() as i32;
+        let i = self.outputs.iter().position(|e| e.default)? as i32;
+        (n > 1).then(|| &self.outputs[(i + by).rem_euclid(n) as usize])
+    }
+
+    /// Up to `max` outputs for the volume card, always with the one in use.
+    pub fn few_outputs(&self, max: usize) -> Vec<&Endpoint> {
+        let mut v: Vec<&Endpoint> = self.outputs.iter().take(max).collect();
+        if let Some(e) = self.output().filter(|e| !v.iter().any(|x| x.default) && !e.id.is_empty()) {
+            v.pop();
+            v.push(e);
+        }
+        v
     }
 
     pub fn level(&self, c: Channel) -> Option<Level> {
@@ -134,6 +153,18 @@ mod tests {
         assert!(same_device("WH-1000XM5 Stereo", "WH-1000XM5"));
         assert!(!same_device("Speakers", "WH-1000XM5"));
         assert!(!same_device("PRO X Wireless Gaming Headset", "Arctis Nova Wireless Headset"));
+    }
+    #[test]
+    fn choosing_outputs() {
+        let e = |id: &str, default| Endpoint { id: id.into(), default, ..Default::default() };
+        let mut a = Audio { outputs: vec![e("a", false), e("b", false), e("c", true)], ..Default::default() };
+        assert_eq!(a.step_output(1).unwrap().id, "a");
+        assert_eq!(a.step_output(-1).unwrap().id, "b");
+        let ids = |a: &Audio| a.few_outputs(2).iter().map(|e| e.id.clone()).collect::<String>();
+        assert_eq!(ids(&a), "ac");
+        a.outputs.truncate(2);
+        assert!(a.step_output(1).is_none() && ids(&a) == "ab");
+        assert!(Audio::default().few_outputs(3).is_empty());
     }
     #[test]
     fn page_lines_follow_what_exists() {

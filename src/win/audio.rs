@@ -1,6 +1,9 @@
 //! Sound devices, volumes and per-app levels.
 use super::{Msg, Ui};
+use crate::core::device::Class;
 use crate::core::audio::{short_name, AppSound, Audio, Channel, Endpoint, Level};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::Arc;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use windows::core::{implement, interface, w, IUnknown, Interface, Result, GUID, HRESULT, HSTRING, PCWSTR, PWSTR};
@@ -12,13 +15,15 @@ use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersio
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Threading::*;
-use windows::Win32::System::Variant::VT_LPWSTR;
+use windows::Win32::System::Variant::{VT_LPWSTR, VT_UI4};
 
 pub enum Cmd {
     /// Devices or volumes changed outside the app.
     Changed,
     /// The Sound page opened or closed. App levels are only read while it is open.
     Watch(bool),
+    /// Follow how loud the sound is right now.
+    Meter(bool),
     Set(Channel, f32),
     Mute(Channel, bool),
     /// Relative change of the output, from the wheel.
@@ -82,6 +87,7 @@ struct Current {
     id: String,
     dev: IMMDevice,
     vol: IAudioEndpointVolume,
+    meter: Option<IAudioMeterInformation>,
     cb: IAudioEndpointVolumeCallback,
 }
 
@@ -102,6 +108,28 @@ unsafe fn words(p: &PROPVARIANT) -> String {
     if v.vt == VT_LPWSTR && !v.Anonymous.pwszVal.is_null() { v.Anonymous.pwszVal.to_string().unwrap_or_default() } else { String::new() }
 }
 
+unsafe fn number(p: &PROPVARIANT) -> Option<u32> {
+    let v = &p.Anonymous.Anonymous;
+    (v.vt == VT_UI4).then(|| v.Anonymous.ulVal)
+}
+
+/// How loud the sound is, 0 to 1. NaN while that is unknown.
+#[derive(Clone)]
+pub struct Peak(Arc<AtomicU32>);
+impl Peak {
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Relaxed))
+    }
+    fn set(&self, v: f32) {
+        self.0.store(v.to_bits(), Relaxed);
+    }
+}
+impl Default for Peak {
+    fn default() -> Self {
+        Self(Arc::new(AtomicU32::new(f32::NAN.to_bits())))
+    }
+}
+
 struct Mixer {
     en: IMMDeviceEnumerator,
     ui: Ui,
@@ -112,8 +140,10 @@ struct Mixer {
     names: std::collections::HashMap<u32, String>,
 }
 
-pub fn start(ui: Ui) -> Sender<Cmd> {
+pub fn start(ui: Ui) -> (Sender<Cmd>, Peak) {
     let (tx, rx) = channel();
+    let peak = Peak::default();
+    let level = peak.clone();
     let me = tx.clone();
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -125,6 +155,7 @@ pub fn start(ui: Ui) -> Sender<Cmd> {
         let _ = en.RegisterEndpointNotificationCallback(&watch);
         let mut m = Mixer { en, ui, out: None, mic: None, state: Audio::default(), sessions: vec![], names: Default::default() };
         let mut page = false;
+        let mut meter = false;
         let mut devices = true;
         loop {
             if std::mem::take(&mut devices) {
@@ -135,7 +166,22 @@ pub fn start(ui: Ui) -> Sender<Cmd> {
                 break;
             }
             // Apps come and go without telling, so look again while the page is open.
-            let first = if page { rx.recv_timeout(Duration::from_secs(1)) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+            let due = Instant::now() + Duration::from_secs(1);
+            let first = loop {
+                let r = if meter {
+                    rx.recv_timeout(Duration::from_millis(33))
+                } else if page {
+                    rx.recv_timeout(due.saturating_duration_since(Instant::now()))
+                } else {
+                    rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                };
+                if meter {
+                    level.set(m.out.as_ref().and_then(|c| c.meter.as_ref()?.GetPeakValue().ok()).unwrap_or(f32::NAN));
+                }
+                if !matches!(r, Err(RecvTimeoutError::Timeout)) || (page && Instant::now() >= due) {
+                    break r;
+                }
+            };
             let mut next = match first {
                 Ok(c) => Some(c),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -147,6 +193,7 @@ pub fn start(ui: Ui) -> Sender<Cmd> {
                 match c {
                     Cmd::Changed => (devices, wait) = (true, 120),
                     Cmd::Watch(on) => page = on,
+                    Cmd::Meter(on) => meter = on,
                     Cmd::Set(c, v) => m.set(c, v),
                     Cmd::Mute(c, v) => m.mute(c, v),
                     Cmd::Nudge(by) => {
@@ -166,7 +213,7 @@ pub fn start(ui: Ui) -> Sender<Cmd> {
         }
         let _ = m.en.UnregisterEndpointNotificationCallback(&watch);
     });
-    tx
+    (tx, peak)
 }
 
 /// Switches games, media and calls together, as the Windows volume flyout does.
@@ -199,8 +246,16 @@ impl Mixer {
         for i in 0..all.GetCount()? {
             let Ok(d) = all.Item(i) else { continue };
             let Ok(id) = d.GetId().map(|p| take(p)) else { continue };
-            let name = d.OpenPropertyStore(STGM_READ).and_then(|s| s.GetValue(&PKEY_Device_FriendlyName)).map(|p| words(&p)).unwrap_or_default();
-            v.push(Endpoint { default: id == default, name: if name.is_empty() { "Sound device".into() } else { name }, id });
+            let store = d.OpenPropertyStore(STGM_READ);
+            let get = |k: &PROPERTYKEY| store.as_ref().ok().and_then(|s| s.GetValue(k).ok());
+            let name = get(&PKEY_Device_FriendlyName).map(|p| words(&p)).unwrap_or_default();
+            let form = get(&PKEY_AudioEndpoint_FormFactor).and_then(|p| number(&p)).map(|n| EndpointFormFactor(n as i32));
+            let kind = match form {
+                Some(f) if f == Headphones || f == Headset => Class::Headset,
+                Some(f) if f == DigitalAudioDisplayDevice => Class::Display,
+                _ => Class::Speaker,
+            };
+            v.push(Endpoint { kind: kind.refine(&name), default: id == default, name: if name.is_empty() { "Sound device".into() } else { name }, id });
         }
         // Two devices may shorten to the same word; those keep their full names.
         let short: Vec<String> = v.iter().map(|e| short_name(&e.name).to_string()).collect();
@@ -287,7 +342,8 @@ unsafe fn open(en: &IMMDeviceEnumerator, id: &str, ui: &Ui, out: bool) -> Result
     let vol: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None)?;
     let cb: IAudioEndpointVolumeCallback = OnVolume(ui.clone(), out).into();
     vol.RegisterControlChangeNotify(&cb)?;
-    Ok(Current { id: id.into(), dev, vol, cb })
+    let meter = if out { dev.Activate(CLSCTX_ALL, None).ok() } else { None };
+    Ok(Current { id: id.into(), dev, vol, meter, cb })
 }
 
 /// The name an app gives itself, such as "Spotify", else its file name.
