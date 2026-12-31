@@ -15,6 +15,7 @@ mod pnp;
 mod screen;
 mod sensors;
 mod settings;
+mod shelf;
 mod shell;
 mod stats;
 mod system;
@@ -30,6 +31,7 @@ use crate::core::device::Device;
 use crate::core::headset::Status;
 use crate::core::sensors::Use;
 use crate::core::state::{Image, Media, Raw};
+use crate::core::shelf::Item;
 use crate::core::stats::Reading;
 use crate::core::update::UpdateNews;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -56,6 +58,11 @@ pub enum Msg {
     Volume(Level),
     Mic(Level),
     Audio(Audio),
+    /// Files are over the island, or left it.
+    Dragged(bool),
+    Dropped(Vec<String>),
+    /// The files on the shelf, looked at.
+    Shelf(Vec<Item>),
     /// Everything in the Downloads folder, with sizes.
     Files(Vec<(String, u64)>),
     /// How busy the PC is.

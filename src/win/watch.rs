@@ -2,7 +2,7 @@
 //! understood from its log.
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
-const NAMES: [&str; 13] = ["sleep", "waiting for the screen", "messages", "events", "step", "drawing", "finishing the picture", "moving the window", "showing the picture", "drawing settings", "finishing settings", "opening settings", "closing settings"];
+const NAMES: [&str; 14] = ["sleep", "waiting for the screen", "messages", "events", "step", "drawing", "finishing the picture", "moving the window", "showing the picture", "drawing settings", "finishing settings", "opening settings", "closing settings", "a file being dragged"];
 pub const ASLEEP: usize = 0;
 pub const WAIT: usize = 1;
 pub const MESSAGES: usize = 2;
@@ -16,6 +16,8 @@ pub const SETTINGS: usize = 9;
 const FINISH_SETTINGS: usize = 10;
 pub const OPEN: usize = 11;
 pub const CLOSE: usize = 12;
+/// Windows holds the thread for as long as the user drags.
+pub const DRAG: usize = 13;
 
 static STAGE: AtomicUsize = AtomicUsize::new(ASLEEP);
 static SINCE: AtomicU64 = AtomicU64::new(0);
@@ -38,7 +40,7 @@ pub fn at(stage: usize) {
     let was = STAGE.load(Relaxed);
     STAGE.store(if stage == FINISH && was == SETTINGS { FINISH_SETTINGS } else { stage }, Relaxed);
     let ms = t.saturating_sub(SINCE.swap(t, Relaxed)) / 1000;
-    if was != ASLEEP && ms >= 80 {
+    if was != ASLEEP && was != DRAG && ms >= 80 {
         write(&format!("slow: {} took {ms} ms", NAMES[was]));
     }
 }
@@ -50,7 +52,7 @@ pub fn start() {
         loop {
             std::thread::sleep(std::time::Duration::from_secs(1));
             let (stage, since) = (STAGE.load(Relaxed), SINCE.load(Relaxed));
-            if stage != ASLEEP && since != told && micros().saturating_sub(since) > 2_000_000 {
+            if stage != ASLEEP && stage != DRAG && since != told && micros().saturating_sub(since) > 2_000_000 {
                 told = since;
                 write(&format!("stuck: {}", NAMES[stage]));
             }

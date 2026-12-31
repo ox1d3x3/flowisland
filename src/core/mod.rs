@@ -14,6 +14,7 @@ pub mod receivers;
 pub mod rules;
 pub mod screen;
 pub mod sensors;
+pub mod shelf;
 pub mod spring;
 pub mod state;
 pub mod stats;

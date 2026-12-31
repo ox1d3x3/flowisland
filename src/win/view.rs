@@ -5,6 +5,7 @@ use crate::core::audio::{same_device, Channel, Endpoint, Level, Line};
 use crate::core::config::Config;
 use crate::core::device::{Class, Device, Link};
 use crate::core::headset::{self, Set, State, Status};
+use crate::core::shelf::count;
 use crate::core::stats::bytes;
 use crate::core::state::{DeviceNews, Group, Hud, Island, Media, Mode, Notice, Page};
 use crate::core::update::UpdateNews;
@@ -78,6 +79,12 @@ pub enum Act {
     Group(String),
     FixAccess,
     OpenDnd,
+    /// A file on the shelf: a click opens it, and it can be dragged away.
+    File(String),
+    /// Drags everything on the shelf away.
+    Files,
+    Unshelve(String),
+    ClearShelf,
     /// Shows a file of the Downloads folder in Explorer, or the folder for an empty name.
     Reveal(String),
     WelcomeDone,
@@ -176,10 +183,10 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
         }
         Mode::Welcome => (WIDE, 158.0),
         Mode::Expanded if st.page == Page::Sound => (WIDE, 52.0 + sound_height(st, cfg).1 + 14.0),
-        Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices | Page::Battery | Page::Pc) => (WIDE, 50.0 + pages::height(st) + 14.0),
+        Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices | Page::Battery | Page::Pc | Page::Shelf) => (WIDE, 50.0 + pages::height(st) + 14.0),
         Mode::Expanded if st.page == Page::Headset => (WIDE, 52.0 + headset_height(st).1 + 14.0),
         Mode::Expanded => {
-            let mut h = 52.0 + sensors_height(st) + st.downloads.active(now).len().min(3) as f32 * SENSOR_H;
+            let mut h = 52.0 + sensors_height(st) + st.downloads.active(now).len().min(3) as f32 * SENSOR_H + if st.shelf.is_empty() { 0.0 } else { SENSOR_H };
             if st.media.is_some() {
                 h += MEDIA_H;
             }
@@ -844,6 +851,7 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         Page::Devices => return pages::devices(g, v, hits),
         Page::Battery => return pages::battery(g, v, hits),
         Page::Pc => return pages::pc(g, v, hits),
+        Page::Shelf => return pages::shelf(g, v, hits),
     }
     let r = v.r;
     let (x, right) = (r.x + PAD, r.x + r.w - PAD);
@@ -928,6 +936,16 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         g.text(d.title(), Font::Pill, Rect::new(x + 30.0, row.y, w - 40.0 - sw, row.h), v.pal.fg, 0.95, Align::Left);
         g.text(&s, Font::Small, Rect::new(right - sw - 2.0, row.y, sw, row.h), v.pal.fg, 0.6, Align::Right);
         hits.push(Hit { r: row, act: Act::Reveal(String::new()), swipe: None });
+        y += SENSOR_H;
+    }
+
+    if !v.st.shelf.is_empty() {
+        let row = Rect::new(x - 8.0, y - 2.0, w + 16.0, SENSOR_H - 4.0);
+        g.fill(row, 11.0, v.pal.fg, if hot(v, row) { 0.13 } else { 0.06 });
+        tray(g, x + 10.0, row.centre().1, 1.0, v.pal.accent, 0.95);
+        g.text("Shelf", Font::Pill, Rect::new(x + 30.0, row.y, 100.0, row.h), v.pal.fg, 0.95, Align::Left);
+        g.text(&count(&v.st.shelf), Font::Small, Rect::new(right - 122.0, row.y, 120.0, row.h), v.pal.fg, 0.6, Align::Right);
+        hits.push(Hit { r: row, act: Act::Page(Page::Shelf), swipe: None });
         y += SENSOR_H;
     }
 
@@ -1469,6 +1487,12 @@ fn tick(g: &Gfx, v: &View, r: Rect) {
 /// A crescent of radius `r`.
 pub fn moon(g: &Gfx, x: f32, y: f32, r: f32, c: Rgb, a: f32) {
     pages::moon(g, x, y, r / 6.6, c, a);
+}
+
+/// A tray with a sheet in it, about 16 units wide at `k` 1.
+pub fn tray(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
+    g.path(&[(x - 7.5 * k, y + 1.0 * k), (x - 7.5 * k, y + 6.0 * k), (x + 7.5 * k, y + 6.0 * k), (x + 7.5 * k, y + 1.0 * k), (x + 3.2 * k, y + 1.0 * k), (x + 1.8 * k, y + 3.2 * k), (x - 1.8 * k, y + 3.2 * k), (x - 3.2 * k, y + 1.0 * k), (x - 7.5 * k, y + 1.0 * k)], 1.5 * k.sqrt(), c, a);
+    g.path(&[(x - 4.6 * k, y - 1.8 * k), (x - 4.6 * k, y - 6.5 * k), (x + 4.6 * k, y - 6.5 * k), (x + 4.6 * k, y - 1.8 * k)], 1.5 * k.sqrt(), c, a * 0.75);
 }
 
 /// A processor, about 14 units wide at `k` 1.

@@ -9,6 +9,7 @@ use super::config::Config;
 use super::rank::{classify, find_code, score, Habits, Kind};
 use super::rules::Rule;
 use super::sensors::{Sensors, Use};
+use super::shelf::Item;
 use super::stats::Stats;
 use super::update::UpdateNews;
 use super::weather::Weather;
@@ -129,6 +130,8 @@ pub enum Page {
     Battery,
     /// How busy this PC is.
     Pc,
+    /// Files kept at hand.
+    Shelf,
 }
 
 pub struct Group {
@@ -165,6 +168,9 @@ pub struct Island {
     pub sensors: Sensors,
     pub stats: Stats,
     pub downloads: Downloads,
+    pub shelf: Vec<Item>,
+    /// Files are being held over the island.
+    pub dragged: bool,
     pub history: History,
     /// Whose battery page was opened last, by device id, and the days it shows.
     pub battery: Option<String>,

@@ -1,6 +1,6 @@
 //! The calendar, weather and devices pages, and the weather's icons.
 use super::gfx::{Align, Font, Gfx, Rect};
-use super::view::{button, device_ring, heading, hot, in_view, level_colour, scrollbar, stage, switch, Act, Hit, View, PAD, SOUND_H};
+use super::view::{button, device_ring, heading, hot, in_view, level_colour, scrollbar, tray, stage, switch, Act, Hit, View, PAD, SOUND_H};
 use crate::core::calendar::{days_in, week, Date};
 use crate::core::device::{Device, Link};
 use crate::core::history::{span, Point, DAY};
@@ -18,6 +18,7 @@ const FORECAST_H: f32 = 30.0;
 const DEVICE_H: f32 = 52.0;
 const CHART_H: f32 = 112.0;
 const TILE_H: f32 = 96.0;
+const FILE_H: f32 = 48.0;
 
 /// Height under a page's title.
 pub fn height(st: &Island) -> f32 {
@@ -27,6 +28,7 @@ pub fn height(st: &Island) -> f32 {
             Some(w) => 86.0 + 86.0 + w.days.len().min(6) as f32 * FORECAST_H + 38.0,
             None => 112.0,
         },
+        Page::Shelf => shelf_height(st).1 + if st.shelf.is_empty() { 0.0 } else { 40.0 },
         Page::Pc => 2.0 * (TILE_H + 8.0) + 48.0 + 26.0,
         Page::Battery => 64.0 + 44.0 + CHART_H + 26.0 + 20.0,
         _ => devices_height(st).1,
@@ -45,6 +47,91 @@ pub fn listed(st: &Island) -> Vec<&Device> {
 pub fn devices_height(st: &Island) -> (f32, f32) {
     let all = listed(st).len().max(1) as f32 * DEVICE_H;
     (all, all.min(SOUND_H))
+}
+
+/// Full and visible height of the files on the shelf.
+pub fn shelf_height(st: &Island) -> (f32, f32) {
+    let all = if st.shelf.is_empty() { 116.0 } else { st.shelf.len() as f32 * FILE_H };
+    (all, all.min(6.5 * FILE_H))
+}
+
+/// Files kept at hand.
+pub fn shelf(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
+    let r = v.r;
+    let (x, w) = (r.x + PAD, r.w - 2.0 * PAD);
+    heading(g, v, "Shelf", 180.0, hits);
+    let (full, seen) = shelf_height(v.st);
+    let port = Rect::new(r.x, r.y + 50.0, r.w, seen);
+    hits.push(Hit { r: Rect { h: r.h - 50.0, ..port }, act: Act::Nothing, swipe: None });
+    let list = &v.st.shelf;
+    let hint = match (v.st.dragged, list.is_empty()) {
+        (true, _) => "Let go to keep it here",
+        (_, true) => "",
+        _ => "Drag out, or click to open",
+    };
+    g.text(hint, Font::Small, Rect::new(x + w - 200.0, r.y + 16.0, 200.0, 22.0), if v.st.dragged { v.pal.accent } else { v.pal.fg }, if v.st.dragged { 1.0 } else { 0.5 }, Align::Right);
+    if v.st.dragged || list.is_empty() {
+        let b = Rect::new(x - 4.0, port.y, w + 8.0, seen);
+        g.fill(b, 18.0, if v.st.dragged { v.pal.accent } else { v.pal.fg }, if v.st.dragged { 0.14 } else { 0.05 });
+        g.frame_line(b, 18.0, 1.5, if v.st.dragged { v.pal.accent } else { v.pal.fg }, if v.st.dragged { 0.9 } else { 0.12 });
+    }
+    if list.is_empty() {
+        let c = port.centre();
+        tray(g, c.0, c.1 - 18.0, 1.7, if v.st.dragged { v.pal.accent } else { v.pal.fg }, 0.8);
+        let s = if v.cfg.shelf_on { "Drag files onto the island to keep them at hand" } else { "The shelf is switched off in the settings" };
+        return g.text(s, Font::Body, Rect::new(x, c.1 + 12.0, w, 24.0), v.pal.fg, 0.65, Align::Centre);
+    }
+    g.clip_rect(port, |g| {
+        for (i, f) in list.iter().enumerate() {
+            let row = Rect::new(x - 8.0, port.y - v.scroll + i as f32 * FILE_H, w + 16.0, FILE_H);
+            if row.y + row.h <= port.y || row.y >= port.y + port.h {
+                continue;
+            }
+            let b = Rect::new(row.x, row.y + 1.0, row.w, row.h - 2.0);
+            let cross = Rect::new(b.x + b.w - 38.0, b.y + 9.0, 28.0, 28.0);
+            let over = hot(v, b) && v.pointer.is_some_and(|p| port.has(p));
+            if over {
+                g.fill(b, 14.0, v.pal.fg, 0.08);
+            }
+            let cy = row.centre().1;
+            let a = if f.gone { 0.4 } else { 1.0 };
+            match &f.icon {
+                // Its own shape inside a square.
+                Some(i) => {
+                    let k = 32.0 / i.w.max(i.h) as f32;
+                    let (iw, ih) = (i.w as f32 * k, i.h as f32 * k);
+                    g.image(i, Rect::new(x + 16.0 - iw / 2.0, cy - ih / 2.0, iw, ih), 4.0);
+                }
+                None => tray(g, x + 16.0, cy, 1.2, v.pal.fg, 0.5),
+            }
+            let t = Rect::new(x + 44.0, cy - 17.0, w - 44.0 - 36.0, 18.0);
+            g.text(f.name(), Font::Title, t, v.pal.fg, 0.95 * a, Align::Left);
+            let s = match f.size {
+                _ if f.gone => "Not there any more".into(),
+                _ if f.folder => "Folder".into(),
+                Some(n) => bytes(n as f64),
+                None => String::new(),
+            };
+            g.text(&s, Font::Small, Rect { y: cy + 1.0, h: 16.0, ..t }, v.pal.fg, 0.55, Align::Left);
+            let c = cross.centre();
+            if hot(v, cross) {
+                g.dot(c.0, c.1, 12.0, v.pal.fg, 0.14);
+            }
+            for s in [-1.0, 1.0] {
+                g.line(&[(c.0 - 3.8, c.1 - 3.8 * s), (c.0 + 3.8, c.1 + 3.8 * s)], 1.6, v.pal.fg, if over { 0.8 } else { 0.35 });
+            }
+            hits.extend(in_view(vec![Hit { r: b, act: Act::File(f.path.clone()), swipe: None }, Hit { r: cross, act: Act::Unshelve(f.path.clone()), swipe: None }], port));
+        }
+    });
+    scrollbar(g, v, port, full);
+    let y = port.y + port.h + 8.0;
+    let all = Rect::new(x, y, 170.0, 28.0);
+    g.fill(all, 14.0, v.pal.fg, if hot(v, all) { 0.2 } else { 0.11 });
+    g.text("Drag everything out", Font::Button, all, v.pal.fg, 0.95, Align::Centre);
+    hits.push(Hit { r: all, act: Act::Files, swipe: None });
+    let b = Rect::new(x + w - 60.0, y, 60.0, 28.0);
+    g.text("Clear", Font::Small, b, if hot(v, b) { v.pal.fg } else { v.pal.accent }, 1.0, Align::Right);
+    hits.push(Hit { r: b, act: Act::ClearShelf, swipe: None });
 }
 
 fn arrow(g: &mut Gfx, v: &View, r: Rect, way: f32, act: Act, hits: &mut Vec<Hit>) {
