@@ -99,6 +99,8 @@ pub struct Config {
     /// Remember battery levels, for the chart and the time left.
     pub battery_history: bool,
     pub connect_alerts: bool,
+    /// Say and show when an app uses the microphone or the camera.
+    pub sensors: bool,
     /// Percentage for the low battery warning. 0 is off.
     pub low_battery: u8,
     /// Fetch and install new versions. Off: only when asked.
@@ -219,6 +221,7 @@ impl Default for Config {
             connect_alerts: true,
             low_battery: 20,
             battery_history: true,
+            sensors: true,
             auto_update: true,
             failed_update: String::new(),
             scale_percent: 100,

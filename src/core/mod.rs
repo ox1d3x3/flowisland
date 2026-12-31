@@ -12,6 +12,7 @@ pub mod razer;
 pub mod receivers;
 pub mod rules;
 pub mod screen;
+pub mod sensors;
 pub mod spring;
 pub mod state;
 pub mod table;

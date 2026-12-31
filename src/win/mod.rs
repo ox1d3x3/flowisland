@@ -12,6 +12,7 @@ mod notify;
 mod pages;
 mod pnp;
 mod screen;
+mod sensors;
 mod settings;
 mod shell;
 mod system;
@@ -25,6 +26,7 @@ pub use shell::log;
 use crate::core::audio::{Audio, Level};
 use crate::core::device::Device;
 use crate::core::headset::Status;
+use crate::core::sensors::Use;
 use crate::core::state::{Image, Media, Raw};
 use crate::core::update::UpdateNews;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -51,6 +53,8 @@ pub enum Msg {
     Volume(Level),
     Mic(Level),
     Audio(Audio),
+    /// Who uses the microphone and the camera.
+    Sensors(Vec<Use>),
     Devices(Vec<Device>),
     /// About the headset whose page is open, by device id.
     Headset(String, Status),

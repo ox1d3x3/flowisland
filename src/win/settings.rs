@@ -80,6 +80,7 @@ pub enum Flag {
     Devices,
     Connect,
     History,
+    Sensors,
     AutoUpdate,
     QuietNow,
     Schedule,
@@ -819,6 +820,7 @@ impl Pen<'_> {
                 self.head(y, "Everything else");
                 self.card(y, vec![
                     row("Volume changes", "", flag(c.volume, Flag::Volume)),
+                    row("Apps using the microphone or camera", "With a dot on the island for as long as they do", flag(c.sensors, Flag::Sensors)),
                     row("Devices connecting and disconnecting", "", flag(c.connect_alerts, Flag::Connect)),
                     row("Warn when a battery is below", "", Ctl::Dial(Dial::LowBattery)),
                 ]);

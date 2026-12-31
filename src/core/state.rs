@@ -7,6 +7,7 @@ use super::history::History;
 use super::config::Config;
 use super::rank::{classify, find_code, score, Habits, Kind};
 use super::rules::Rule;
+use super::sensors::{Sensors, Use};
 use super::update::UpdateNews;
 use super::weather::Weather;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -93,6 +94,8 @@ pub enum Hud {
     /// The microphone was muted, or not.
     Mic(bool),
     Quiet(bool),
+    /// An app began to use the microphone or the camera.
+    Sensor(Use),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -154,6 +157,7 @@ pub struct Island {
     pub headset: Option<(String, Status)>,
     /// The PC's own battery, shown beside the others.
     pub pc: Option<Device>,
+    pub sensors: Sensors,
     pub history: History,
     /// Whose battery page was opened last, by device id, and the days it shows.
     pub battery: Option<String>,
@@ -377,7 +381,7 @@ impl Island {
         let secs = match hud {
             Hud::Device(..) => 4.0,
             Hud::Power { .. } => 3.0,
-            Hud::Update(_) => 4.0,
+            Hud::Update(_) | Hud::Sensor(_) => 4.0,
             Hud::Output(_) => 2.2,
             _ => 1.6,
         };

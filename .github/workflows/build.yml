@@ -63,6 +63,8 @@ jobs:
           $p.WaitForExit(60000) | Out-Null
           python tools/keys.py target/release/FlowIsland.exe shots
           if ($LASTEXITCODE) { throw 'shortcuts, rules or quiet hours do not work' }
+          python tools/sensors.py target/release/FlowIsland.exe shots
+          if ($LASTEXITCODE) { throw 'a microphone in use does not show' }
           $p = Start-Process target/release/FlowIsland.exe -ArgumentList '--demo --calm --settings --seconds 32' -PassThru
           python tools/monkey.py 7 22
           if ($LASTEXITCODE) { throw 'the settings window stops answering' }
@@ -101,6 +103,7 @@ jobs:
           name: FlowIsland-app
           path: FlowIsland/
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: screenshots
           path: shots/*.png

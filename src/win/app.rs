@@ -2,7 +2,7 @@
 use super::gfx::{Gfx, Rect};
 use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{ask, audio, clock, devices, film, headset, media, notify, now, pages, settings, shell, system, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
+use super::{ask, audio, clock, devices, film, headset, media, notify, now, pages, sensors, settings, shell, system, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
 use crate::core::audio::{Audio, Channel, Level, Profile, MAX_PROFILES};
 use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
@@ -13,6 +13,7 @@ use crate::core::keys::{Combo, Hotkey};
 use crate::core::pace::Pace;
 use crate::core::rank::Kind;
 use crate::core::rules::{Rule, MAX_PEOPLE};
+use crate::core::sensors::Use;
 use crate::core::spring::Spring;
 use crate::core::state::{DeviceNews, Hud, Island, Media, Mode, Page, Raw};
 use crate::core::theme::{dominant, Hex, Mix, Palette, Rgb, DEFAULT_ACCENT, THEMES};
@@ -140,6 +141,8 @@ struct App {
     st: Island,
     cfg: Config,
     path: PathBuf,
+    /// Who uses the microphone and the camera, also while that isn't shown.
+    in_use: Vec<Use>,
     /// When battery levels were last noted, and last written to disk.
     noted: f64,
     kept: f64,
@@ -363,7 +366,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -630,6 +633,16 @@ impl App {
                 }
                 self.st.audio = a;
                 self.clamp_scroll();
+            }
+            Msg::Sensors(list) => {
+                self.in_use = list;
+                if !self.cfg.sensors {
+                    return;
+                }
+                if let Some(u) = self.st.sensors.sync(self.in_use.clone(), t) {
+                    self.st.show_hud(Hud::Sensor(u), t);
+                }
+                self.active_at = t;
             }
             Msg::Devices(list) => {
                 // A reading that was under way when the feature was switched off.
@@ -1312,8 +1325,8 @@ impl App {
         self.bubble.target = (mode == Mode::Activity && self.st.live_media(t) && self.st.timer_end.is_some()) as u8 as f32;
         self.light.target = self.pointer.is_some() as u8 as f32;
         let idle = mode == Mode::Idle && self.pointer.is_none() && t - self.active_at > self.cfg.idle_after as f64;
-        // Batteries that should always show keep the island dimly visible.
-        let pinned = !view::tags(&self.st, &self.cfg).is_empty();
+        // Batteries that should always show and a microphone in use keep the island dimly visible.
+        let pinned = !view::tags(&self.st, &self.cfg).is_empty() || !self.st.sensors.list.is_empty();
         self.alpha.target = match self.cfg.idle {
             _ if self.full => 0.0,
             IdleMode::Dim if idle => dim,
@@ -1658,6 +1671,7 @@ impl App {
                     Flag::Devices => &mut c.devices,
                     Flag::Connect => &mut c.connect_alerts,
                     Flag::History => &mut c.battery_history,
+                    Flag::Sensors => &mut c.sensors,
                     Flag::AutoUpdate => &mut c.auto_update,
                     Flag::Schedule => &mut c.quiet.schedule,
                     Flag::QuietCalls => &mut c.quiet.calls,
@@ -1793,6 +1807,12 @@ impl App {
             }
             if !c.devices {
                 self.st.devices = Default::default();
+            }
+        }
+        if c.sensors != before.sensors {
+            self.st.sensors = Default::default();
+            if c.sensors {
+                self.st.sensors.sync(self.in_use.clone(), now());
             }
         }
         if c.auto_update != before.auto_update {
@@ -2054,6 +2074,7 @@ pub fn run() -> Result<()> {
         app.media = Some(media::start(ui.clone()));
         let (sound, peak) = audio::start(ui.clone());
         (app.audio, app.peak) = (Some(sound), peak);
+        sensors::start(ui.clone());
         app.devices = Some(devices::start(ui.clone(), app.cfg.devices));
         app.weather = Some(weather::start(ui.clone(), app.cfg.weather, app.cfg.place.clone()));
         let from = args.iter().position(|a| a == "--update-from").and_then(|i| args.get(i + 1).cloned());
@@ -2647,6 +2668,21 @@ fn snapshot(dir: &str) -> Result<()> {
     app.st.show_hud(Hud::Quiet(true), now() + 60.0);
     shot(&mut app, "72-quiet");
     app.st.tick(now() + 100.0, false);
+    let u = |app: &str, mic, camera| Use { app: app.into(), mic, camera };
+    app.st.sensors.sync(vec![u("Windows Camera", false, true), u("Zoom Meetings", true, true)], 0.0);
+    app.st.show_hud(Hud::Sensor(u("Zoom Meetings", true, true)), now() + 60.0);
+    shot(&mut app, "80-camera");
+    app.st.show_hud(Hud::Sensor(u("Voice Recorder", true, false)), now() + 60.0);
+    shot(&mut app, "81-microphone");
+    app.st.tick(now() + 100.0, false);
+    shot(&mut app, "82-dots");
+    app.st.set_media(Some(sample_media()), now());
+    shot(&mut app, "83-dots-music");
+    app.st.expanded = true;
+    shot(&mut app, "84-panel-sensors");
+    app.st.expanded = false;
+    app.st.media = None;
+    app.st.sensors = Default::default();
     // Rules, quiet hours, profiles and shortcuts.
     let two = |id: &str, name: &str| Some((id.to_string(), name.to_string()));
     app.cfg.profiles = vec![
