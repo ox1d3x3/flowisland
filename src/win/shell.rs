@@ -112,6 +112,9 @@ pub fn windows_is_light() -> bool {
 
 /// Whether Windows is set to animate windows and controls.
 pub fn animations() -> bool {
+    if std::env::var_os("FI_SCALE").is_some() {
+        return true;
+    }
     let mut on = BOOL(1);
     unsafe {
         let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut BOOL as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
