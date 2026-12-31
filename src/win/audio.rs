@@ -357,8 +357,13 @@ fn app_name(pid: u32) -> String {
             r.map(|_| String::from_utf16_lossy(&b[..n as usize]))
         });
         let Ok(path) = path else { return format!("App {pid}") };
-        description(&path).unwrap_or_else(|| std::path::Path::new(&path).file_stem().map_or_else(|| format!("App {pid}"), |s| s.to_string_lossy().into_owned()))
+        program_name(&path).unwrap_or_else(|| format!("App {pid}"))
     }
+}
+
+/// What the program at this path calls itself.
+pub fn program_name(path: &str) -> Option<String> {
+    unsafe { description(path) }.or_else(|| Some(path.rsplit(['\\', '/']).next()?.trim_end_matches(".exe").to_string()).filter(|s| !s.is_empty()))
 }
 
 unsafe fn description(path: &str) -> Option<String> {

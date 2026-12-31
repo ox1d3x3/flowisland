@@ -28,6 +28,7 @@ const CARD_W: f32 = 380.0;
 pub const SOUND_H: f32 = 430.0;
 const WIDE: f32 = 404.0;
 const GREEN: Rgb = Rgb(0.30, 0.85, 0.45);
+const ORANGE: Rgb = Rgb(1.0, 0.62, 0.18);
 const RED: Rgb = Rgb(1.0, 0.38, 0.36);
 pub const TIMERS: [u32; 4] = [5, 15, 25, 45];
 
@@ -145,6 +146,7 @@ pub fn list_height(n: usize) -> f32 {
 /// Target size for a mode.
 pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (clock, date, fahrenheit): (&str, &str, bool), now: f64) -> (f32, f32) {
     let tags: f32 = tags(st, cfg).iter().map(|d| tag_width(g, d)).sum();
+    let tags = tags + dots(st);
     let (w, h) = match mode {
         Mode::Idle => {
             let items = idle_items(g, st, cfg, (clock, date, fahrenheit));
@@ -154,6 +156,7 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
         Mode::Activity if st.live_media(now) => (196.0 + tags, 34.0),
         Mode::Activity => (112.0 + tags, 34.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Device(..))) => (292.0, 58.0),
+        Mode::Hud if matches!(st.hud(), Some(Hud::Sensor(_))) => (260.0, 58.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Output(_))) => (252.0, 34.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Update(_))) => (252.0, 34.0),
         Mode::Hud => (212.0, 34.0),
@@ -171,7 +174,7 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
         Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices | Page::Battery) => (WIDE, 50.0 + pages::height(st) + 14.0),
         Mode::Expanded if st.page == Page::Headset => (WIDE, 52.0 + headset_height(st).1 + 14.0),
         Mode::Expanded => {
-            let mut h = 52.0;
+            let mut h = 52.0 + sensors_height(st);
             if st.media.is_some() {
                 h += MEDIA_H;
             }
@@ -189,6 +192,12 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
     if cfg.notch { (w.max(184.0), h) } else { (w, h) }
 }
 
+const SENSOR_H: f32 = 30.0;
+
+fn sensors_height(st: &Island) -> f32 {
+    st.sensors.list.len().min(3) as f32 * SENSOR_H
+}
+
 /// Room for the number of waiting notifications.
 const COUNT_W: f32 = 26.0;
 const GAP: f32 = 11.0;
@@ -202,6 +211,8 @@ enum Item {
     Batteries,
     /// Pop-ups are held back.
     Quiet,
+    /// Dots for the camera and the microphone in use.
+    Sensors,
 }
 
 impl Item {
@@ -210,7 +221,7 @@ impl Item {
             Item::Time | Item::Date => Page::Calendar,
             Item::Weather => Page::Weather,
             Item::Batteries => Page::Devices,
-            Item::Quiet => Page::Home,
+            Item::Quiet | Item::Sensors => Page::Home,
         }
     }
 }
@@ -234,7 +245,26 @@ fn idle_items(g: &Gfx, st: &Island, cfg: &Config, (clock, date, f): (&str, &str,
     if st.quiet {
         v.push((Item::Quiet, 12.0));
     }
+    if dots(st) > 0.0 {
+        v.push((Item::Sensors, dots(st) - 5.0));
+    }
     v
+}
+
+/// Room for the dots of the camera and the microphone, with a gap.
+fn dots(st: &Island) -> f32 {
+    match st.sensors.camera() as u8 + st.sensors.mic() as u8 {
+        0 => 0.0,
+        n => 5.0 + 11.0 * n as f32 - 4.0,
+    }
+}
+
+/// Green for the camera and orange for the microphone, as on phones.
+fn draw_dots(g: &Gfx, v: &View, mut x: f32, cy: f32) {
+    for c in [(v.st.sensors.camera(), GREEN), (v.st.sensors.mic(), ORANGE)].into_iter().filter(|c| c.0) {
+        g.dot(x + 3.5, cy, 3.5, v.pal.fix(c.1), 1.0);
+        x += 11.0;
+    }
 }
 
 fn idle_width(v: &[(Item, f32)]) -> f32 {
@@ -534,6 +564,7 @@ fn idle(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
                 }
             }
             Item::Batteries => { device_tags(g, v, x + w); }
+            Item::Sensors => draw_dots(g, v, x, r.y + r.h / 2.0),
             Item::Quiet => moon(g, x + 6.0, r.y + r.h / 2.0, 6.0, v.pal.accent, 0.95),
         }
         hits.push(Hit { r: area, act: Act::Show(item.page()), swipe: None });
@@ -561,6 +592,12 @@ fn bars(g: &mut Gfx, x: f32, cy: f32, v: &View, playing: bool) {
 
 fn activity(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     let (mut r, cy) = (v.r, v.r.y + v.r.h / 2.0);
+    let seen = dots(v.st);
+    if seen > 0.0 {
+        draw_dots(g, v, r.x + r.w - 9.0 - seen, cy);
+        hits.push(Hit { r: Rect::new(r.x + r.w - 12.0 - seen, r.y, seen + 12.0, r.h), act: Act::Show(Page::Home), swipe: None });
+        r.w -= seen + 2.0;
+    }
     let used = device_tags(g, v, r.x + r.w - 9.0);
     r.w -= used;
     if used > 0.0 {
@@ -648,6 +685,16 @@ fn hud(g: &mut Gfx, v: &View) {
         Some(Hud::Quiet(on)) => {
             moon(g, r.x + 20.0, cy, 7.0, v.pal.accent, if *on { 1.0 } else { 0.4 });
             label(g, if *on { "Quiet" } else { "Quiet is off" }, v.pal.fg);
+        }
+        Some(Hud::Sensor(u)) => {
+            if u.camera {
+                camera(g, r.x + 21.0, r.y + 29.0, v.pal.fix(GREEN));
+            } else {
+                microphone(g, v, r.x + 21.0, r.y + 29.0, false);
+            }
+            let t = Rect::new(r.x + 46.0, r.y + 11.0, r.w - 62.0, 18.0);
+            g.text(&u.app, Font::Title, t, v.pal.fg, 0.96, Align::Left);
+            g.text(&format!("{} in use", u.what()), Font::Small, Rect { y: r.y + 30.0, h: 16.0, ..t }, v.pal.fg, 0.6, Align::Left);
         }
         Some(Hud::Copied) => {
             let x = r.x + 19.0;
@@ -804,6 +851,22 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         g.text(&format!("{p}%"), Font::Small, Rect::new(m.x - 84.0, y + 1.0, 42.0, 28.0), v.pal.fg, 0.7, Align::Right);
     }
     y += 40.0;
+
+    // Who is listening or watching. A click leads to Windows' switches for it.
+    for u in v.st.sensors.list.iter().take(3) {
+        let row = Rect::new(x - 8.0, y - 2.0, w + 16.0, SENSOR_H - 4.0);
+        g.fill(row, 11.0, v.pal.fg, if hot(v, row) { 0.13 } else { 0.06 });
+        let mut dx = x + 6.0;
+        for c in [(u.camera, GREEN), (u.mic, ORANGE)].into_iter().filter(|c| c.0) {
+            g.dot(dx, row.centre().1, 3.5, v.pal.fix(c.1), 1.0);
+            dx += 11.0;
+        }
+        let ww = g.text_width(u.what(), Font::Small) + 4.0;
+        g.text(&u.app, Font::Pill, Rect::new(x + 30.0, row.y, w - 40.0 - ww, row.h), v.pal.fg, 0.95, Align::Left);
+        g.text(u.what(), Font::Small, Rect::new(right - ww - 2.0, row.y, ww, row.h), v.pal.fg, 0.6, Align::Right);
+        hits.push(Hit { r: row, act: Act::Link(if u.camera { "ms-settings:privacy-webcam" } else { "ms-settings:privacy-microphone" }), swipe: None });
+        y += SENSOR_H;
+    }
 
     if let Some(md) = &v.st.media {
         let art = Rect::new(x, y + 2.0, 56.0, 56.0);
@@ -1343,6 +1406,11 @@ fn tick(g: &Gfx, v: &View, r: Rect) {
 /// A crescent of radius `r`.
 pub fn moon(g: &Gfx, x: f32, y: f32, r: f32, c: Rgb, a: f32) {
     pages::moon(g, x, y, r / 6.6, c, a);
+}
+
+fn camera(g: &Gfx, x: f32, cy: f32, c: Rgb) {
+    g.fill(Rect::new(x - 9.0, cy - 5.5, 12.0, 11.0), 3.0, c, 1.0);
+    g.poly(&[(x + 5.0, cy - 1.0), (x + 9.0, cy - 4.0), (x + 9.0, cy + 4.0), (x + 5.0, cy + 1.0)], c, 1.0);
 }
 
 fn microphone(g: &Gfx, v: &View, x: f32, cy: f32, muted: bool) {

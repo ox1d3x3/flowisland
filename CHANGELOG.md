@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0
+
+### Added
+- **Microphone and camera alerts.** The island says when an app begins to use the microphone or the camera. An orange dot for the microphone and a green one for the camera stay on it for as long as they are in use, also while music plays.
+- The open island lists who is listening or watching. Click an app to get to Windows' switches for it.
+- **Settings › Alerts** can switch this off. FlowIsland reads the notes Windows keeps for its own privacy settings, never a sound or a picture.
+
 ## 1.4.0
 
 ### Added

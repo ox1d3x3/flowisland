@@ -140,6 +140,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 - [Keyboard shortcuts](#keyboard-shortcuts) that work in every app, with keys of your choice.
 - Timers of 5, 15, 25 and 45 minutes, shown beside music when both run.
 - Laptop battery and charging messages.
+- **Microphone and camera**: a message when an app begins to use one, and an orange or green dot for as long as it does. The open island names the app.
 - Can slip away while a game, video or presentation is full screen.
 
 ## Controls
@@ -291,10 +292,9 @@ Notifications are kept in memory only. The settings file holds your choices, the
 
 ## Roadmap
 
-1. Microphone and camera alerts
-2. PC stats
-3. Download progress
-4. A shelf to keep files at hand
+1. PC stats
+2. Download progress
+3. A shelf to keep files at hand
 
 ## Build from source
 
