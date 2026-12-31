@@ -3,7 +3,9 @@ use super::audio::Audio;
 use super::calendar::Calendar;
 use super::device::{Device, Devices};
 use super::headset::Status;
+use super::config::Config;
 use super::rank::{classify, find_code, score, Habits, Kind};
+use super::rules::Rule;
 use super::update::UpdateNews;
 use super::weather::Weather;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -87,6 +89,9 @@ pub enum Hud {
     Update(UpdateNews),
     TimerDone,
     Copied,
+    /// The microphone was muted, or not.
+    Mic(bool),
+    Quiet(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -157,6 +162,10 @@ pub struct Island {
     paused_at: Option<f64>,
     removed: HashSet<u32>,
     synced: bool,
+    /// Only what is let through may pop up.
+    pub quiet: bool,
+    /// Notifications of blocked apps, in case the rule changes.
+    held: Vec<Raw>,
 }
 
 impl Island {
@@ -164,15 +173,21 @@ impl Island {
         self.notices.iter().find(|n| n.raw.id == id)
     }
 
-    /// Takes the full current list from Windows. Returns ids that are new.
-    pub fn sync(&mut self, list: Vec<Raw>, habits: &Habits, now: f64) -> Vec<u32> {
+    /// Takes the full current list from Windows. Returns new ones that may pop up.
+    pub fn sync(&mut self, list: Vec<Raw>, cfg: &Config, now: f64) -> Vec<u32> {
+        let habits = &cfg.habits;
         let present: HashSet<u32> = list.iter().map(|r| r.id).collect();
         // Once Windows confirms a removal the id may be used again.
         self.removed.retain(|id| present.contains(id));
         let mut old: HashMap<u32, Notice> = self.notices.drain(..).map(|n| (n.raw.id, n)).collect();
+        let held: HashSet<u32> = self.held.drain(..).map(|r| r.id).collect();
         let mut fresh = Vec::new();
         for raw in list {
             if self.removed.contains(&raw.id) {
+                continue;
+            }
+            if cfg.apps.rule(&raw.app_id) == Rule::Block {
+                self.held.push(raw);
                 continue;
             }
             match old.remove(&raw.id) {
@@ -181,14 +196,17 @@ impl Island {
                 }
                 Some(_) => self.notices.push(Notice::new(raw)),
                 None => {
-                    fresh.push(raw.id);
+                    // One whose app was blocked until now is not news.
+                    if !held.contains(&raw.id) {
+                        fresh.push(raw.id);
+                    }
                     self.notices.push(Notice::new(raw));
                 }
             }
         }
         self.notices.sort_by_key(|n| std::cmp::Reverse(n.raw.time));
         self.notices.truncate(MAX_NOTICES);
-        fresh.retain(|id| self.notice(*id).is_some());
+        fresh.retain(|id| self.notice(*id).is_some_and(|n| self.may_pop(n, cfg)));
         let first = !std::mem::replace(&mut self.synced, true);
         if first {
             fresh.clear(); // Already there before we started.
@@ -208,6 +226,33 @@ impl Island {
         }
         self.tick(now, false);
         fresh
+    }
+
+    fn may_pop(&self, n: &Notice, cfg: &Config) -> bool {
+        match cfg.apps.rule(&n.raw.app_id) {
+            Rule::Always => true,
+            Rule::Smart => !self.quiet || cfg.quiet.lets(&n.raw.app_id, n.kind, &n.raw.title),
+            Rule::Silent | Rule::Block => false,
+        }
+    }
+
+    /// Applies changed rules to what is already here.
+    pub fn sort_again(&mut self, cfg: &Config, now: f64) {
+        let list = self.notices.iter().map(|n| n.raw.clone()).chain(self.held.iter().cloned()).collect();
+        let gone = std::mem::take(&mut self.removed);
+        self.sync(list, cfg, now);
+        self.removed = gone;
+        let out: HashSet<u32> = self.notices.iter().filter(|n| !self.may_pop(n, cfg)).map(|n| n.raw.id).collect();
+        self.queue.retain(|id| !out.contains(id));
+        if self.peek.is_some_and(|p| out.contains(&p.0)) {
+            self.peek = None;
+        }
+        self.tick(now, false);
+    }
+
+    /// The pop-up on show.
+    pub fn peeked(&self) -> Option<&Notice> {
+        self.peek.and_then(|p| self.notice(p.0))
     }
 
     fn weight(&self, id: u32, habits: &Habits) -> f32 {
@@ -377,8 +422,8 @@ mod tests {
     fn raw(id: u32, app: &str, title: &str) -> Raw {
         Raw { id, app_id: app.into(), app: app.into(), title: title.into(), time: 1000 + id as i64, ..Default::default() }
     }
-    fn started() -> (Island, Habits) {
-        let (mut i, h) = (Island::default(), Habits::default());
+    fn started() -> (Island, Config) {
+        let (mut i, h) = (Island::default(), Config::default());
         i.sync(vec![], &h, 0.0);
         (i, h)
     }
@@ -386,7 +431,7 @@ mod tests {
     #[test]
     fn existing_notifications_do_not_pop_up() {
         let mut i = Island::default();
-        assert!(i.sync(vec![raw(1, "a", "x")], &Habits::default(), 0.0).is_empty());
+        assert!(i.sync(vec![raw(1, "a", "x")], &Config::default(), 0.0).is_empty());
         assert_eq!(i.mode(0.0), Mode::Idle);
         assert_eq!(i.notices.len(), 1);
     }
@@ -428,7 +473,7 @@ mod tests {
         i.sync((0..500).map(|n| raw(n, &format!("a{}", n % 7), "t")).collect(), &h, 0.0);
         assert_eq!(i.notices.len(), 100);
         assert!(i.queue.len() <= MAX_QUEUE);
-        assert_eq!(i.groups(&h, 2000).len(), 7);
+        assert_eq!(i.groups(&h.habits, 2000).len(), 7);
         let mut t = 0.0;
         while i.mode(t) != Mode::Idle {
             t += 1.0;
@@ -462,9 +507,9 @@ mod tests {
         let (mut i, mut h) = started();
         i.sync(vec![raw(1, "x", "a"), raw(2, "y", "b"), raw(3, "x", "c")], &h, 0.0);
         for _ in 0..8 {
-            h.record("y", true);
+            h.habits.record("y", true);
         }
-        let g = i.groups(&h, 1003);
+        let g = i.groups(&h.habits, 1003);
         assert_eq!((g[0].app_id.as_str(), g[1].ids.clone()), ("y", vec![3, 1]));
     }
 
@@ -513,5 +558,38 @@ mod tests {
         assert_eq!(i.hud(), Some(&Hud::TimerDone));
         i.tick(60.0, false);
         assert_eq!(i.next_deadline(60.0), None);
+    }
+
+    #[test]
+    fn rules_and_quiet_hours() {
+        let (mut i, mut c) = started();
+        c.apps.set("news", "", Rule::Silent);
+        c.apps.set("shop", "", Rule::Block);
+        c.apps.set("work", "", Rule::Always);
+        let all = |n: u32| -> Vec<Raw> { ["news", "shop", "work", "chat"].iter().enumerate().map(|(k, a)| raw(n + k as u32, a, "Sam")).collect() };
+        assert_eq!(i.sync(all(10), &c, 0.0), vec![12, 13]);
+        assert_eq!(i.notices.len(), 3);
+        // Unblocked: it is there, without a pop-up.
+        c.apps.set("shop", "", Rule::Smart);
+        i.sort_again(&c, 0.0);
+        assert!(i.notices.len() == 4 && matches!(i.mode(0.0), Mode::Peek(12 | 13)));
+        // Blocked while on show or waiting.
+        c.apps.set("work", "", Rule::Block);
+        c.apps.set("chat", "", Rule::Silent);
+        i.sort_again(&c, 0.0);
+        assert!(i.mode(0.0) == Mode::Idle && i.notices.len() == 3);
+        // Quiet: only the ones let through.
+        c.apps.set("work", "", Rule::Always);
+        c.apps.set("chat", "", Rule::Smart);
+        i.quiet = true;
+        i.sync(vec![], &c, 1.0);
+        assert_eq!(i.sync(all(20), &c, 2.0), vec![22]);
+        c.quiet.people.push("sam".into());
+        i.sync(vec![], &c, 3.0);
+        assert_eq!(i.sync(all(30), &c, 4.0), vec![31, 32, 33]);
+        // Dismissed ones stay away when rules change.
+        i.dismiss(&[32]);
+        i.sort_again(&c, 5.0);
+        assert!(i.sync(all(30), &c, 6.0).is_empty() && i.notice(32).is_none());
     }
 }

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0
+
+### Added
+- **Rules for each app**: smart, always show, silent or block. Set them under **Settings › Apps**, or right-click a notification in the island.
+- **Quiet hours**, on a schedule or right now with the moon in the panel. Calls, security codes, alarms, chosen people and apps you set to always show still get through; the rest waits in the list. A small moon on the closed island says that it is quiet.
+- **Keyboard shortcuts** that work in every app: open the island, open or dismiss the notification on show, mute the microphone, switch output or sound profile, and quiet now. They are off until you switch them on, and you can choose your own keys.
+- **Sound profiles**: save an output with its microphone, then switch both with one click on the Sound page, in the right-click menu or by shortcut.
+- Settings pages for apps, quiet hours, sound and shortcuts.
+
 ## 1.2.2
 
 ### Fixed

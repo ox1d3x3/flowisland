@@ -30,7 +30,7 @@ second = look("b")
 click(90, 240)  # Alerts
 look("c")
 changed = ImageStat.Stat(ImageChops.difference(first, second)).mean
-side = second.getpixel((int(100 * k), int(450 * k)))
+side = second.getpixel((int(100 * k), int(545 * k)))
 print(f"window {r.right}x{r.bottom}, change {changed}, side {side}")
 u.keybd_event(0x1B, 0, 0, 0)
 u.keybd_event(0x1B, 0, 2, 0)

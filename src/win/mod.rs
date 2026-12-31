@@ -54,12 +54,21 @@ pub enum Msg {
     Devices(Vec<Device>),
     /// About the headset whose page is open, by device id.
     Headset(String, Status),
+    /// What was typed in, or none.
+    Typed(Ask, Option<String>),
     /// What was chosen in the menu, or 0.
     Menu(usize),
-    /// The town typed in, or none.
-    Place(Option<String>),
     /// `asked` when the user chose to check.
     Update { news: UpdateNews, asked: bool },
+}
+
+/// What a line of text was asked for.
+#[derive(Clone, Copy, Debug)]
+pub enum Ask {
+    Place,
+    Person,
+    /// A new name for this sound profile.
+    Profile(usize),
 }
 
 #[derive(Clone)]

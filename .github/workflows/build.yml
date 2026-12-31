@@ -61,6 +61,8 @@ jobs:
           python tools/settings.py shots
           if ($LASTEXITCODE) { throw 'the settings window does not work' }
           $p.WaitForExit(60000) | Out-Null
+          python tools/keys.py target/release/FlowIsland.exe shots
+          if ($LASTEXITCODE) { throw 'shortcuts, rules or quiet hours do not work' }
           $p = Start-Process target/release/FlowIsland.exe -ArgumentList '--demo --calm --settings --seconds 32' -PassThru
           python tools/monkey.py 7 22
           if ($LASTEXITCODE) { throw 'the settings window stops answering' }

@@ -1,5 +1,6 @@
 //! Sound devices and levels, as shown on the volume card and the Sound page.
 use super::device::Class;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Endpoint {
@@ -32,6 +33,23 @@ pub struct Audio {
     pub apps: Vec<AppSound>,
 }
 
+/// An output and a microphone that belong together. Each is an id and a name.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Profile {
+    pub name: String,
+    pub out: Option<(String, String)>,
+    pub mic: Option<(String, String)>,
+}
+
+pub const MAX_PROFILES: usize = 6;
+
+/// The device itself, or one of the same name: another port gives it another id.
+fn known<'a>(all: &'a [Endpoint], want: &Option<(String, String)>) -> Option<&'a Endpoint> {
+    let (id, name) = want.as_ref()?;
+    all.iter().find(|e| e.id == *id).or_else(|| all.iter().find(|e| e.name == *name))
+}
+
 /// Which volume a slider or mute button belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
@@ -44,6 +62,8 @@ pub enum Channel {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Line {
     Heading(&'static str),
+    /// Index into the profiles.
+    Profile(usize),
     Slider(Channel),
     /// Index into outputs.
     Output(usize),
@@ -99,8 +119,39 @@ impl Audio {
         }
     }
 
-    pub fn lines(&self) -> Vec<Line> {
-        let mut v = vec![Line::Heading("Output")];
+    /// What is in use now, to come back to.
+    pub fn profile(&self) -> Option<Profile> {
+        let of = |v: &[Endpoint]| v.iter().find(|e| e.default && !e.id.is_empty()).map(|e| (e.id.clone(), e.name.clone()));
+        let (out, mic) = (of(&self.outputs), of(&self.inputs));
+        let name = out.as_ref().or(mic.as_ref())?.1.clone();
+        Some(Profile { name, out, mic })
+    }
+
+    /// The devices of a profile that are connected: output, microphone.
+    pub fn devices_of(&self, p: &Profile) -> (Option<&Endpoint>, Option<&Endpoint>) {
+        (known(&self.outputs, &p.out), known(&self.inputs, &p.mic))
+    }
+
+    /// Whether all of a profile is in use.
+    pub fn uses(&self, p: &Profile) -> bool {
+        let (o, m) = self.devices_of(p);
+        (o.is_some() || m.is_some()) && o.is_some() == p.out.is_some() && m.is_some() == p.mic.is_some() && o.into_iter().chain(m).all(|e| e.default)
+    }
+
+    /// The profile after the one in use, among those with something connected.
+    pub fn next_profile(&self, all: &[Profile]) -> Option<usize> {
+        let at = all.iter().position(|p| self.uses(p));
+        let first = at.map_or(0, |i| i + 1);
+        (first..first + all.len()).map(|i| i % all.len()).find(|i| Some(*i) != at && self.devices_of(&all[*i]) != (None, None))
+    }
+
+    pub fn lines(&self, profiles: &[Profile]) -> Vec<Line> {
+        let mut v = vec![];
+        if !profiles.is_empty() {
+            v.push(Line::Heading("Profiles"));
+            v.extend((0..profiles.len()).map(Line::Profile));
+        }
+        v.push(Line::Heading("Output"));
         v.extend(self.out.map(|_| Line::Slider(Channel::Out)));
         v.extend((0..self.outputs.len()).map(Line::Output));
         if !self.inputs.is_empty() {
@@ -174,14 +225,36 @@ mod tests {
     #[test]
     fn page_lines_follow_what_exists() {
         let mut a = Audio::default();
-        assert_eq!(a.lines(), [Line::Heading("Output")]);
+        assert_eq!(a.lines(&[]), [Line::Heading("Output")]);
         a.outputs = vec![Endpoint::default(), Endpoint { default: true, id: "x".into(), ..Default::default() }];
         a.out = Some(Level { at: 0.5, muted: false });
         a.apps = vec![AppSound { pid: 7, ..Default::default() }];
-        assert_eq!(a.lines().len(), 6);
+        assert_eq!(a.lines(&[]).len(), 6);
         assert_eq!(a.output().unwrap().id, "x");
         a.level_mut(Channel::App(7)).unwrap().at = 0.3;
         assert_eq!(a.level(Channel::App(7)).unwrap().at, 0.3);
         assert!(a.level(Channel::Mic).is_none() && a.level_mut(Channel::App(8)).is_none());
+    }
+    #[test]
+    fn profiles() {
+        let e = |id: &str, name: &str, default| Endpoint { id: id.into(), name: name.into(), default, ..Default::default() };
+        let mut a = Audio { outputs: vec![e("a", "Speakers", true), e("b", "Headset", false)], inputs: vec![e("m", "Webcam", true), e("n", "Headset", false)], ..Default::default() };
+        let first = a.profile().unwrap();
+        assert!(first.name == "Speakers" && a.uses(&first));
+        let d = |id: &str, name: &str| Some((id.to_string(), name.to_string()));
+        // On another port, so known by name only.
+        let second = Profile { name: "Calls".into(), out: d("old", "Headset"), mic: d("n", "Headset") };
+        let gone = Profile { name: "Gone".into(), out: d("x", "Ear"), mic: None };
+        let all = [first.clone(), gone.clone(), second.clone()];
+        assert_eq!(a.devices_of(&second).0.unwrap().id, "b");
+        assert_eq!(a.next_profile(&all), Some(2)); // Past the one that isn't connected.
+        a.outputs.iter_mut().chain(&mut a.inputs).for_each(|e| e.default ^= true);
+        assert!(a.uses(&second) && !a.uses(&first) && !a.uses(&gone));
+        assert_eq!(a.next_profile(&all), Some(0));
+        assert_eq!((a.next_profile(&all[1..2]), a.next_profile(&all[2..]), a.next_profile(&[])), (None, None, None));
+        // Without its microphone it is not all there, but can still be chosen.
+        a.inputs.pop();
+        assert!(!a.uses(&second) && a.devices_of(&second).0.is_some());
+        assert!(Audio::default().profile().is_none() && a.lines(&all).len() == a.lines(&[]).len() + 4);
     }
 }
