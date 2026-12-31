@@ -64,6 +64,10 @@ pub enum Act {
     OnIsland(String),
     /// Opens the controls of this device.
     Headset(String),
+    /// Opens the battery page of this device.
+    Battery(String),
+    /// Days on the battery page.
+    Days(i64),
     /// Changes a setting of the headset shown.
     Wish(Set),
     Timer(u32),
@@ -164,7 +168,7 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
         }
         Mode::Welcome => (WIDE, 158.0),
         Mode::Expanded if st.page == Page::Sound => (WIDE, 52.0 + sound_height(st, cfg).1 + 14.0),
-        Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices) => (WIDE, 50.0 + pages::height(st) + 14.0),
+        Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices | Page::Battery) => (WIDE, 50.0 + pages::height(st) + 14.0),
         Mode::Expanded if st.page == Page::Headset => (WIDE, 52.0 + headset_height(st).1 + 14.0),
         Mode::Expanded => {
             let mut h = 52.0;
@@ -752,6 +756,7 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         Page::Calendar => return pages::calendar(g, v, hits),
         Page::Weather => return pages::weather(g, v, hits),
         Page::Devices => return pages::devices(g, v, hits),
+        Page::Battery => return pages::battery(g, v, hits),
     }
     let r = v.r;
     let (x, right) = (r.x + PAD, r.x + r.w - PAD);
@@ -1125,7 +1130,8 @@ pub fn heading(g: &mut Gfx, v: &View, title: &str, w: f32, hits: &mut Vec<Hit>) 
         g.dot(cx, cy, 14.0, v.pal.fg, 0.14);
     }
     g.path(&[(cx + 2.5, cy - 5.5), (cx - 3.0, cy), (cx + 2.5, cy + 5.5)], 2.0, v.pal.fg, 0.9);
-    hits.push(Hit { r: Rect { w: 90.0, ..b }, act: Act::Page(Page::Home), swipe: None });
+    let back = if v.st.page == Page::Battery { Page::Devices } else { Page::Home };
+    hits.push(Hit { r: Rect { w: 90.0, ..b }, act: Act::Page(back), swipe: None });
     g.text(title, Font::Clock, Rect::new(x + 28.0, r.y + 12.0, w, 28.0), v.pal.fg, 1.0, Align::Left);
 }
 

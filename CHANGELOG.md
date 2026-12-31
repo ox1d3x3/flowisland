@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0
+
+### Added
+- **Battery history with the time left.** Click a device's level on the Devices page to see how its battery went over a day, a week or a month, when it was charged, how much an hour of use takes and how long it will still last. FlowIsland learns that from real use, so it needs a few percent first; time in which a device sleeps or the PC is off doesn't count.
+- The Devices page shows the time left, or until full, beside each device.
+- **Settings › Devices** can switch the history off or delete it. It covers thirty days and stays on your PC.
+
 ## 1.3.0
 
 ### Added
