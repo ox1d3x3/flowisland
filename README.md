@@ -200,7 +200,7 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 | | When idle | Stays bright, Dims, Hides; after 5 to 120 seconds; how bright | Dims to 42% after 20 seconds |
 | | Minimise in full screen | On or off | Off |
 | | Start with Windows | On or off | Off |
-| **Alerts** | Notification sound, volume changes, devices connecting | On or off | On |
+| **Alerts** | Notification sound, volume changes, apps using the microphone or camera, devices connecting | On or off | On |
 | | Warn when a battery is below | Never, or 5% to 50% | 20% |
 | **Apps** | A rule for each app that has sent something | Smart, Always show, Silent, Block | Smart |
 | **Quiet hours** | Quiet now | On or off | Off |
