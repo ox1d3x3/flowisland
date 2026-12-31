@@ -15,6 +15,7 @@ mod screen;
 mod sensors;
 mod settings;
 mod shell;
+mod stats;
 mod system;
 mod update;
 mod view;
@@ -28,6 +29,7 @@ use crate::core::device::Device;
 use crate::core::headset::Status;
 use crate::core::sensors::Use;
 use crate::core::state::{Image, Media, Raw};
+use crate::core::stats::Reading;
 use crate::core::update::UpdateNews;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{sync_channel, Sender};
@@ -53,6 +55,8 @@ pub enum Msg {
     Volume(Level),
     Mic(Level),
     Audio(Audio),
+    /// How busy the PC is.
+    Stats(Reading),
     /// Who uses the microphone and the camera.
     Sensors(Vec<Use>),
     Devices(Vec<Device>),

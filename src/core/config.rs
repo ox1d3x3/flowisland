@@ -94,6 +94,8 @@ pub struct Config {
     pub devices: bool,
     /// Keep batteries on the closed island.
     pub island_batteries: bool,
+    /// Keep the processor's load on the closed island.
+    pub load: bool,
     /// Devices left off the closed island, by id.
     pub hidden_devices: BTreeSet<String>,
     /// Remember battery levels, for the chart and the time left.
@@ -222,6 +224,7 @@ impl Default for Config {
             low_battery: 20,
             battery_history: true,
             sensors: true,
+            load: false,
             auto_update: true,
             failed_update: String::new(),
             scale_percent: 100,

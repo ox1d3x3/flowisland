@@ -171,7 +171,7 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
         }
         Mode::Welcome => (WIDE, 158.0),
         Mode::Expanded if st.page == Page::Sound => (WIDE, 52.0 + sound_height(st, cfg).1 + 14.0),
-        Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices | Page::Battery) => (WIDE, 50.0 + pages::height(st) + 14.0),
+        Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices | Page::Battery | Page::Pc) => (WIDE, 50.0 + pages::height(st) + 14.0),
         Mode::Expanded if st.page == Page::Headset => (WIDE, 52.0 + headset_height(st).1 + 14.0),
         Mode::Expanded => {
             let mut h = 52.0 + sensors_height(st);
@@ -209,6 +209,7 @@ enum Item {
     Date,
     Weather,
     Batteries,
+    Load,
     /// Pop-ups are held back.
     Quiet,
     /// Dots for the camera and the microphone in use.
@@ -221,6 +222,7 @@ impl Item {
             Item::Time | Item::Date => Page::Calendar,
             Item::Weather => Page::Weather,
             Item::Batteries => Page::Devices,
+            Item::Load => Page::Pc,
             Item::Quiet | Item::Sensors => Page::Home,
         }
     }
@@ -241,6 +243,9 @@ fn idle_items(g: &Gfx, st: &Island, cfg: &Config, (clock, date, f): (&str, &str,
     let tags: f32 = tags(st, cfg).iter().map(|d| tag_width(g, d)).sum();
     if tags > 0.0 {
         v.push((Item::Batteries, tags - 4.0)); // Each has a gap before it.
+    }
+    if cfg.load {
+        v.push((Item::Load, 20.0 + g.text_width("100%", Font::Small)));
     }
     if st.quiet {
         v.push((Item::Quiet, 12.0));
@@ -564,6 +569,12 @@ fn idle(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
                 }
             }
             Item::Batteries => { device_tags(g, v, x + w); }
+            Item::Load => {
+                let load = v.st.stats.now().map_or(0.0, |r| r.cpu);
+                let c = if load > 0.9 { v.pal.fix(RED) } else { v.pal.fg };
+                chip(g, x + 7.0, r.y + r.h / 2.0, 1.0, c, 0.9);
+                g.text(&format!("{:.0}%", load * 100.0), Font::Small, Rect { x: x + 18.0, w: w - 16.0, ..text }, c, 0.9, Align::Left);
+            }
             Item::Sensors => draw_dots(g, v, x, r.y + r.h / 2.0),
             Item::Quiet => moon(g, x + 6.0, r.y + r.h / 2.0, 6.0, v.pal.accent, 0.95),
         }
@@ -804,6 +815,7 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         Page::Weather => return pages::weather(g, v, hits),
         Page::Devices => return pages::devices(g, v, hits),
         Page::Battery => return pages::battery(g, v, hits),
+        Page::Pc => return pages::pc(g, v, hits),
     }
     let r = v.r;
     let (x, right) = (r.x + PAD, r.x + r.w - PAD);
@@ -846,9 +858,20 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         g.dot(m.centre().0 + i as f32 * 5.5, m.centre().1, 1.7, v.pal.fg, 0.85);
     }
     hits.push(Hit { r: m, act: Act::Menu, swipe: None });
-    if let Some((p, ac)) = v.battery {
+    let b = Rect::new(m.x - 32.0, m.y, 28.0, 28.0);
+    if hot(v, b) {
+        g.dot(b.centre().0, b.centre().1, 14.0, v.pal.fg, 0.14);
+    }
+    chip(g, b.centre().0, b.centre().1, 1.15, v.pal.fg, 0.85);
+    hits.push(Hit { r: b, act: Act::Page(Page::Pc), swipe: None });
+    // With a long date there may be no room for the level in words.
+    let taken = x + cw + dw + if v.cfg.weather { 90.0 } else { 20.0 };
+    let m = b;
+    if let Some((p, ac)) = v.battery.filter(|_| taken < m.x - 38.0) {
         battery(g, m.x - 36.0, m.centre().1, p, if ac { v.pal.fix(GREEN) } else if p <= 20 { v.pal.fix(RED) } else { v.pal.fg });
-        g.text(&format!("{p}%"), Font::Small, Rect::new(m.x - 84.0, y + 1.0, 42.0, 28.0), v.pal.fg, 0.7, Align::Right);
+        if taken < m.x - 70.0 {
+            g.text(&format!("{p}%"), Font::Small, Rect::new(m.x - 84.0, y + 1.0, 42.0, 28.0), v.pal.fg, 0.7, Align::Right);
+        }
     }
     y += 40.0;
 
@@ -1406,6 +1429,18 @@ fn tick(g: &Gfx, v: &View, r: Rect) {
 /// A crescent of radius `r`.
 pub fn moon(g: &Gfx, x: f32, y: f32, r: f32, c: Rgb, a: f32) {
     pages::moon(g, x, y, r / 6.6, c, a);
+}
+
+/// A processor, about 14 units wide at `k` 1.
+fn chip(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
+    g.frame_line(Rect::new(x - 4.5 * k, y - 4.5 * k, 9.0 * k, 9.0 * k), 2.2 * k, 1.4, c, a);
+    for i in [-2.0, 2.0] {
+        for s in [-1.0, 1.0] {
+            g.line(&[(x + i * k, y + 4.8 * s * k), (x + i * k, y + 6.8 * s * k)], 1.3, c, a);
+            g.line(&[(x + 4.8 * s * k, y + i * k), (x + 6.8 * s * k, y + i * k)], 1.3, c, a);
+        }
+    }
+    g.dot(x, y, 1.5 * k, c, a);
 }
 
 fn camera(g: &Gfx, x: f32, cy: f32, c: Rgb) {

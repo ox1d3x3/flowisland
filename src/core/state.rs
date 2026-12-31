@@ -8,6 +8,7 @@ use super::config::Config;
 use super::rank::{classify, find_code, score, Habits, Kind};
 use super::rules::Rule;
 use super::sensors::{Sensors, Use};
+use super::stats::Stats;
 use super::update::UpdateNews;
 use super::weather::Weather;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -124,6 +125,8 @@ pub enum Page {
     Devices,
     /// How the battery of the device in `Island::battery` went.
     Battery,
+    /// How busy this PC is.
+    Pc,
 }
 
 pub struct Group {
@@ -158,6 +161,7 @@ pub struct Island {
     /// The PC's own battery, shown beside the others.
     pub pc: Option<Device>,
     pub sensors: Sensors,
+    pub stats: Stats,
     pub history: History,
     /// Whose battery page was opened last, by device id, and the days it shows.
     pub battery: Option<String>,

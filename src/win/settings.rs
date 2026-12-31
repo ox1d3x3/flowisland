@@ -70,6 +70,7 @@ pub enum Flag {
     Date,
     Weather,
     Batteries,
+    Load,
     Hover,
     Fullscreen,
     Startup,
@@ -758,6 +759,7 @@ impl Pen<'_> {
                     row("Date", "", flag(c.date, Flag::Date)),
                     row("Weather", "", flag(c.weather, Flag::Weather)),
                     row("Batteries", "Choose which ones under Devices", flag(c.island_batteries, Flag::Batteries)),
+                    row("Processor load", "A click shows graphics, memory, network and disk, too", flag(c.load, Flag::Load)),
                 ]);
                 self.head(y, "Weather");
                 let mut place = vec![("Choose a town…".to_string(), Do::Place)];
