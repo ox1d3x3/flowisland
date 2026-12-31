@@ -211,7 +211,7 @@ mod compx {
     /// Only models that are known for certain. The others keep their stages, without a number to them.
     fn sensor((c, m): (u8, u8)) -> Option<Sensor> {
         match (c, m) {
-            (1, 3 | 21) | (2, 87 | 115) => Some(Sensor::Fine),
+            (1, 3 | 21 | 26) | (2, 87 | 115) => Some(Sensor::Fine),
             (2, 83 | 85) => Some(Sensor::Coarse(26_000)),
             (2, 84 | 99) => Some(Sensor::Coarse(18_000)),
             _ => None,
