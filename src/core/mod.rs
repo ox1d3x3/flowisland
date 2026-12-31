@@ -5,6 +5,7 @@ pub mod device;
 pub mod headset;
 pub mod rank;
 pub mod razer;
+pub mod receivers;
 pub mod screen;
 pub mod spring;
 pub mod state;

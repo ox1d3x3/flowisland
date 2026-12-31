@@ -5,6 +5,7 @@ use super::{headset, hid, Msg, Ui};
 use crate::core::battery::{self, Reading, Slot, DIRECT, LOGITECH, RAZER, SONY};
 use crate::core::device::{class_from_cod, class_from_name, Class, Device, Link};
 use crate::core::headset::{apple, Brand, Powers, SERVICES};
+use crate::core::receivers;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -79,8 +80,10 @@ pub fn report() -> String {
     w.ask_buds();
     let list = w.look(false);
     let mut s = String::from("Receivers and cables (vendor:product page:usage interface)\n");
-    for e in &w.entries {
-        s += &format!("  {:04x}:{:04x} {:04x}:{:04x} {:?}{}\n", e.vid, e.pid, e.page, e.usage, e.interface, if e.bluetooth { " bluetooth" } else { "" });
+    let known: Vec<_> = w.entries.iter().map(|e| (e.vid, e.pid)).collect();
+    for e in &hid::list(None) {
+        let ours = if known.contains(&(e.vid, e.pid)) { "" } else { " (unknown to FlowIsland)" };
+        s += &format!("  {:04x}:{:04x} {:04x}:{:04x} {:?}{} \"{}\"{ours}\n", e.vid, e.pid, e.page, e.usage, e.interface, if e.bluetooth { " bluetooth" } else { "" }, e.product);
     }
     s += "Devices\n";
     for d in list {
@@ -135,11 +138,11 @@ struct Watch {
 impl Watch {
     fn look(&mut self, changed: bool) -> Vec<Device> {
         if changed {
-            self.entries = hid::list(&[LOGITECH, RAZER, SONY, 0x1038, 0x03f0, 0x0951, 0x1b1c]);
+            self.entries = hid::list(Some(&battery::vendors().chain(receivers::vendors()).collect::<Vec<_>>()));
             let paths = &self.entries;
             self.slots.retain(|p, _| paths.iter().any(|e| e.path == *p));
         }
-        if changed || self.read_at.is_none_or(|t| t.elapsed() >= READ) {
+        if changed || self.read_at.is_none_or(|t| t.elapsed() >= if self.usb.iter().any(|f| f.d.battery.is_none()) { LOOK } else { READ }) {
             self.read_at = Some(Instant::now());
             self.usb = self.read(changed);
         }
@@ -227,6 +230,28 @@ impl Watch {
         };
         let old = std::mem::take(&mut self.usb);
         let mut seen: Vec<(u16, u16)> = Vec::new();
+        // One receiver shows up as several collections, and which ones tells the chip inside.
+        let mut groups: Vec<Vec<&hid::Entry>> = Vec::new();
+        for e in self.entries.iter().filter(|e| !e.bluetooth) {
+            match groups.iter_mut().find(|g| (g[0].vid, g[0].pid, g[0].container) == (e.vid, e.pid, e.container)) {
+                Some(g) => g.push(e),
+                None => groups.push(vec![e]),
+            }
+        }
+        for g in &groups {
+            let (vid, pid) = (g[0].vid, g[0].pid);
+            let places: Vec<_> = g.iter().map(|e| (e.page, e.usage)).collect();
+            let Some(f) = receivers::find(vid, pid, &places) else { continue };
+            let mut second = match f.kind {
+                receivers::Kind::Mouse { answers: Some(n) } => hid::connect(g[n], false),
+                _ => None,
+            };
+            let r = hid::connect(g[f.at], false).map_or(Reading::Silent, |mut p| {
+                receivers::read(f, vid, pid, &mut p, second.as_mut().map(|s| s as &mut dyn battery::Port))
+            });
+            let name = receivers::name(vid, &g[0].product, f.class());
+            add(None, format!("usb:{name}"), &name, f.class(), r, &old);
+        }
         for e in &self.entries {
             if e.vid == LOGITECH && (e.page, e.usage) == (0xff00, 2) || (e.page, e.usage) == (0xff43, 0x0202) && e.vid == LOGITECH && battery::model(e.vid, e.pid).is_none() {
                 if e.bluetooth {

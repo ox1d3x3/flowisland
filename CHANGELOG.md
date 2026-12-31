@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.2
+
+### Added
+- Batteries of ATK mice such as the A9, on every receiver ATK makes for them, and of the many mice and keyboards with the same chips inside: VXE, VGN, Pulsar, G-Wolves, DAREU, Redragon, HATOR, HECATE, Endgame Gear, CHERRY XTRFY, Pwnage, Corsair SABRE v2, AULA, Royal Kludge, MCHOSE and others.
+- `--report` lists every USB and Bluetooth input device with its name, so a missing one is easy to spot.
+
+### Changed
+- A device that didn't answer is asked again after 15 seconds instead of a minute, as a mouse that is resting stays silent.
+
 ## 1.0.1
 
 ### Fixed
