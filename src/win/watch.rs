@@ -42,7 +42,7 @@ pub fn at(stage: usize) {
     let was = STAGE.load(Relaxed);
     STAGE.store(if stage == FINISH && was == SETTINGS { FINISH_SETTINGS } else { stage }, Relaxed);
     let ms = t.saturating_sub(SINCE.swap(t, Relaxed)) / 1000;
-    if was != ASLEEP && was != DRAG && ms >= if was == WAIT { 40 } else { 12 } {
+    if was != ASLEEP && was != DRAG && (if was == WAIT { 40 } else { 12 }..80).contains(&ms) {
         trace::note(|| format!("slow: {} took {ms} ms", NAMES[was]));
     }
     if was != ASLEEP && was != DRAG && ms >= 80 {

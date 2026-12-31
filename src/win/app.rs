@@ -1713,60 +1713,49 @@ impl App {
             _ => None,
         });
         let app = id.and_then(|id| self.st.notice(id)).map(|n| (n.raw.app_id.clone(), n.raw.app.clone()));
-        unsafe {
-            let Ok(m) = CreatePopupMenu() else { return };
-            let item = |m: HMENU, id: usize, s: &str, on: bool| {
-                let _ = AppendMenuW(m, MF_STRING | if on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) }, id, &HSTRING::from(s));
-            };
-            let line = |m: HMENU| { let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null()); };
-            if let (Some((id, name)), Ok(sub)) = (&app, CreatePopupMenu()) {
-                for (i, (s, r)) in Rule::ALL.iter().enumerate() {
-                    item(sub, 200 + i, s, c.apps.rule(id) == *r);
-                }
-                let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, &HSTRING::from(format!("From {}", name.replace('&', "&&"))));
-                line(m);
-            }
-            item(m, 2, "Settings…", false);
-            item(m, 13, "Sound…", false);
-            item(m, 14, "This PC…", false);
-            item(m, 21, "Shelf…", false);
-            for (i, (_, name)) in sets.iter().enumerate() {
-                item(m, 140 + i, &format!("{name}…"), false);
-            }
-            line(m);
-            if let Ok(sub) = CreatePopupMenu() {
-                item(sub, 16, "Time", c.time);
-                item(sub, 15, "Date", c.date);
-                item(sub, 17, "Weather", c.weather);
-                item(sub, 71, "Batteries", c.island_batteries);
-                line(sub);
-                for (i, (s, l)) in Load::ALL.iter().enumerate() {
-                    item(sub, 210 + i, s, c.loads().any(|x| x == *l));
-                }
-                let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, w!("Show on the island"));
-            }
-            if let (false, Ok(sub)) = (c.profiles.is_empty(), CreatePopupMenu()) {
-                for (i, p) in c.profiles.iter().enumerate() {
-                    item(sub, 160 + i, &p.name.replace('&', "&&"), self.st.audio.uses(p));
-                }
-                let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, w!("Sound profile"));
-            }
-            item(m, 19, "Quiet", self.st.quiet);
-            item(m, 18, "Open on hover", c.hover);
-            item(m, 7, "Minimise in full screen", c.minimise_fullscreen);
-            line(m);
-            match &self.update {
-                Some(UpdateNews::Ready(v)) => item(m, 82, &format!("Restart to update to {v}"), false),
-                Some(UpdateNews::Out(v)) => item(m, 83, &format!("Get version {v}…"), false),
-                _ => item(m, 81, "Check for updates", false),
-            }
-            item(m, 12, "Quit", false);
-            let mut p = POINT::default();
-            let _ = GetCursorPos(&mut p);
-            // A menu holds its thread until it closes. On one of its own, the island keeps moving.
-            let m = m.0 as isize;
-            std::thread::spawn(move || ui.send(Msg::Menu(track(HMENU(m as _), p))));
+        let mut m: Vec<Entry> = vec![];
+        let item = |m: &mut Vec<Entry>, id: usize, s: &str, on: bool| m.push(Entry::Item(id, s.into(), on));
+        if let Some((id, name)) = &app {
+            let sub = Rule::ALL.iter().enumerate().map(|(i, (s, r))| Entry::Item(200 + i, s.to_string(), c.apps.rule(id) == *r)).collect();
+            m.push(Entry::More(format!("From {}", name.replace('&', "&&")), sub));
+            m.push(Entry::Line);
         }
+        item(&mut m, 2, "Settings…", false);
+        item(&mut m, 13, "Sound…", false);
+        item(&mut m, 14, "This PC…", false);
+        item(&mut m, 21, "Shelf…", false);
+        for (i, (_, name)) in sets.iter().enumerate() {
+            item(&mut m, 140 + i, &format!("{name}…"), false);
+        }
+        m.push(Entry::Line);
+        let mut sub = vec![];
+        item(&mut sub, 16, "Time", c.time);
+        item(&mut sub, 15, "Date", c.date);
+        item(&mut sub, 17, "Weather", c.weather);
+        item(&mut sub, 71, "Batteries", c.island_batteries);
+        sub.push(Entry::Line);
+        for (i, (s, l)) in Load::ALL.iter().enumerate() {
+            item(&mut sub, 210 + i, s, c.loads().any(|x| x == *l));
+        }
+        m.push(Entry::More("Show on the island".into(), sub));
+        if !c.profiles.is_empty() {
+            let sub = c.profiles.iter().enumerate().map(|(i, p)| Entry::Item(160 + i, p.name.replace('&', "&&"), self.st.audio.uses(p))).collect();
+            m.push(Entry::More("Sound profile".into(), sub));
+        }
+        item(&mut m, 19, "Quiet", self.st.quiet);
+        item(&mut m, 18, "Open on hover", c.hover);
+        item(&mut m, 7, "Minimise in full screen", c.minimise_fullscreen);
+        m.push(Entry::Line);
+        match &self.update {
+            Some(UpdateNews::Ready(v)) => item(&mut m, 82, &format!("Restart to update to {v}"), false),
+            Some(UpdateNews::Out(v)) => item(&mut m, 83, &format!("Get version {v}…"), false),
+            _ => item(&mut m, 81, "Check for updates", false),
+        }
+        item(&mut m, 12, "Quit", false);
+        let mut p = POINT::default();
+        unsafe { let _ = GetCursorPos(&mut p); }
+        // A menu holds its thread until it closes. On one of its own, the island keeps moving.
+        std::thread::spawn(move || ui.send(Msg::Menu(track(&m, p))));
         self.menu = Some(Offer { sets: sets.into_iter().map(|s| s.0).collect(), app });
     }
 
@@ -2080,17 +2069,40 @@ impl App {
     }
 }
 
+/// A line of the menu.
+enum Entry {
+    /// What it answers, its words and whether it is ticked.
+    Item(usize, String, bool),
+    More(String, Vec<Entry>),
+    Line,
+}
+
+/// Builds the menu, with the menus inside it.
+unsafe fn build(all: &[Entry]) -> Result<HMENU> {
+    let m = CreatePopupMenu()?;
+    for e in all {
+        let _ = match e {
+            Entry::Item(id, s, on) => AppendMenuW(m, MF_STRING | if *on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) }, *id, &HSTRING::from(s)),
+            Entry::More(s, sub) => match build(sub) {
+                Ok(sub) => AppendMenuW(m, MF_POPUP, sub.0 as usize, &HSTRING::from(s)),
+                Err(e) => Err(e),
+            },
+            Entry::Line => AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null()),
+        };
+    }
+    Ok(m)
+}
+
 /// Shows a menu and waits for the choice, 0 for none.
-fn track(m: HMENU, p: POINT) -> usize {
+fn track(all: &[Entry], p: POINT) -> usize {
     unsafe {
+        let Ok(m) = build(all) else { return 0 };
         let Ok(owner) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), PCWSTR::null(), WS_POPUP, p.x, p.y, 0, 0, None, None, None, None) else { return 0 };
         // Without this the menu does not close when clicking elsewhere.
         let before = GetForegroundWindow();
         let _ = SetForegroundWindow(owner);
         let r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, None, owner, None);
-        if let Err(e) = DestroyMenu(m) {
-            shell::log(&format!("menu: {e}"));
-        }
+        let _ = DestroyMenu(m);
         // Hand the keyboard back to whatever the user was working in.
         if !before.is_invalid() && GetForegroundWindow() == owner {
             let _ = SetForegroundWindow(before);
@@ -3042,7 +3054,7 @@ fn snapshot(dir: &str) -> Result<()> {
     let shots = [
         (62, "", Tab::Themes, 0.0, None), (63, "Neon", Tab::Themes, 420.0, Some((300.0, 520.0))), (64, "Aurora", Tab::Island, 0.0, None), (65, "Lavender", Tab::Behaviour, 0.0, None),
         (66, "Sky", Tab::Alerts, 0.0, None), (67, "Graphite", Tab::Devices, 0.0, None), (68, "Gold", Tab::Advanced, 0.0, None), (69, "Rose", Tab::Themes, 0.0, None), (70, "Ember", Tab::About, 0.0, None),
-        (76, "", Tab::Apps, 0.0, None), (77, "Lavender", Tab::Quiet, 0.0, None), (78, "", Tab::Quiet, 999.0, None), (79, "Graphite", Tab::Sound, 0.0, None), (80, "Aurora", Tab::Keys, 0.0, None),
+        (76, "", Tab::Apps, 0.0, None), (77, "Lavender", Tab::Quiet, 0.0, None), (78, "", Tab::Quiet, 999.0, None), (79, "Graphite", Tab::Sound, 0.0, None), (80, "Aurora", Tab::Keys, 0.0, None), (97, "Gold", Tab::Advanced, 999.0, None),
     ];
     for (n, theme, tab, scroll, pointer) in shots {
         app.cfg.theme = THEMES.iter().find(|t| t.0 == theme).map(|t| t.1);

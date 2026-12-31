@@ -34,6 +34,7 @@ pub const AGAIN: &str = "--again";
 /// Writes down what went wrong and starts anew, unless it went wrong right after the start.
 pub fn crashed(what: &str) {
     log(&format!("crash: {what}"));
+    super::keep::finish(); // The last lines of the detailed log matter most.
     if super::now() > 60.0 {
         if let Ok(p) = std::env::current_exe() {
             let _ = std::process::Command::new(p).arg(AGAIN).spawn();
