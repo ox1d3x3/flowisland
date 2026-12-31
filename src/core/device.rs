@@ -1,4 +1,5 @@
 //! Wireless devices: what is connected, how full it is, and when to say so.
+use super::gear::Gear;
 use super::headset::{Brand, Powers};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -57,6 +58,15 @@ pub struct Device {
     pub parts: Powers,
     /// Set when its settings can be changed from here.
     pub brand: Option<Brand>,
+    /// The same for a mouse or keyboard.
+    pub gear: Option<Gear>,
+}
+
+impl Device {
+    /// Whether it has a page with its settings.
+    pub fn controls(&self) -> bool {
+        self.brand.is_some() || self.gear.is_some()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

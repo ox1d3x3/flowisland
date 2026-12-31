@@ -264,7 +264,7 @@ pub fn devices(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
             }
             let mut mine = Vec::new();
             let b = Rect::new(row.x - 8.0, row.y + 1.0, row.w + 16.0 - 52.0, row.h - 2.0);
-            if d.brand.is_some() && d.link != Link::Off {
+            if d.controls() && d.link != Link::Off {
                 g.fill(b, 15.0, v.pal.fg, if hot(v, b) { 0.13 } else { 0.05 });
                 mine.push(Hit { r: b, act: Act::Headset(d.id.clone()), swipe: None });
             }

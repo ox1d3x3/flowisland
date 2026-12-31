@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.12.0
+
+### Added
+- **A page for your mouse.** Click it on the open island, or on the Devices page, to choose its onboard profile, polling rate and DPI, without the maker's software or website. **Change this DPI** moves the one in use up or down.
+- For ATK, VXE, VGN and other mice with the same chip: profiles 1 to 4, up to the fastest rate of the receiver, and the DPI stages of the profile in use. Changes are kept in that profile, in the mouse. Models that FlowIsland doesn't know for certain show their stages without a number, and up to 1K.
+- For Logitech G mice and keyboards: the profiles that are switched on in the device, and **Custom** for a rate and DPI of your own, which last until the mouse is switched off.
+- For Razer mice: DPI and a polling rate of up to 1K.
+- Only what a device says it can do is offered, and rates and stored values are read back after each change. FlowIsland never pairs, resets or updates a device.
+
 ## 1.11.0
 
 ### Added

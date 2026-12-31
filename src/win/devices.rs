@@ -3,6 +3,7 @@ use super::pnp::{all_ids, guid, ids, node, property, text};
 use super::airpods::Ears;
 use super::{headset, hid, Msg, Ui};
 use crate::core::battery::{self, Reading, Slot, DIRECT, LOGITECH, RAZER, SONY};
+use crate::core::gear::Gear;
 use crate::core::device::{class_from_cod, class_from_name, Class, Device, Link};
 use crate::core::headset::{apple, Brand, Powers, SERVICES};
 use crate::core::receivers;
@@ -89,11 +90,14 @@ pub fn report() -> String {
     }).map(|(_, p)| (p.vid, p.pid)).collect();
     for e in &w.entries {
         let ours = if known.contains(&(e.vid, e.pid)) { "" } else { " (unknown to FlowIsland)" };
-        s += &format!("  {:04x}:{:04x} {:04x}:{:04x} {:?}{} \"{}\"{ours}\n", e.vid, e.pid, e.page, e.usage, e.interface, if e.bluetooth { " bluetooth" } else { "" }, e.product);
+        s += &format!("  {:04x}:{:04x} {:04x}:{:04x} {:?} {:?}{} \"{}\"{ours}\n", e.vid, e.pid, e.page, e.usage, e.interface, e.sizes(), if e.bluetooth { " bluetooth" } else { "" }, e.product);
     }
     s += "Devices\n";
     for d in list {
         s += &format!("  {} ({:?}): {:?}, level {:?}, charging {}\n", d.name, d.class, d.link, d.battery, d.charging);
+        if let Some(g) = &d.gear {
+            s += &format!("    settings: {}\n", super::gear::report(&d.name, g));
+        }
     }
     for b in &w.known.brands {
         s += &format!("  Headset kind {:?}, asked directly: {:?}\n", b.1, w.buds.get(b.0).map(|b| &b.said));
@@ -218,7 +222,7 @@ impl Watch {
 
     fn read(&mut self, changed: bool) -> Vec<Found> {
         let mut out: Vec<Found> = Vec::new();
-        let mut add = |container, id: String, name: &str, class, r: Reading, old: &[Found]| {
+        let mut add = |container, id: String, name: &str, class, gear: Option<Gear>, r: Reading, old: &[Found]| {
             let known = old.iter().find(|f| f.d.id == id);
             let (battery, charging, link) = match r {
                 Reading::Level { percent, charging } => (Some(percent), charging, Link::On),
@@ -229,7 +233,7 @@ impl Watch {
                     _ => (None, false, Link::Off),
                 },
             };
-            let d = Device { id, name: name.into(), class, battery, charging, link, ..Default::default() };
+            let d = Device { id, name: name.into(), class, battery, charging, link, gear, ..Default::default() };
             // A mouse on its cable and its idle receiver share a name: keep the one that answers.
             match out.iter_mut().find(|f| f.d.id == d.id) {
                 Some(f) if f.d.link != Link::On => *f = Found { d, container },
@@ -249,7 +253,7 @@ impl Watch {
                 // Over Bluetooth Windows tells the level itself, except for controllers.
                 if let Some((name, class)) = table.find(n, &present[n].product).filter(|f| !g[0].bluetooth || f.1 == Class::Controller) {
                     let r = table.read(n, pid, &present[n].spots, |i| Some(Box::new(hid::connect(g[i], false)?)));
-                    add(g[0].container.filter(|_| g[0].bluetooth), format!("usb:{name}"), &name, class, r, &old);
+                    add(g[0].container.filter(|_| g[0].bluetooth), format!("usb:{name}"), &name, class, None, r, &old);
                     seen.push((vid, pid));
                 }
                 continue;
@@ -262,13 +266,14 @@ impl Watch {
                 receivers::read(f, vid, pid, &mut p, second.as_mut().map(|s| s as &mut dyn battery::Port))
             });
             let name = receivers::name(vid, &g[0].product, f.class());
-            add(None, format!("usb:{name}"), &name, f.class(), r, &old);
+            let gear = (f.kind == receivers::Kind::Mouse { answers: None } || matches!(f.kind, receivers::Kind::Mouse { .. }) && g[f.at].sizes().0 > 0).then_some(Gear::Compx { vid, pid });
+            add(None, format!("usb:{name}"), &name, f.class(), gear, r, &old);
         }
         for e in &self.entries {
             if seen.contains(&(e.vid, e.pid)) {
                 continue;
             }
-            if e.vid == LOGITECH && (e.page, e.usage) == (0xff00, 2) || (e.page, e.usage) == (0xff43, 0x0202) && e.vid == LOGITECH {
+            if super::gear::logitech(e) {
                 if e.bluetooth {
                     continue; // Windows reads these itself.
                 }
@@ -286,7 +291,7 @@ impl Watch {
                     }
                 }
                 for s in slots.iter() {
-                    add(None, format!("logi:{}:{}", s.device, s.name), &s.name, s.class, battery::read_slot(&mut p, s), &old);
+                    add(None, format!("logi:{}:{}", s.device, s.name), &s.name, s.class, matches!(s.class, Class::Mouse | Class::Keyboard).then_some(Gear::Logitech { device: s.device }), battery::read_slot(&mut p, s), &old);
                 }
                 continue;
             }
@@ -295,10 +300,10 @@ impl Watch {
                 if r != Reading::Silent {
                     seen.push((e.vid, e.pid));
                 }
-                add(None, format!("usb:{}", m.2), m.2, m.3, r, &old);
+                add(None, format!("usb:{}", m.2), m.2, m.3, (m.3 == Class::Mouse).then_some(Gear::Razer { pid: e.pid, transaction: m.1 }), r, &old);
             } else if let Some(name) = (e.vid == SONY && (e.page, e.usage) == (1, 5)).then(|| battery::sony(e.pid)).flatten() {
                 let r = hid::connect(e, true).map_or(Reading::Silent, |mut p| battery::read_sony(&mut p, e.pid, e.bluetooth));
-                add(e.container.filter(|_| e.bluetooth), format!("usb:{name}"), name, Class::Controller, r, &old);
+                add(e.container.filter(|_| e.bluetooth), format!("usb:{name}"), name, Class::Controller, None, r, &old);
             }
         }
         out

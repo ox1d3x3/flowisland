@@ -326,8 +326,11 @@ const RINGS_H: f32 = 74.0;
 const NOTE_H: f32 = 64.0;
 
 /// What to say when there is nothing to change.
-fn headset_note(s: &Status) -> Option<&'static str> {
-    match s {
+fn headset_note(st: &Island) -> Option<&'static str> {
+    let gear = st.headset_device().is_some_and(|d| d.gear.is_some());
+    match &st.headset.as_ref()?.1 {
+        Status::Connecting if gear => Some("Reading its settings…"),
+        Status::Failed if gear => Some("It doesn't answer. Move it to wake it up, and close its own software if that is open."),
         Status::Connecting => Some("Connecting to its controls…"),
         Status::Failed => Some("Another app is using its controls, most likely on your phone. Close that app, and this page connects by itself."),
         Status::Ready(s) if !s.has_controls() => Some("It shares its battery, but no settings."),
@@ -1167,7 +1170,7 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         for (i, d) in v.st.devices.present().take(shown).enumerate() {
             let cx = x + cw * i as f32;
             let text = Rect::new(cx + 44.0, y + 6.0, cw - 48.0, 17.0);
-            if d.brand.is_some() {
+            if d.controls() {
                 // Its settings can be changed: opens its page.
                 let b = Rect::new(cx - 5.0, y - 3.0, cw - 1.0, 54.0);
                 g.fill(b, 15.0, v.pal.fg, if hot(v, b) { 0.15 } else { 0.07 });
@@ -1176,7 +1179,7 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
                 g.path(&[(ax - 2.0, ay - 4.0), (ax + 2.0, ay), (ax - 2.0, ay + 4.0)], 1.6, v.pal.fg, 0.6);
             }
             device_ring(g, v, d, cx + 20.0, y + 24.0, 17.0, g.fade);
-            if d.brand.is_none() {
+            if !d.controls() {
                 hits.push(Hit { r: Rect::new(cx - 5.0, y - 3.0, cw - 1.0, 54.0), act: Act::Page(Page::Devices), swipe: None });
             }
             // Four devices leave no room for a name beside the ring.
@@ -1468,7 +1471,7 @@ fn headset_page(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
             rings(g, v, d, Rect::new(x, y, w, RINGS_H));
         }
         y += RINGS_H;
-        if let Some(s) = headset_note(status) {
+        if let Some(s) = headset_note(v.st) {
             g.text_lines(s, Font::Body, Rect::new(x, y + 4.0, w, NOTE_H - 8.0), v.pal.fg, 0.65, Align::Left, true);
         } else if let Status::Ready(s) = status {
             for line in s.lines() {
@@ -1525,7 +1528,7 @@ fn setting(g: &mut Gfx, v: &View, s: &State, line: &headset::Line, r: Rect, hits
         headset::Line::Heading(t) => g.text(t.title(), Font::Small, Rect { y: r.y + 8.0, h: 18.0, ..r }, v.pal.accent, 0.95, Align::Left),
         headset::Line::Options(i, range) => {
             let c = &s.choices[*i];
-            let n = if c.options.len() == 4 { 4 } else { 3 };
+            let n = c.across();
             let cw = (r.w - 6.0 * (n - 1) as f32) / n as f32;
             for (k, (id, name)) in c.options[range.clone()].iter().enumerate() {
                 let b = Rect::new(r.x + (cw + 6.0) * k as f32, r.y + 1.0, cw, 32.0);
