@@ -6,6 +6,7 @@ use crate::core::audio::{Audio, Channel, Level};
 use crate::core::config::{Config, IdleMode, Look};
 use crate::core::device::{Class, Device, Event, Link};
 use crate::core::headset::{Brand, Choice, Power, Powers, State, Status, Switch, Topic};
+use crate::core::pace::Pace;
 use crate::core::rank::Kind;
 use crate::core::spring::Spring;
 use crate::core::state::{DeviceNews, Hud, Island, Media, Mode, Page, Raw};
@@ -31,7 +32,6 @@ use windows::UI::ViewManagement::{UIColorType, UISettings};
 
 const WM_TRAY: u32 = WM_APP + 2;
 const TICK: usize = 1;
-const BARS: usize = 2;
 const DEADLINE: usize = 3;
 /// Seconds without activity before the idle pill dims or hides.
 const IDLE_AFTER: f64 = 20.0;
@@ -55,7 +55,6 @@ enum Ev {
     Middle,
     Menu,
     Tick,
-    Bars,
     Deadline,
     Display,
     Wake,
@@ -88,7 +87,7 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_MOUSEWHEEL => push(Ev::Wheel((wp.0 >> 16 & 0xffff) as i16 as f32 / 120.0, wp.0 & 4 != 0)),
         WM_MBUTTONUP => push(Ev::Middle),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-        WM_TIMER => push(match wp.0 { TICK => Ev::Tick, BARS => Ev::Bars, _ => Ev::Deadline }),
+        WM_TIMER => push(if wp.0 == TICK { Ev::Tick } else { Ev::Deadline }),
         WM_TRAY if matches!(lp.0 as u32, WM_RBUTTONUP | WM_LBUTTONUP | WM_CONTEXTMENU) => push(Ev::Menu),
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => push(Ev::Display),
         WM_DWMCOLORIZATIONCOLORCHANGED => push(Ev::Colour),
@@ -191,7 +190,13 @@ struct App {
     shown: bool,
     dirty: bool,
     tick_ms: u32,
+    /// Bars that dance to the music are on show.
     bars_on: bool,
+    /// Where the window is, and the part of it that takes the mouse.
+    place: (i32, i32, i32, i32),
+    region: (i32, i32, i32, i32),
+    pace: Pace,
+    hz: f64,
     demo: bool,
 }
 
@@ -223,10 +228,26 @@ fn primary() -> (HMONITOR, RECT, f32) {
     }
 }
 
+/// How often this monitor shows a new picture, in Hz.
+fn refresh_rate(m: HMONITOR) -> f64 {
+    unsafe {
+        let mut i = MONITORINFOEXW::default();
+        i.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        let mut d = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+        let known = GetMonitorInfoW(m, &mut i as *mut _ as *mut MONITORINFO).as_bool() && EnumDisplaySettingsW(PCWSTR(i.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut d).as_bool();
+        if known { d.dmDisplayFrequency as f64 } else { 0.0 }
+    }
+}
+
+/// Smallest area holding both.
+fn around(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    Rect::new(x, y, (a.x + a.w).max(b.x + b.w) - x, (a.y + a.h).max(b.y + b.h) - y)
+}
+
 impl App {
-    fn new(hwnd: HWND, rx: Receiver<Msg>, cfg: Config, path: PathBuf, demo: bool) -> Result<Self> {
-        let (monitor, screen, dpi) = primary();
-        let g = Gfx::new(CANVAS_W, CANVAS_H, dpi * cfg.scale_percent as f32 / 100.0)?;
+    fn new(hwnd: HWND, g: Gfx, rx: Receiver<Msg>, cfg: Config, path: PathBuf, demo: bool) -> Result<Self> {
+        let (monitor, screen, _) = primary();
         let (clock, date) = time_strings();
         let accent = system_accent();
         let mut st = Island::default();
@@ -242,7 +263,7 @@ impl App {
             vol: Spring::new(0.0, 0.22, 0.0), beat: f32::NAN, peak: Default::default(), metering: false, ghost: (0.0, Rect::default()), side: 0.0, turned: 0.0, animate: shell::animations(),
             windows_light: shell::windows_is_light(), sliding: None, mode: Mode::Idle, page: Page::Home, accent, accent_to: accent, system_accent: accent, pointer: None, left_at: 0.0,
             active_at: now(), press: None, clock, date, battery: system::battery(), output: None, volume: None, full: false, foreground: 0,
-            shift: (0, 0), shift_at: now(), shown: false, dirty: true, tick_ms: 0, bars_on: false, demo, cfg,
+            shift: (0, 0), shift_at: now(), shown: false, dirty: true, tick_ms: 0, bars_on: false, place: Default::default(), region: Default::default(), pace: Pace::new(refresh_rate(monitor)), hz: refresh_rate(monitor), demo, cfg,
         })
     }
 
@@ -368,7 +389,7 @@ impl App {
             }
             Ev::Menu => self.menu(),
             Ev::Tick => self.tick(),
-            Ev::Bars | Ev::Deadline => self.dirty = true,
+            Ev::Deadline => self.dirty = true,
             Ev::Display => self.display(),
             Ev::Colour => {
                 self.system_accent = system_accent();
@@ -739,11 +760,13 @@ impl App {
         let scale = dpi * self.cfg.scale_percent as f32 / 100.0;
         (self.monitor, self.screen) = (m, r);
         if (scale - self.g.scale).abs() > 0.001 {
-            match Gfx::new(CANVAS_W, CANVAS_H, scale) {
-                Ok(g) => self.g = g,
-                Err(e) => shell::log(&format!("could not resize: {e}")),
+            if let Err(e) = self.g.resize(scale) {
+                shell::log(&format!("could not resize: {e}"));
             }
+            self.region = Default::default();
         }
+        self.hz = refresh_rate(m);
+        self.pace.refresh(self.hz);
         self.windows_light = shell::windows_is_light();
         self.animate = shell::animations();
         self.dirty = true;
@@ -938,10 +961,7 @@ impl App {
                 self.metering = bars;
                 self.sound(audio::Cmd::Meter(bars));
             }
-            if bars != self.bars_on {
-                self.bars_on = bars;
-                if bars { SetTimer(Some(self.hwnd), BARS, 50, None); } else { let _ = KillTimer(Some(self.hwnd), BARS); }
-            }
+            self.bars_on = bars;
             let mut next = if self.full { None } else { self.st.next_deadline(t) };
             if self.st.expanded && self.pointer.is_none() {
                 let c = self.left_at + CLOSE_AFTER;
@@ -980,9 +1000,43 @@ impl App {
         let x = (self.screen.left + self.screen.right) / 2 - self.g.px.0 / 2 + self.shift.0;
         let y = self.screen.top + if self.cfg.notch { 0 } else { self.shift.1 };
         let rows = ((r.y + r.h + 4.0).max(1.0) * s).ceil() as i32;
-        let _ = self.g.present(self.hwnd, x, y, rows, (self.alpha.pos * 255.0).round().clamp(1.0, 255.0) as u8);
+        if self.g.direct() {
+            self.settle_window(x, y, r);
+        }
+        if self.g.present(self.hwnd, x, y, rows, self.alpha.pos.clamp(0.004, 1.0)).is_err() {
+            self.dirty = true;
+        }
         if !std::mem::replace(&mut self.shown, true) {
             unsafe { let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE); }
+        }
+    }
+
+    /// Places the window, and gives the mouse only the part with the island on it. A new
+    /// region costs Windows some work, so while the island moves it covers the whole way.
+    fn settle_window(&mut self, x: i32, y: i32, r: Rect) {
+        let s = self.g.scale;
+        let place = (x, y, self.g.px.0, self.g.px.1);
+        if place != self.place {
+            self.place = place;
+            unsafe { let _ = SetWindowPos(self.hwnd, None, x, y, place.2, place.3, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW); }
+        }
+        let mut all = r;
+        if !self.g.still {
+            let (w, h) = (self.w.target * 1.08, self.h.target * 1.08);
+            all = around(all, Rect::new((CANVAS_W - w) / 2.0, self.top.target, w, h));
+        }
+        if self.bubble.pos > 0.02 || self.bubble.target > 0.0 {
+            all.w += all.h.min(44.0) + 20.0;
+        }
+        let side = if self.cfg.notch { 10.0 } else { 1.5 };
+        let px = |v: f32| (v * s).round() as i32;
+        let need = (px(all.x - side), px(all.y - 1.5), px(all.x + all.w + side), px(all.y + all.h + 1.5));
+        let has = self.region;
+        let holds = has.0 <= need.0 && has.1 <= need.1 && has.2 >= need.2 && has.3 >= need.3;
+        if if self.g.still { has != need } else { !holds } {
+            self.region = need;
+            // Windows owns the region from here on.
+            unsafe { SetWindowRgn(self.hwnd, Some(CreateRectRgn(need.0, need.1, need.2, need.3)), false); }
         }
     }
 
@@ -1248,7 +1302,8 @@ fn sample_audio() -> Audio {
     }
 }
 
-fn window(name: PCWSTR) -> Result<HWND> {
+/// `direct` windows have no picture of their own: the graphics card provides it.
+fn window(name: PCWSTR, direct: bool) -> Result<HWND> {
     unsafe {
         let inst: HINSTANCE = GetModuleHandleW(None)?.into();
         let c = WNDCLASSEXW {
@@ -1261,7 +1316,8 @@ fn window(name: PCWSTR) -> Result<HWND> {
         };
         RegisterClassExW(&c);
         TASKBAR.with(|t| *t.borrow_mut() = RegisterWindowMessageW(w!("TaskbarCreated")));
-        CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, name, w!("FlowIsland"), WS_POPUP, 0, 0, 1, 1, None, None, Some(inst), None)
+        let kind = if direct { WS_EX_NOREDIRECTIONBITMAP } else { WS_EX_LAYERED };
+        CreateWindowExW(kind | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, name, w!("FlowIsland"), WS_POPUP, 0, 0, 1, 1, None, None, Some(inst), None)
     }
 }
 
@@ -1288,9 +1344,18 @@ pub fn run() -> Result<()> {
     }
     let demo = args.iter().any(|a| a == "--demo");
     let path = shell::data_dir().join("settings.json");
-    let hwnd = window(w!("FlowIslandWindow"))?;
+    let cfg = Config::load(&path);
+    let scale = primary().2 * cfg.scale_percent as f32 / 100.0;
+    let mut g = Gfx::new(CANVAS_W, CANVAS_H, scale, !args.iter().any(|a| a == "--memory"))?;
+    let mut hwnd = window(w!("FlowIslandWindow"), g.direct())?;
+    if let Err(e) = g.attach(hwnd) {
+        shell::log(&format!("drawing through memory: {e}"));
+        unsafe { let _ = DestroyWindow(hwnd); }
+        g = Gfx::new(CANVAS_W, CANVAS_H, scale, false)?;
+        hwnd = window(w!("FlowIslandWindow"), false)?;
+    }
     let (tx, rx) = channel();
-    let mut app = App::new(hwnd, rx, Config::load(&path), path, demo)?;
+    let mut app = App::new(hwnd, g, rx, cfg, path, demo)?;
     let ui = Ui { tx, hwnd: hwnd.0 as isize };
     if demo {
         app.st.sync(vec![], &app.cfg.habits, now());
@@ -1350,17 +1415,25 @@ fn finish_update(app: &mut App, v: &str) {
 fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
     let mut m = MSG::default();
     let mut moving = true;
-    let mut last = now();
-    let mut frames = 0u64;
-    let mut work = 0.0;
+    app.pace.start(now());
+    let (mut frames, mut work) = (0u64, 0.0);
+    // How evenly motion was shown, for the log.
+    let (mut steady, mut late, mut since) = (0u64, 0u64, None);
     loop {
         if !moving && !app.dirty {
-            // Sleeps here, using no processor time, until something happens.
-            if !unsafe { GetMessageW(&mut m, None, 0, 0) }.as_bool() {
-                return Ok(());
+            if app.bars_on {
+                // Follows the music at about 60 pictures a second.
+                unsafe { MsgWaitForMultipleObjectsEx(None, 15, QS_ALLINPUT, MWMO_INPUTAVAILABLE); }
+                app.dirty = true;
+            } else {
+                // Sleeps here, using no processor time, until something happens.
+                if !unsafe { GetMessageW(&mut m, None, 0, 0) }.as_bool() {
+                    return Ok(());
+                }
+                unsafe { DispatchMessageW(&m) };
+                app.pace.start(now());
             }
-            unsafe { DispatchMessageW(&m) };
-            last = now() - 1.0 / 120.0;
+            since = None;
         }
         while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
             if m.message == WM_QUIT {
@@ -1372,7 +1445,10 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
             app.on(e);
         }
         if end.is_some_and(|e| now() > e) {
-            shell::log(&format!("ran {:.0}s, {frames} frames, {:.2} ms each", now(), work * 1000.0 / frames.max(1) as f64));
+            shell::log(&format!(
+                "ran {:.0}s, {frames} frames, {:.2} ms each, {} at {:.0} Hz, {late} of {steady} moving frames late",
+                now(), work * 1000.0 / frames.max(1) as f64, if app.g.direct() { "direct" } else { "through memory" }, app.hz
+            ));
             return Ok(());
         }
         if !moving && !app.dirty {
@@ -1380,21 +1456,21 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
         }
         app.dirty = false;
         let t = now();
-        moving = app.step((t - last) as f32);
-        last = t;
+        let dt = app.pace.step(t);
+        if let Some(before) = since.replace(t) {
+            steady += 1;
+            late += (t - before > 1.5 / app.hz.max(20.0)) as u64;
+        }
+        moving = app.step(dt);
+        app.g.still = !moving;
         app.draw();
         frames += 1;
         work += now() - t;
         if moving {
-            // Follow the display, but no faster than about 150 frames a second.
-            loop {
-                let before = now();
-                if unsafe { DwmFlush() }.is_err() || now() - before < 0.0005 {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                if now() - t > 0.0062 {
-                    break;
-                }
+            // One picture per refresh, whatever the monitor's rate.
+            let before = now();
+            if !(app.shown && app.g.wait()) && unsafe { DwmFlush() }.is_err() || now() - before < 0.0002 && now() - t < 0.001 {
+                std::thread::sleep(std::time::Duration::from_millis(2));
             }
         }
     }
@@ -1432,10 +1508,9 @@ fn report() -> Result<()> {
 
 /// Development aid: writes each state as raw BGRA so the design can be reviewed.
 fn snapshot(dir: &str) -> Result<()> {
-    let hwnd = window(w!("FlowIslandSnapshot"))?;
+    let hwnd = window(w!("FlowIslandSnapshot"), false)?;
     let (_tx, rx) = channel();
-    let mut app = App::new(hwnd, rx, Config::default(), PathBuf::new(), true)?;
-    app.g = Gfx::new(CANVAS_W, CANVAS_H, 2.0)?;
+    let mut app = App::new(hwnd, Gfx::new(CANVAS_W, CANVAS_H, 2.0, false)?, rx, Config::default(), PathBuf::new(), true)?;
     app.cfg.island_batteries = false;
     app.animate = true;
     app.clock = "6:19".into();

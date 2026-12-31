@@ -3,6 +3,7 @@ pub mod battery;
 pub mod config;
 pub mod device;
 pub mod headset;
+pub mod pace;
 pub mod rank;
 pub mod razer;
 pub mod receivers;

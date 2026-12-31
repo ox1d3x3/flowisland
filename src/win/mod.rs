@@ -8,6 +8,7 @@ mod hid;
 mod media;
 mod notify;
 mod pnp;
+mod screen;
 mod shell;
 mod system;
 mod update;

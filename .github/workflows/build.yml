@@ -42,6 +42,14 @@ jobs:
           $log = Get-Content "$env:LOCALAPPDATA/FlowIsland/log.txt"
           $log
           if ($log -match 'crash|stopped') { throw 'see log' }
+      - name: Look at the real screen
+        shell: pwsh
+        run: |
+          $p = Start-Process target/release/FlowIsland.exe -ArgumentList '--demo --seconds 14' -PassThru
+          python tools/on_screen.py shots
+          if ($LASTEXITCODE) { throw 'the island is not on the screen' }
+          $p.WaitForExit(60000) | Out-Null
+          Get-Content "$env:LOCALAPPDATA/FlowIsland/log.txt" -Tail 3
       - name: Update from a local stand-in for GitHub
         shell: pwsh
         run: |

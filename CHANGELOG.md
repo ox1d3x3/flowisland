@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.0
+
+### Added
+- Headset page: noise cancelling, transparency, equaliser and more for Nothing, CMF, Sony, Bose, Sennheiser, Samsung, Huawei, Honor, OPPO, OnePlus and realme headsets, with the level of each earbud and the case.
+- Batteries of AirPods and Beats, and of other earbuds that share them over Bluetooth.
+- **Minimise in full screen**: the island slips away while a game, video or other full-screen app is open. Off unless you switch it on.
+
+### Changed
+- Pictures go straight from the graphics card to the screen, one for every refresh of the monitor: 60, 144, 240 Hz or more. Motion advances in even steps, text glides instead of jumping between pixels, and the music bars run at 60 pictures a second.
+- Sharper album covers and app icons on 4K and 8K monitors. A change of monitor, resolution, scaling or refresh rate is followed at once.
+
 ## 1.0.2
 
 ### Added

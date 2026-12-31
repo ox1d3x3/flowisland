@@ -1,4 +1,6 @@
-//! Thin Direct2D layer that draws into a bitmap for the layered window.
+//! Thin Direct2D layer. Draws straight to the graphics card where Windows allows it, or
+//! into memory for a layered window and for saved pictures.
+use super::screen::{Screen, PIXEL};
 use crate::core::state::Image;
 use crate::core::theme::Rgb;
 use std::cell::RefCell;
@@ -12,7 +14,6 @@ use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::{UpdateLayeredWindow, ULW_ALPHA};
 use windows_numerics::{Matrix3x2, Vector2};
@@ -67,7 +68,7 @@ const FONTS: [(Font, PCWSTR, DWRITE_FONT_WEIGHT, f32); 6] = [
 ];
 
 const PIXELS: D2D1_BITMAP_PROPERTIES = D2D1_BITMAP_PROPERTIES {
-    pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+    pixelFormat: PIXEL,
     dpiX: 96.0,
     dpiY: 96.0,
 };
@@ -98,12 +99,74 @@ fn bits(c: Rgb) -> [u32; 3] {
     [c.0.to_bits(), c.1.to_bits(), c.2.to_bits()]
 }
 
+/// A picture in memory, for windows that take one whole.
+struct Memory {
+    rt: ID2D1DCRenderTarget,
+    dc: HDC,
+    dib: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+}
+
+impl Memory {
+    fn new(f: &ID2D1Factory, px: (i32, i32)) -> Result<Self> {
+        unsafe {
+            let rt = Self::target(f)?;
+            let dc = CreateCompatibleDC(None);
+            let bi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: px.0,
+                    biHeight: -px.1,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            let dib = CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0)?;
+            let old = SelectObject(dc, dib.into());
+            Ok(Self { rt, dc, dib, old, bits: bits as _ })
+        }
+    }
+
+    unsafe fn target(f: &ID2D1Factory) -> Result<ID2D1DCRenderTarget> {
+        f.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            pixelFormat: PIXEL,
+            dpiX: 96.0,
+            dpiY: 96.0,
+            usage: D2D1_RENDER_TARGET_USAGE_NONE,
+            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+        })
+    }
+}
+
+impl Drop for Memory {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.dib.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+enum Out {
+    Memory(Memory),
+    /// The window it is shown in, once there is one.
+    Screen(Screen, HWND),
+}
+
 pub struct Gfx {
+    f1: ID2D1Factory1,
     factory: ID2D1Factory,
     dw: IDWriteFactory,
     fonts: Vec<(IDWriteTextFormat, IDWriteInlineObject)>,
     round: ID2D1StrokeStyle,
-    rt: ID2D1DCRenderTarget,
+    out: Out,
+    rt: ID2D1RenderTarget,
     brush: ID2D1SolidColorBrush,
     images: HashMap<usize, (Arc<Image>, ID2D1Bitmap, bool)>,
     textures: Kept<ID2D1Bitmap>,
@@ -111,20 +174,22 @@ pub struct Gfx {
     widths: RefCell<HashMap<u64, f32>>,
     /// The picture before the last change of state, to fade out of.
     before: Option<ID2D1Bitmap>,
-    dc: HDC,
-    dib: HBITMAP,
-    old: HGDIOBJ,
-    bits: *mut u8,
+    canvas: (f32, f32),
     pub px: (i32, i32),
     pub scale: f32,
     /// Multiplies every alpha; used to fade content in.
     pub fade: f32,
+    /// Nothing is moving, so text may settle on whole pixels.
+    pub still: bool,
 }
 
 impl Gfx {
-    pub fn new(w: f32, h: f32, scale: f32) -> Result<Self> {
+    /// `direct` asks for the graphics card's own path to the screen. Without it, or where
+    /// that isn't available, pictures are made in memory.
+    pub fn new(w: f32, h: f32, scale: f32, direct: bool) -> Result<Self> {
         unsafe {
-            let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let f1: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let factory: ID2D1Factory = f1.cast()?;
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let mut fonts = Vec::new();
             for (_, name, weight, size) in FONTS {
@@ -144,47 +209,108 @@ impl Gfx {
                 },
                 None,
             )?;
-            let (rt, brush) = Self::target(&factory)?;
-            let px = ((w * scale).ceil() as i32, (h * scale).ceil() as i32);
-            let dc = CreateCompatibleDC(None);
-            let bi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: px.0,
-                    biHeight: -px.1,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    ..Default::default()
-                },
-                ..Default::default()
+            let px = Self::pixels_for(w, h, scale);
+            let screen = if direct {
+                Screen::new(&f1).and_then(|mut s| s.resize(px.0 as u32, px.1 as u32).map(|_| s)).map_err(|e| super::log(&format!("drawing through memory: {e}"))).ok()
+            } else {
+                None
             };
-            let mut bits = std::ptr::null_mut();
-            let dib = CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0)?;
-            let old = SelectObject(dc, dib.into());
-            Ok(Self { factory, dw, fonts, round, rt, brush, images: HashMap::new(), textures: Default::default(), layouts: Default::default(), widths: Default::default(), before: None, dc, dib, old, bits: bits as _, px, scale, fade: 1.0 })
+            let out = match screen {
+                Some(s) => Out::Screen(s, HWND::default()),
+                None => Out::Memory(Memory::new(&factory, px)?),
+            };
+            let (rt, brush) = Self::tools(&out)?;
+            Ok(Self {
+                f1, factory, dw, fonts, round, out, rt, brush, images: HashMap::new(), textures: Default::default(), layouts: Default::default(), widths: Default::default(),
+                before: None, canvas: (w, h), px, scale, fade: 1.0, still: true,
+            })
         }
     }
 
-    unsafe fn target(f: &ID2D1Factory) -> Result<(ID2D1DCRenderTarget, ID2D1SolidColorBrush)> {
-        let rt = f.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
-            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-            dpiX: 96.0,
-            dpiY: 96.0,
-            usage: D2D1_RENDER_TARGET_USAGE_NONE,
-            minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-        })?;
+    fn pixels_for(w: f32, h: f32, scale: f32) -> (i32, i32) {
+        ((w * scale).ceil() as i32, (h * scale).ceil() as i32)
+    }
+
+    unsafe fn tools(out: &Out) -> Result<(ID2D1RenderTarget, ID2D1SolidColorBrush)> {
+        let rt: ID2D1RenderTarget = match out {
+            Out::Memory(m) => m.rt.cast()?,
+            Out::Screen(s, _) => s.ctx.cast()?,
+        };
         // ClearType needs an opaque background, which this window does not have.
         rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         let brush = rt.CreateSolidColorBrush(&colour(WHITE, 1.0), None)?;
         Ok((rt, brush))
     }
 
+    /// Draws straight to the screen, with no copy through memory.
+    pub fn direct(&self) -> bool {
+        matches!(self.out, Out::Screen(..))
+    }
+
+    pub fn attach(&mut self, hwnd: HWND) -> Result<()> {
+        match &mut self.out {
+            Out::Screen(s, h) => {
+                *h = hwnd;
+                s.attach(hwnd)
+            }
+            Out::Memory(_) => Ok(()),
+        }
+    }
+
+    /// Follows a change of resolution or scaling.
+    pub fn resize(&mut self, scale: f32) -> Result<()> {
+        let px = Self::pixels_for(self.canvas.0, self.canvas.1, scale);
+        self.forget_all();
+        match &mut self.out {
+            Out::Screen(s, _) => s.resize(px.0 as u32, px.1 as u32)?,
+            Out::Memory(m) => {
+                *m = Memory::new(&self.factory, px)?;
+                (self.rt, self.brush) = unsafe { Self::tools(&self.out)? };
+            }
+        }
+        (self.px, self.scale) = (px, scale);
+        Ok(())
+    }
+
+    fn forget_all(&mut self) {
+        self.images.clear();
+        self.textures.borrow_mut().clear();
+        self.before = None;
+    }
+
+    /// Starts over after the graphics card was reset or its driver replaced.
+    fn rebuild(&mut self) -> Result<()> {
+        self.forget_all();
+        match &mut self.out {
+            Out::Memory(m) => m.rt = unsafe { Memory::target(&self.factory)? },
+            Out::Screen(s, hwnd) => {
+                let mut new = Screen::new(&self.f1)?;
+                new.resize(self.px.0 as u32, self.px.1 as u32)?;
+                let hwnd = *hwnd;
+                // The old one must let go of the window first.
+                *s = new;
+                s.attach(hwnd)?;
+            }
+        }
+        (self.rt, self.brush) = unsafe { Self::tools(&self.out)? };
+        Ok(())
+    }
+
+    /// Waits for the screen's next refresh. False if there is nothing to wait for.
+    pub fn wait(&self) -> bool {
+        match &self.out {
+            Out::Screen(s, _) => { s.wait(); true }
+            Out::Memory(_) => false,
+        }
+    }
+
     /// Runs `f` between BeginDraw and EndDraw. Rebuilds the device if the GPU was reset.
     pub fn frame<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Result<R> {
         unsafe {
-            let all = RECT { left: 0, top: 0, right: self.px.0, bottom: self.px.1 };
-            self.rt.BindDC(self.dc, &all)?;
+            match &self.out {
+                Out::Memory(m) => m.rt.BindDC(m.dc, &RECT { left: 0, top: 0, right: self.px.0, bottom: self.px.1 })?,
+                Out::Screen(s, _) => s.aim(),
+            }
             self.rt.BeginDraw();
             self.shift(0.0, 0.0);
             self.rt.Clear(Some(&D2D1_COLOR_F::default()));
@@ -197,10 +323,7 @@ impl Gfx {
             keep_used(&self.textures);
             keep_used(&self.layouts);
             if let Err(e) = self.rt.EndDraw(None, None) {
-                self.images.clear();
-                self.textures.borrow_mut().clear();
-                self.before = None;
-                (self.rt, self.brush) = Self::target(&self.factory)?;
+                self.rebuild()?;
                 return Err(e);
             }
             Ok(r)
@@ -210,9 +333,12 @@ impl Gfx {
     /// Remembers the first `rows` pixel rows of the last frame for `ghost`.
     pub fn remember(&mut self, rows: i32) {
         let rows = rows.clamp(1, self.px.1) as u32;
-        self.before = unsafe {
-            let _ = GdiFlush();
-            self.rt.CreateBitmap(D2D_SIZE_U { width: self.px.0 as u32, height: rows }, Some(self.bits as _), self.px.0 as u32 * 4, &PIXELS).ok()
+        self.before = match &self.out {
+            Out::Screen(s, _) => s.copy(rows),
+            Out::Memory(m) => unsafe {
+                let _ = GdiFlush();
+                self.rt.CreateBitmap(D2D_SIZE_U { width: self.px.0 as u32, height: rows }, Some(m.bits as _), self.px.0 as u32 * 4, &PIXELS).ok()
+            },
         };
     }
 
@@ -230,20 +356,30 @@ impl Gfx {
         self.before = None;
     }
 
-    /// Copies the first `rows` pixel rows to the screen.
-    pub fn present(&self, hwnd: HWND, x: i32, y: i32, rows: i32, alpha: u8) -> Result<()> {
-        unsafe {
-            let _ = GdiFlush();
-            let size = SIZE { cx: self.px.0, cy: rows.clamp(1, self.px.1) };
-            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
-            UpdateLayeredWindow(hwnd, None, Some(&POINT { x, y }), Some(&size), Some(self.dc), Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA)
+    /// Shows the picture, of which only the first `rows` pixel rows are used.
+    pub fn present(&mut self, hwnd: HWND, x: i32, y: i32, rows: i32, alpha: f32) -> Result<()> {
+        let r = match &self.out {
+            Out::Screen(s, _) => s.present(alpha),
+            Out::Memory(m) => unsafe {
+                let _ = GdiFlush();
+                let size = SIZE { cx: self.px.0, cy: rows.clamp(1, self.px.1) };
+                let alpha = (alpha * 255.0).round().clamp(1.0, 255.0) as u8;
+                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
+                return UpdateLayeredWindow(hwnd, None, Some(&POINT { x, y }), Some(&size), Some(m.dc), Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA);
+            },
+        };
+        if r.is_err() {
+            self.rebuild()?;
         }
+        r
     }
 
+    /// The picture as it is in memory. Empty when drawing straight to the screen.
     pub fn pixels(&self) -> Vec<u8> {
+        let Out::Memory(m) = &self.out else { return vec![] };
         unsafe {
             let _ = GdiFlush();
-            std::slice::from_raw_parts(self.bits, (self.px.0 * self.px.1 * 4) as usize).to_vec()
+            std::slice::from_raw_parts(m.bits, (self.px.0 * self.px.1 * 4) as usize).to_vec()
         }
     }
 
@@ -256,6 +392,12 @@ impl Gfx {
     fn ink(&self, c: Rgb, a: f32) -> &ID2D1SolidColorBrush {
         unsafe { self.brush.SetColor(&colour(c, a * self.fade)) }
         &self.brush
+    }
+
+    /// Text that is moving must not jump from pixel to pixel.
+    fn how(&self) -> D2D1_DRAW_TEXT_OPTIONS {
+        let o = D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+        if self.still { o } else { o | D2D1_DRAW_TEXT_OPTIONS_NO_SNAP }
     }
 
     pub fn text(&self, s: &str, font: Font, r: Rect, c: Rgb, a: f32, align: Align) {
@@ -271,7 +413,7 @@ impl Gfx {
         let mut kept = self.layouts.borrow_mut();
         if let Some(e) = kept.get_mut(&k) {
             e.1 = true;
-            unsafe { self.rt.DrawTextLayout(v(r.x, r.y), &e.0, self.ink(c, a), D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) };
+            unsafe { self.rt.DrawTextLayout(v(r.x, r.y), &e.0, self.ink(c, a), self.how()) };
             return;
         }
         let Ok(l) = self.layout(s, font, r.w, r.h) else { return };
@@ -283,7 +425,7 @@ impl Gfx {
                 Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
             });
             let _ = l.SetParagraphAlignment(if wrap { DWRITE_PARAGRAPH_ALIGNMENT_NEAR } else { DWRITE_PARAGRAPH_ALIGNMENT_CENTER });
-            self.rt.DrawTextLayout(v(r.x, r.y), &l, self.ink(c, a), D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            self.rt.DrawTextLayout(v(r.x, r.y), &l, self.ink(c, a), self.how());
         }
         kept.insert(k, (l, true));
     }
@@ -417,7 +559,8 @@ impl Gfx {
         if t <= 0.001 {
             return;
         }
-        let n = (48.0 * t).ceil() as usize;
+        // Straight pieces of about two pixels look round at any size.
+        let n = ((std::f32::consts::TAU * r * self.scale / 2.0).clamp(48.0, 400.0) * t).ceil() as usize;
         let pts: Vec<_> = (0..=n)
             .map(|i| {
                 let q = std::f32::consts::TAU * t * i as f32 / n as f32;
@@ -462,8 +605,17 @@ impl Gfx {
         let bp = D2D1_BRUSH_PROPERTIES { opacity: self.fade, transform: Matrix3x2 { m11: k, m12: 0.0, m21: 0.0, m22: k, m31: ox, m32: oy } };
         unsafe {
             let mode = D2D1_BITMAP_BRUSH_PROPERTIES { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR };
+            let to = D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius };
+            if let Out::Screen(s, _) = &self.out {
+                // Keeps pictures sharp when they are drawn much smaller than they are.
+                let mode = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
+                if let Ok(b) = s.ctx.CreateBitmapBrush(&e.1, Some(&mode), Some(&bp)) {
+                    self.rt.FillRoundedRectangle(&to, &b);
+                    return;
+                }
+            }
             if let Ok(b) = self.rt.CreateBitmapBrush(&e.1, Some(&mode), Some(&bp)) {
-                self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius }, &b);
+                self.rt.FillRoundedRectangle(&to, &b);
             }
         }
     }
@@ -592,14 +744,3 @@ impl Gfx {
         }
     }
 }
-
-impl Drop for Gfx {
-    fn drop(&mut self) {
-        unsafe {
-            SelectObject(self.dc, self.old);
-            let _ = DeleteObject(self.dib.into());
-            let _ = DeleteDC(self.dc);
-        }
-    }
-}
-
