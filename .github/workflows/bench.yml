@@ -13,10 +13,10 @@ jobs:
           python -c "import ctypes; ctypes.windll.user32.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 0)"
           $cfg = "$env:LOCALAPPDATA/FlowIsland/settings.json"
           mkdir "$env:LOCALAPPDATA/FlowIsland" -Force | Out-Null
-          foreach ($mode in '--demo --calm ', '') {
+          foreach ($mode in '', '--demo --calm ') {
             Set-Content $cfg '{"welcomed":true,"notch":true,"idle":"Bright","minimise_fullscreen":true,"load":true,"scale_percent":115}'
             Write-Output "=== mode $mode"
-            $p = Start-Process target/release/FlowIsland.exe -ArgumentList "$($mode)--settings --seconds 110" -PassThru
+            $p = Start-Process target/release/FlowIsland.exe -ArgumentList "$($mode)--settings --seconds 60" -PassThru
             python tools/feel.py
             $p.Refresh(); "exited $($p.HasExited)"
             $p.WaitForExit(120000) | Out-Null

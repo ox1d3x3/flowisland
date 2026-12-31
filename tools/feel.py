@@ -18,11 +18,19 @@ from PIL import ImageGrab
 ImageGrab.grab((o.x, o.y, o.x + r.right, o.y + r.bottom)).save("feel.png")
 bar = Eye(o.x + 560 * k, o.y + 126 * k - 14 * k, 290 * k, 28 * k)
 title = Eye(o.x + 226 * k, o.y + 14 * k, 200 * k, 40 * k)
-for n in range(3):
+def seen(n):
+    import io, base64
+    i = ImageGrab.grab().convert("RGB").resize((683, 512)); b = io.BytesIO(); i.save(b, "JPEG", quality=55)
+    p = wintypes.POINT(); u.GetCursorPos(ctypes.byref(p)); u.WindowFromPoint.restype = H
+    c = ctypes.create_unicode_buffer(99); u.GetClassNameW(H(u.WindowFromPoint(p)), c, 99)
+    f = ctypes.create_unicode_buffer(99); u.GetWindowTextW(H(u.GetForegroundWindow()), f, 99)
+    print(f"{n}: pointer {p.x},{p.y} over {c.value}, in front {f.value!r}"); print("picture", n, base64.b64encode(b.getvalue()).decode(), flush=True)
+seen("start")
+for n in range(1):
     for name, x in (("Calm", 640), ("Fluid", 693), ("Lively", 748), ("Quick", 806)):
         was = bar.look(); t = time.perf_counter(); click(o.x + x * k, o.y + 126 * k)
         while bar.look() == was and time.perf_counter() - t < 4: pass
-        a = time.perf_counter() - t; ask(name)
+        a = time.perf_counter() - t; ask(name); seen(name)
         path = (o.x + 500 * k, o.y + 126 * k, 300 * k, 60 * k); time.sleep(0.8); s = still(Eye(o.x + 226 * k, o.y + 60 * k, 600 * k, 120 * k), 1)[0]; rest()
         was = title.look(); t = time.perf_counter(); click(o.x + 90 * k, o.y + 400 * k)
         while title.look() == was and time.perf_counter() - t < 4: pass
