@@ -33,7 +33,7 @@ pub use shell::{crashed, log};
 use crate::core::audio::{Audio, Level};
 use crate::core::device::Device;
 use crate::core::headset::Status;
-use crate::core::progress::{Job, Source};
+use crate::core::progress::{End, Job, Source};
 use crate::core::sensors::Use;
 use crate::core::state::{Image, Media, Raw};
 use crate::core::shelf::Item;
@@ -72,8 +72,8 @@ pub enum Msg {
     Files(Vec<(String, u64)>),
     /// How busy the PC is.
     Stats(Reading),
-    /// What this source is installing, and the ids of those that failed.
-    Installs(Source, Vec<Job>, Vec<String>),
+    /// What this source is installing, and which ended otherwise than well.
+    Installs(Source, Vec<Job>, Vec<(String, End)>),
     /// Who uses the microphone and the camera.
     Sensors(Vec<Use>),
     Devices(Vec<Device>),

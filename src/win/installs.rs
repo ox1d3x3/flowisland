@@ -2,7 +2,7 @@
 //! log when something starts, so nothing is asked for until then.
 use super::store::{Store, CANCELED, COMPLETED, ERROR};
 use super::{Msg, Ui};
-use crate::core::progress::{event, words, Event, Job, Source};
+use crate::core::progress::{event, words, End, Event, Job, Source};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
@@ -33,17 +33,22 @@ pub fn start(ui: Ui, on: bool) -> Sender<Cmd> {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         // Kept for as long as the program runs.
         let to = Box::into_raw(Box::new(me));
-        if let Err(e) = unsafe { EvtSubscribe(None, None, w!("System"), WHAT, None, Some(to as _), Some(heard), EvtSubscribeToFutureEvents.0 as u32) } {
+        if let Err(e) = unsafe { EvtSubscribe(None, None, w!("System"), WHAT, None, Some(to as _), Some(heard), EvtSubscribeToFutureEvents.0) } {
             super::log(&format!("updates of Windows can't be followed: {e}"));
         }
-        let mut w = Watch { ui, on, store: None, told: false, names: HashMap::new(), ours: HashSet::new(), windows: vec![] };
+        let mut w = Watch { ui, on, store: None, told: false, sent: vec![], names: HashMap::new(), ours: HashSet::new(), windows: vec![] };
         let mut until = Some(Instant::now() + Duration::from_secs(2)); // Something may be under way already.
+        let mut next = Instant::now();
+        let waited = restart_needed(); // Since before, so it says nothing about what comes now.
         loop {
             let busy = until.is_some() && w.on;
-            let wait = if busy { OFTEN } else if w.windows.is_empty() { Duration::from_secs(86_400) } else { Duration::from_secs(10) };
+            let wait = if busy { next.saturating_duration_since(Instant::now()) } else if w.windows.is_empty() { Duration::from_secs(86_400) } else { Duration::from_secs(10) };
             match rx.recv_timeout(wait) {
                 Ok(Cmd::On(on)) => {
                     w.on = on;
+                    until = on.then(|| Instant::now() + Duration::from_secs(2));
+                    w.sent.clear();
+                    w.ours.clear();
                     if !on {
                         w.windows.clear();
                         w.tell(Source::Store, vec![], vec![]);
@@ -51,25 +56,31 @@ pub fn start(ui: Ui, on: bool) -> Sender<Cmd> {
                     }
                 }
                 Ok(Cmd::Logged(_)) if !w.on => {}
+                Ok(Cmd::Logged(Event::Store)) => until = Some(Instant::now() + QUIET),
                 Ok(Cmd::Logged(e)) => {
-                    let mut failed = vec![];
+                    let mut ends = vec![];
                     match e {
-                        Event::Store => until = Some(Instant::now() + QUIET),
+                        Event::Store => {}
                         Event::Started(j) => {
                             w.windows.retain(|x| x.0.id != j.id);
                             w.windows.push((j, Instant::now()));
                         }
                         Event::Ended(id, well) => {
+                            let n = w.windows.len();
                             w.windows.retain(|x| x.0.id != id);
-                            failed.extend((!well).then_some(id));
+                            if n == w.windows.len() {
+                                continue; // Never seen to start.
+                            }
+                            ends.extend((!well).then_some((id, End::Failed)));
                         }
                     }
-                    w.tell_windows(failed);
+                    w.tell_windows(ends);
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
-            if busy {
+            if busy && Instant::now() >= next {
+                next = Instant::now() + OFTEN;
                 if w.look() {
                     until = Some(Instant::now() + QUIET);
                 } else if until.is_some_and(|t| Instant::now() > t) {
@@ -80,9 +91,10 @@ pub fn start(ui: Ui, on: bool) -> Sender<Cmd> {
             if !w.windows.is_empty() {
                 let n = w.windows.len();
                 let waits = restart_needed();
-                w.windows.retain(|x| x.1.elapsed() < FORGET && !(waits && x.1.elapsed() > Duration::from_secs(20)));
+                let lost: Vec<_> = w.windows.iter().filter(|x| x.1.elapsed() > FORGET).map(|x| (x.0.id.clone(), End::Halted)).collect();
+                w.windows.retain(|x| x.1.elapsed() < FORGET && (!waits || waited));
                 if w.windows.len() != n {
-                    w.tell_windows(vec![]);
+                    w.tell_windows(lost);
                 }
             }
         }
@@ -95,6 +107,8 @@ struct Watch {
     on: bool,
     store: Option<Store>,
     told: bool,
+    /// What was said last.
+    sent: Vec<Job>,
     names: HashMap<String, String>,
     /// Those that were seen at work, so that old failures in the list don't count.
     ours: HashSet<String>,
@@ -102,12 +116,12 @@ struct Watch {
 }
 
 impl Watch {
-    fn tell(&self, source: Source, list: Vec<Job>, failed: Vec<String>) {
-        self.ui.send(Msg::Installs(source, list, failed));
+    fn tell(&self, source: Source, list: Vec<Job>, ends: Vec<(String, End)>) {
+        self.ui.send(Msg::Installs(source, list, ends));
     }
 
-    fn tell_windows(&self, failed: Vec<String>) {
-        self.tell(Source::Windows, self.windows.iter().map(|w| w.0.clone()).collect(), failed);
+    fn tell_windows(&self, ends: Vec<(String, End)>) {
+        self.tell(Source::Windows, self.windows.iter().map(|w| w.0.clone()).collect(), ends);
     }
 
     /// Looks at what the Store is doing. True while it does something.
@@ -116,13 +130,16 @@ impl Watch {
             self.store = Store::open().map_err(|e| if !std::mem::replace(&mut self.told, true) { super::log(&format!("the Store can't be asked: {e}")) }).ok();
         }
         let Some(all) = self.store.as_ref().and_then(|s| s.list().ok()) else { return false };
-        let (mut jobs, mut failed) = (vec![], vec![]);
+        let (mut jobs, mut ends) = (vec![], vec![]);
         for i in all {
             match i.state {
-                COMPLETED | CANCELED => {}
-                ERROR => if self.ours.contains(&i.product) { failed.push(i.product) },
-                // Paused, or waiting for Wi-Fi or its turn.
-                8 | 10.. => {}
+                COMPLETED => {}
+                // Called off, paused, or waiting for Wi-Fi.
+                CANCELED | 8.. => {
+                    if self.ours.remove(&i.product) {
+                        ends.push((i.product, if i.state == ERROR { End::Failed } else { End::Halted }));
+                    }
+                }
                 n => {
                     let name = self.names.entry(i.family.clone()).or_insert_with(|| app_name(&i.family)).clone();
                     jobs.push(Job { id: i.product, name, source: Source::Store, part: Some(if n < 3 { 0.0 } else { (i.percent / 100.0).clamp(0.0, 1.0) as f32 }) });
@@ -130,9 +147,12 @@ impl Watch {
             }
         }
         let busy = !jobs.is_empty();
-        if busy || !self.ours.is_empty() {
+        if busy || !self.sent.is_empty() {
             self.ours = jobs.iter().map(|j| j.id.clone()).chain(self.ours.iter().filter(|_| busy).cloned()).collect();
-            self.tell(Source::Store, jobs, failed);
+            if jobs != self.sent || !ends.is_empty() {
+                self.sent = jobs.clone();
+                self.tell(Source::Store, jobs, ends);
+            }
         }
         busy
     }
@@ -175,7 +195,7 @@ unsafe extern "system" fn heard(what: EVT_SUBSCRIBE_NOTIFY_ACTION, to: *const c_
 unsafe fn xml(e: EVT_HANDLE) -> Option<String> {
     let (mut used, mut n) = (0u32, 0u32);
     let mut b = vec![0u16; 8192];
-    EvtRender(None, e, EvtRenderEventXml.0 as u32, (b.len() * 2) as u32, Some(b.as_mut_ptr() as _), &mut used, &mut n).ok()?;
+    EvtRender(None, e, EvtRenderEventXml.0, (b.len() * 2) as u32, Some(b.as_mut_ptr() as _), &mut used, &mut n).ok()?;
     let end = b.iter().position(|c| *c == 0).unwrap_or(b.len());
     Some(String::from_utf16_lossy(&b[..end]))
 }

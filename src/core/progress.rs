@@ -19,12 +19,24 @@ pub struct Job {
     pub part: Option<f32>,
 }
 
+/// How something ended that didn't simply get done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    Failed,
+    /// Paused, called off, or nobody knows.
+    Halted,
+}
+
 /// Seconds the bubble stays to say that all is done.
 const THANKS: f64 = 2.6;
 
 #[derive(Default)]
 pub struct Progress {
     pub list: Vec<Job>,
+    /// How many of the same lot are through already, so that the percentage doesn't fall back.
+    behind: usize,
+    /// One of the lot failed.
+    ill: bool,
     /// What the ring shows, which follows the truth softly.
     pub eased: f32,
     /// Everything ended, well or not, and until when to say so.
@@ -32,20 +44,24 @@ pub struct Progress {
 }
 
 impl Progress {
-    /// Takes everything one source is at. `failed` names those that ended badly.
-    pub fn sync(&mut self, source: Source, now_on: Vec<Job>, failed: &[String], t: f64) {
+    /// Takes everything one source is at. `ends` names those that didn't end well.
+    pub fn sync(&mut self, source: Source, now_on: Vec<Job>, ends: &[(String, End)], t: f64) {
         let gone: Vec<Job> = self.list.iter().filter(|j| j.source == source && !now_on.iter().any(|n| n.id == j.id)).cloned().collect();
         if self.list.is_empty() && !now_on.is_empty() {
             self.eased = 0.0;
+            (self.behind, self.ill) = (0, false);
         }
+        let end = |j: &Job| ends.iter().find(|e| e.0 == j.id).map(|e| e.1);
+        self.behind += gone.iter().filter(|j| j.part.is_some() && end(j) != Some(End::Halted)).count();
+        self.ill |= gone.iter().any(|j| end(j) == Some(End::Failed));
         self.list.retain(|j| j.source != source);
         for j in now_on {
             self.list.push(j);
         }
         if !self.list.is_empty() {
             self.done = None;
-        } else if let Some(last) = gone.last() {
-            self.done = Some((!gone.iter().any(|g| failed.contains(&g.id)), last.clone(), t + THANKS));
+        } else if let Some(last) = gone.iter().rfind(|j| end(j) != Some(End::Halted)) {
+            self.done = Some((!self.ill, last.clone(), t + THANKS));
         }
     }
 
@@ -77,7 +93,7 @@ impl Progress {
     /// All together, or None while nobody tells how far it is.
     pub fn part(&self) -> Option<f32> {
         let known: Vec<f32> = self.list.iter().filter_map(|j| j.part).collect();
-        (!known.is_empty()).then(|| known.iter().sum::<f32>() / known.len() as f32)
+        (!known.is_empty()).then(|| (known.iter().sum::<f32>() + self.behind as f32) / (known.len() + self.behind) as f32)
     }
 
     /// The one to name, and how many others there are.
@@ -169,10 +185,16 @@ mod tests {
         assert!(p.ease(0.016) && p.eased > 0.0 && p.eased < 0.1);
         p.sync(Source::Store, vec![], &[], 2.0);
         assert!(p.shown(2.0) && p.finished(2.0).is_none() && p.part().is_none()); // Windows still works.
-        p.sync(Source::Windows, vec![], &["c".into()], 3.0);
+        p.sync(Source::Windows, vec![], &[("c".into(), End::Failed)], 3.0);
         assert_eq!(p.finished(3.0).map(|(w, j)| (w, j.name.as_str())), Some((false, "C")));
         (0..200).for_each(|_| { p.ease(0.016); });
         assert!(p.eased == 1.0 && p.deadline(3.0).is_some() && !p.shown(9.0) && p.deadline(9.0).is_none());
+        // What gets done counts, and what is paused ends without thanks.
+        p.sync(Source::Store, vec![job("a", Source::Store, Some(0.0)), job("b", Source::Store, Some(0.5))], &[], 9.0);
+        p.sync(Source::Store, vec![job("b", Source::Store, Some(0.5))], &[], 9.0);
+        assert_eq!(p.part(), Some(0.75));
+        p.sync(Source::Store, vec![], &[("b".into(), End::Halted)], 9.0);
+        assert!(!p.shown(9.0));
         // Nothing new says nothing.
         p.sync(Source::Windows, vec![], &[], 10.0);
         assert!(!p.shown(10.0));

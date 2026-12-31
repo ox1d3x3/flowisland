@@ -5,7 +5,7 @@
 //! with this one, which Windows allows while a program runs. If the new version
 //! stops with an error right after starting, the previous one comes back.
 use super::{Msg, Ui};
-use crate::core::progress::{Job, Source};
+use crate::core::progress::{End, Job, Source};
 use crate::core::update::{hex, newer, safe, UpdateNews, MAX_SIZE, RELEASES};
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -96,7 +96,7 @@ fn look(base: &str, failed: &str, ui: &Ui) -> Res<UpdateNews> {
         let tell = |part: Option<f32>, failed: bool| {
             let id = "FlowIsland".to_string();
             let job = part.map(|p| Job { id: id.clone(), name: format!("FlowIsland {}", m.version), source: Source::FlowIsland, part: Some(p) });
-            ui.send(Msg::Installs(Source::FlowIsland, job.into_iter().collect(), if failed { vec![id] } else { vec![] }));
+            ui.send(Msg::Installs(Source::FlowIsland, job.into_iter().collect(), if failed { vec![(id, End::Failed)] } else { vec![] }));
         };
         let told = Cell::new(Instant::now());
         tell(Some(0.0), false);
