@@ -2,7 +2,7 @@
 //! understood from its log.
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
-const NAMES: [&str; 11] = ["sleep", "waiting for the screen", "messages", "events", "step", "drawing", "finishing the picture", "moving the window", "showing the picture", "drawing settings", "finishing settings"];
+const NAMES: [&str; 13] = ["sleep", "waiting for the screen", "messages", "events", "step", "drawing", "finishing the picture", "moving the window", "showing the picture", "drawing settings", "finishing settings", "opening settings", "closing settings"];
 pub const ASLEEP: usize = 0;
 pub const WAIT: usize = 1;
 pub const MESSAGES: usize = 2;
@@ -14,6 +14,8 @@ pub const WINDOW: usize = 7;
 pub const SHOW: usize = 8;
 pub const SETTINGS: usize = 9;
 const FINISH_SETTINGS: usize = 10;
+pub const OPEN: usize = 11;
+pub const CLOSE: usize = 12;
 
 static STAGE: AtomicUsize = AtomicUsize::new(ASLEEP);
 static SINCE: AtomicU64 = AtomicU64::new(0);

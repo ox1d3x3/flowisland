@@ -2,6 +2,7 @@ mod airpods;
 pub mod app;
 mod ask;
 mod audio;
+mod clock;
 mod devices;
 mod gfx;
 mod headset;
@@ -55,6 +56,8 @@ pub enum Msg {
     Headset(String, Status),
     /// What was typed in, or none.
     Typed(Ask, Option<String>),
+    /// What was chosen in the menu, or 0.
+    Menu(usize),
     /// `asked` when the user chose to check.
     Update { news: UpdateNews, asked: bool },
 }
