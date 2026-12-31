@@ -40,8 +40,8 @@ fn open(path: &str, access: u32, flags: FILE_FLAGS_AND_ATTRIBUTES) -> Option<Own
     unsafe { CreateFileW(&HSTRING::from(path), access, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, flags, None).ok().map(Owned) }
 }
 
-/// Collections that are plugged in now, of the given vendors only or of everyone.
-pub fn list(vendors: Option<&[u16]>) -> Vec<Entry> {
+/// Collections that are plugged in now.
+pub fn list() -> Vec<Entry> {
     let mut out = Vec::new();
     unsafe {
         let class = HidD_GetHidGuid();
@@ -54,12 +54,7 @@ pub fn list(vendors: Option<&[u16]>) -> Vec<Entry> {
             return out;
         }
         for path in pnp::strings(&buf) {
-            // The path already names the vendor, so other devices are not even opened.
             let low = path.to_lowercase();
-            let named = |v: &u16| ["vid_", "vid&0002", "vid&0001"].iter().any(|p| low.contains(&format!("{p}{v:04x}")));
-            if vendors.is_some_and(|l| !l.iter().any(named)) {
-                continue;
-            }
             if let Some(e) = describe(path, &low) {
                 out.push(e);
             }
@@ -160,11 +155,13 @@ impl Port for Open {
         }
         let mut f = frame.to_vec();
         f.resize(self.e.output, 0); // Windows takes exactly this length.
-        unsafe {
+        let sent = unsafe {
             let mut o = OVERLAPPED { hEvent: self.event.0, ..Default::default() };
             let r = WriteFile(self.h.0, Some(&f), None, Some(&mut o));
             self.finish(r, &o, 1000).is_some()
-        }
+        };
+        self.dead = false; // A refused report may only have the wrong number.
+        sent
     }
 
     fn read(&mut self, ms: u32) -> Option<Vec<u8>> {
@@ -197,6 +194,12 @@ impl Port for Open {
         let mut f = vec![0u8; self.e.feature.max(len)];
         f[0] = number;
         unsafe { HidD_GetFeature(self.h.0, f.as_mut_ptr() as _, f.len() as u32) != 0 }.then_some(f)
+    }
+
+    fn get_input(&mut self, number: u8, len: usize) -> Option<Vec<u8>> {
+        let mut f = vec![0u8; self.e.input.max(len)];
+        f[0] = number;
+        unsafe { HidD_GetInputReport(self.h.0, f.as_mut_ptr() as _, f.len() as u32) != 0 }.then_some(f)
     }
 
     fn pause(&mut self, ms: u32) {

@@ -1,8 +1,11 @@
 //! What the island knows and what it should be showing. No drawing, no Windows calls.
 use super::audio::Audio;
+use super::calendar::Calendar;
 use super::device::{Device, Devices};
+use super::headset::Status;
 use super::rank::{classify, find_code, score, Habits, Kind};
 use super::update::UpdateNews;
+use super::weather::Weather;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -104,6 +107,12 @@ pub enum Page {
     #[default]
     Home,
     Sound,
+    /// Controls of the headset in `Island::headset`.
+    Headset,
+    Calendar,
+    Weather,
+    /// Every device with a battery.
+    Devices,
 }
 
 pub struct Group {
@@ -133,8 +142,14 @@ pub struct Island {
     pub page: Page,
     pub devices: Devices,
     pub audio: Audio,
+    /// Whose controls were opened last, by device id.
+    pub headset: Option<(String, Status)>,
     /// The PC's own battery, shown beside the others.
     pub pc: Option<Device>,
+    pub calendar: Calendar,
+    pub weather: Option<Weather>,
+    /// Why there is no weather, for its page.
+    pub no_weather: Option<&'static str>,
     volume_until: Option<f64>,
     peek: Option<(u32, f64)>,
     queue: VecDeque<u32>,
@@ -268,6 +283,12 @@ impl Island {
 
     pub fn live_media(&self, now: f64) -> bool {
         self.media.as_ref().is_some_and(|m| m.playing || self.paused_at.is_some_and(|p| now < p + PAUSED_LINGER))
+    }
+
+    /// The headset whose page is open, while it is connected.
+    pub fn headset_device(&self) -> Option<&Device> {
+        let id = &self.headset.as_ref()?.0;
+        self.devices.present().find(|d| d.id == *id)
     }
 
     pub fn hud(&self) -> Option<&Hud> {

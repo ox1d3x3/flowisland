@@ -1,0 +1,294 @@
+//! The calendar, weather and devices pages, and the weather's icons.
+use super::gfx::{Align, Font, Gfx, Rect};
+use super::view::{button, device_ring, heading, hot, in_view, level_colour, scrollbar, stage, switch, Act, Hit, View, PAD, SOUND_H};
+use crate::core::calendar::{days_in, week, Date};
+use crate::core::device::{Device, Link};
+use crate::core::state::{Island, Page};
+use crate::core::theme::Rgb;
+use crate::core::weather::{degrees, hour_there, sky, speed, words, Sky, SOURCE};
+
+const SUN: Rgb = Rgb(1.0, 0.78, 0.25);
+const WATER: Rgb = Rgb(0.38, 0.70, 1.0);
+
+const DAY_H: f32 = 32.0;
+const FORECAST_H: f32 = 30.0;
+const DEVICE_H: f32 = 52.0;
+
+/// Height under a page's title.
+pub fn height(st: &Island) -> f32 {
+    match st.page {
+        Page::Calendar => 26.0 + 38.0 + 24.0 + st.calendar.rows() as f32 * DAY_H,
+        Page::Weather => match &st.weather {
+            Some(w) => 86.0 + 86.0 + w.days.len().min(6) as f32 * FORECAST_H + 38.0,
+            None => 112.0,
+        },
+        _ => devices_height(st).1,
+    }
+}
+
+/// Everything the devices page lists: this PC, what is connected and what was.
+pub fn listed(st: &Island) -> Vec<&Device> {
+    let mut v: Vec<&Device> = st.pc.iter().chain(st.devices.present()).collect();
+    let away: Vec<&Device> = st.devices.list.iter().filter(|d| !v.iter().any(|o| o.id == d.id)).collect();
+    v.extend(away);
+    v
+}
+
+/// Full and visible height.
+pub fn devices_height(st: &Island) -> (f32, f32) {
+    let all = listed(st).len().max(1) as f32 * DEVICE_H;
+    (all, all.min(SOUND_H))
+}
+
+fn arrow(g: &mut Gfx, v: &View, r: Rect, way: f32, act: Act, hits: &mut Vec<Hit>) {
+    let (x, y) = r.centre();
+    if hot(v, r) {
+        g.dot(x, y, 13.0, v.pal.fg, 0.14);
+    }
+    g.path(&[(x - 2.2 * way, y - 4.5), (x + 2.2 * way, y), (x - 2.2 * way, y + 4.5)], 1.8, v.pal.fg, 0.85);
+    hits.push(Hit { r, act, swipe: None });
+}
+
+pub fn calendar(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
+    let (r, c) = (v.r, &v.st.calendar);
+    let (x, w) = (r.x + PAD, r.w - 2.0 * PAD);
+    heading(g, v, v.clock, 200.0, hits);
+    let mut y = r.y + 46.0;
+    g.text(&c.long, Font::Body, Rect::new(x, y, w - 80.0, 22.0), v.pal.fg, 0.75, Align::Left);
+    g.text(&format!("Week {}", week(c.today)), Font::Small, Rect::new(x + w - 80.0, y, 80.0, 22.0), v.pal.fg, 0.5, Align::Right);
+    y += 32.0;
+    stage(g, v, 1);
+    let name = Rect::new(x, y, 180.0, 30.0);
+    g.text(&c.title, Font::Title, name, if c.away != 0 && hot(v, name) { v.pal.fg } else { v.pal.accent }, 1.0, Align::Left);
+    if c.away != 0 {
+        hits.push(Hit { r: name, act: Act::Month(0), swipe: None }); // Back to today.
+    }
+    arrow(g, v, Rect::new(x + w - 66.0, y, 30.0, 30.0), -1.0, Act::Month(-1), hits);
+    arrow(g, v, Rect::new(x + w - 32.0, y, 30.0, 30.0), 1.0, Act::Month(1), hits);
+    y += 36.0;
+    let cw = w / 7.0;
+    for i in 0..7 {
+        let n = c.names.get(c.column(i) as usize).map_or("", |s| s);
+        g.text(n, Font::Small, Rect::new(x + cw * i as f32, y, cw, 20.0), v.pal.fg, 0.45, Align::Centre);
+    }
+    y += 22.0;
+    stage(g, v, 2);
+    let (year, month) = c.month();
+    for day in 1..=days_in(year, month) {
+        let at = c.lead() + day - 1;
+        let b = Rect::new(x + cw * (at % 7) as f32, y + DAY_H * (at / 7) as f32, cw, DAY_H);
+        let today = c.today == Date { year, month, day };
+        if today {
+            g.dot(b.centre().0, b.centre().1, 14.0, v.pal.accent, 1.0);
+        }
+        let weekend = c.column(at % 7) > 4;
+        g.text(&day.to_string(), if today { Font::Pill } else { Font::Body }, b, if today { v.pal.on_accent() } else { v.pal.fg }, if today { 1.0 } else if weekend { 0.55 } else { 0.9 }, Align::Centre);
+    }
+}
+
+pub fn weather(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
+    let r = v.r;
+    let (x, w) = (r.x + PAD, r.w - 2.0 * PAD);
+    let Some(k) = &v.st.weather else {
+        heading(g, v, "Weather", 200.0, hits);
+        let s = v.st.no_weather.unwrap_or("Looking outside…");
+        g.text_lines(s, Font::Body, Rect::new(x, r.y + 50.0, w, 40.0), v.pal.fg, 0.7, Align::Left, true);
+        button(g, v, Rect::new(x, r.y + 100.0, 150.0, 32.0), "Choose a town…", true, Act::ChoosePlace, hits);
+        return;
+    };
+    heading(g, v, &k.place, w - 130.0, hits);
+    let b = Rect::new(x + w - 84.0, r.y + 13.0, 84.0, 26.0);
+    button(g, v, b, "Change…", false, Act::ChoosePlace, hits);
+    let mut y = r.y + 50.0;
+    let f = v.fahrenheit;
+    icon(g, v, k.code, k.day, x + 30.0, y + 34.0, 2.5, 1.0);
+    let t = degrees(k.temp, f);
+    let tw = g.text_width(&t, Font::Huge) + 4.0;
+    g.text(&t, Font::Huge, Rect::new(x + 76.0, y + 6.0, tw, 56.0), v.pal.fg, 1.0, Align::Left);
+    let side = Rect::new(x + 76.0 + tw + 14.0, y + 9.0, w - 90.0 - tw, 18.0);
+    g.text(words(k.code), Font::Title, side, v.pal.fg, 0.96, Align::Left);
+    g.text(&format!("Feels like {}", degrees(k.feels, f)), Font::Small, Rect { y: y + 27.0, h: 16.0, ..side }, v.pal.fg, 0.65, Align::Left);
+    g.text(&format!("Wind {} · Humidity {}%", speed(k.wind, f), k.humidity), Font::Small, Rect { y: y + 43.0, h: 16.0, ..side }, v.pal.fg, 0.65, Align::Left);
+    y += 86.0;
+
+    // The next hours, three at a time.
+    stage(g, v, 1);
+    let later: Vec<_> = k.hours.iter().filter(|h| h.time > v.unix).step_by(3).take(6).collect();
+    let cw = w / later.len().max(1) as f32;
+    for (i, h) in later.into_iter().enumerate() {
+        let c = Rect::new(x + cw * i as f32, y, cw, 16.0);
+        g.text(&format!("{:02}:00", hour_there(h.time, k.offset)), Font::Small, c, v.pal.fg, 0.5, Align::Centre);
+        icon(g, v, h.code, h.day, c.centre().0, y + 30.0, 0.95, 1.0);
+        g.text(&degrees(h.temp, f), Font::Pill, Rect { y: y + 44.0, h: 18.0, ..c }, v.pal.fg, 0.95, Align::Centre);
+        if let Some(p) = h.wet.filter(|p| *p >= 10) {
+            g.text(&format!("{p}%"), Font::Small, Rect { y: y + 60.0, h: 14.0, ..c }, v.pal.fix(WATER), 0.95, Align::Centre);
+        }
+    }
+    y += 86.0;
+
+    stage(g, v, 2);
+    let days = &k.days[..k.days.len().min(6)];
+    let (min, max) = days.iter().fold((f32::MAX, f32::MIN), |m, d| (m.0.min(d.low), m.1.max(d.high)));
+    let span = (max - min).max(1.0);
+    for (i, d) in days.iter().enumerate() {
+        let row = Rect::new(x, y, w, FORECAST_H);
+        let n = ((d.time + k.offset).div_euclid(86_400) + 3).rem_euclid(7) as usize; // 1 January 1970 was a Thursday.
+        let name = if i == 0 { "Today" } else { v.st.calendar.names.get(n).map_or("", |s| s) };
+        g.text(name, Font::Body, Rect { w: 60.0, ..row }, v.pal.fg, if i == 0 { 1.0 } else { 0.8 }, Align::Left);
+        icon(g, v, d.code, true, x + 84.0, row.centre().1, 0.85, 1.0);
+        g.text(&degrees(d.low, f), Font::Small, Rect::new(x + 108.0, y, 36.0, FORECAST_H), v.pal.fg, 0.6, Align::Right);
+        let bar = Rect::new(x + 156.0, row.centre().1 - 2.0, w - 156.0 - 46.0, 4.0);
+        g.fill(bar, 2.0, v.pal.fg, 0.12);
+        let (a, z) = ((d.low - min) / span, (d.high - min) / span);
+        g.fill(Rect { x: bar.x + bar.w * a, w: (bar.w * (z - a)).max(4.0), ..bar }, 2.0, v.pal.accent, 0.95);
+        g.text(&degrees(d.high, f), Font::Small, Rect::new(x + w - 38.0, y, 38.0, FORECAST_H), v.pal.fg, 0.95, Align::Right);
+        y += FORECAST_H;
+    }
+    let b = Rect::new(x, y + 10.0, 180.0, 18.0);
+    g.text("Weather data by Open-Meteo.com", Font::Small, b, v.pal.fg, if hot(v, b) { 0.8 } else { 0.4 }, Align::Left);
+    hits.push(Hit { r: b, act: Act::Link(SOURCE), swipe: None });
+}
+
+pub fn devices(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
+    let r = v.r;
+    let (x, w) = (r.x + PAD, r.w - 2.0 * PAD);
+    heading(g, v, "Devices", 180.0, hits);
+    g.text("On the island", Font::Small, Rect::new(x + w - 110.0, r.y + 16.0, 110.0, 22.0), v.pal.fg, 0.5, Align::Right);
+    let (full, seen) = devices_height(v.st);
+    let port = Rect::new(r.x, r.y + 50.0, r.w, seen);
+    hits.push(Hit { r: port, act: Act::Nothing, swipe: None });
+    let list = listed(v.st);
+    if list.is_empty() {
+        let s = if v.cfg.devices { "Nothing with a battery is connected." } else { "Reading wireless devices is switched off in the menu." };
+        return g.text(s, Font::Body, Rect::new(x, port.y, w, 40.0), v.pal.fg, 0.6, Align::Left);
+    }
+    g.clip_rect(port, |g| {
+        for (i, d) in list.into_iter().enumerate() {
+            let row = Rect::new(x, port.y - v.scroll + i as f32 * DEVICE_H, w, DEVICE_H);
+            if row.y + row.h <= port.y || row.y >= port.y + port.h {
+                continue;
+            }
+            let mut mine = Vec::new();
+            let b = Rect::new(row.x - 8.0, row.y + 1.0, row.w + 16.0 - 52.0, row.h - 2.0);
+            if d.brand.is_some() && d.link != Link::Off {
+                g.fill(b, 15.0, v.pal.fg, if hot(v, b) { 0.13 } else { 0.05 });
+                mine.push(Hit { r: b, act: Act::Headset(d.id.clone()), swipe: None });
+            }
+            let cy = row.centre().1;
+            device_ring(g, v, d, x + 18.0, cy, 17.0, g.fade);
+            let on = d.link != Link::Off;
+            let t = Rect::new(x + 48.0, cy - 18.0, w - 48.0 - 112.0, 18.0);
+            g.text(&d.name, Font::Title, t, v.pal.fg, if on { 0.96 } else { 0.5 }, Align::Left);
+            let s = match d.link {
+                Link::Off => "Not connected",
+                Link::Asleep => "Asleep",
+                Link::On if d.charging => "Charging",
+                Link::On if d.battery.is_none() => "Connected, shares no level",
+                Link::On if v.st.pc.as_ref().is_some_and(|p| p.id == d.id) => "On battery",
+                Link::On => "Connected",
+            };
+            // Sides and case, where they are known.
+            let parts: Vec<String> = d.parts.parts().iter().map(|(n, p)| format!("{n} {}%", p.level)).collect();
+            g.text(&if parts.is_empty() || !on { s.to_string() } else { parts.join(" · ") }, Font::Small, Rect { y: cy + 1.0, h: 16.0, ..t }, v.pal.fg, 0.55, Align::Left);
+            if let Some(p) = d.battery {
+                g.text(&format!("{p}%"), Font::Title, Rect::new(x + w - 106.0, row.y, 46.0, row.h), level_colour(v, d), if on { 1.0 } else { 0.45 }, Align::Right);
+                let b = Rect::new(x + w - 48.0, row.y, 48.0, row.h);
+                switch(g, v, x + w - 40.0, cy, !v.cfg.hidden_devices.contains(&d.id));
+                mine.push(Hit { r: b, act: Act::OnIsland(d.id.clone()), swipe: None });
+            }
+            hits.extend(in_view(mine, port));
+        }
+    });
+    scrollbar(g, v, port, full);
+}
+
+/// The weather in about 18 units at `k` 1.
+#[allow(clippy::too_many_arguments)]
+pub fn icon(g: &Gfx, v: &View, code: u8, day: bool, x: f32, y: f32, k: f32, a: f32) {
+    let sun = v.pal.fix(SUN);
+    let cloud = v.pal.fg.mix(v.pal.bg, 0.12);
+    let water = v.pal.fix(WATER);
+    let orb = |x: f32, y: f32, k: f32| if day { shining(g, x, y, k, sun, a) } else { moon(g, x, y, k, sun, a) };
+    let line = |dx: f32, dy: f32, ex: f32, ey: f32, w: f32, c: Rgb| g.line(&[(x + dx * k, y + dy * k), (x + ex * k, y + ey * k)], w * k, c, a);
+    match sky(code) {
+        Sky::Clear => orb(x, y, k),
+        Sky::Fair => {
+            orb(x + 3.2 * k, y - 3.2 * k, 0.72 * k);
+            puff(g, x - 0.8 * k, y + 1.8 * k, 0.8 * k, cloud, a);
+        }
+        Sky::Cloud => puff(g, x, y, k, cloud, a),
+        Sky::Fog => {
+            puff(g, x, y - 2.6 * k, 0.78 * k, cloud, a);
+            line(-6.5, 4.6, 6.5, 4.6, 1.5, cloud);
+            line(-4.0, 7.6, 4.0, 7.6, 1.5, cloud);
+        }
+        s => {
+            puff(g, x, y - 2.4 * k, 0.84 * k, cloud, a);
+            match s {
+                Sky::Snow => {
+                    for (dx, dy) in [(-4.0, 5.2), (0.2, 7.6), (4.4, 5.2)] {
+                        g.dot(x + dx * k, y + dy * k, 1.15 * k, water, a);
+                    }
+                }
+                Sky::Storm => g.poly(&[(x + 1.6 * k, y + 1.4 * k), (x - 2.4 * k, y + 6.0 * k), (x - 0.1 * k, y + 6.0 * k), (x - 1.4 * k, y + 9.4 * k), (x + 2.8 * k, y + 4.6 * k), (x + 0.5 * k, y + 4.6 * k)], sun, a),
+                Sky::Drizzle => {
+                    line(-2.6, 5.0, -3.2, 6.8, 1.4, water);
+                    line(2.6, 5.0, 2.0, 6.8, 1.4, water);
+                }
+                _ => {
+                    for dx in [-3.8, 0.4, 4.6] {
+                        line(dx, 4.6, dx - 1.4, 8.2, 1.5, water);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn shining(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
+    g.dot(x, y, 4.1 * k, c, a);
+    for i in 0..8 {
+        let (s, t) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+        g.line(&[(x + 6.4 * k * t, y + 6.4 * k * s), (x + 8.3 * k * t, y + 8.3 * k * s)], 1.5 * k, c, a);
+    }
+}
+
+/// A disc with a smaller disc taken out of its upper right.
+fn moon(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
+    use std::f32::consts::{PI, TAU};
+    let (big, small, way, far) = (6.6f32, 5.6f32, -0.6f32, 3.6f32);
+    let out = ((far * far + big * big - small * small) / (2.0 * far * big)).acos();
+    let inn = ((far * far + small * small - big * big) / (2.0 * far * small)).acos();
+    let n = 24;
+    let mut p = Vec::with_capacity(2 * n + 2);
+    for i in 0..=n {
+        let q = way + out + (TAU - 2.0 * out) * i as f32 / n as f32;
+        p.push((x + k * big * q.cos(), y + k * big * q.sin()));
+    }
+    let (ox, oy) = (x + k * far * way.cos(), y + k * far * way.sin());
+    for i in 0..=n {
+        let q = way + PI + inn - 2.0 * inn * i as f32 / n as f32;
+        p.push((ox + k * small * q.cos(), oy + k * small * q.sin()));
+    }
+    g.area(&p, c, a);
+}
+
+/// A cloud: the outline of three discs on a flat base.
+fn puff(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
+    const DISCS: [(f32, f32, f32); 3] = [(-4.6, 1.8, 3.7), (0.0, -1.4, 5.0), (5.0, 1.5, 4.0)];
+    let (left, right, n) = (-8.3f32, 9.0f32, 40);
+    let mut top = Vec::with_capacity(n + 1);
+    let mut base = Vec::with_capacity(n + 1);
+    for i in 0..=n {
+        // Closer together at the ends, where the outline is steep.
+        let t = 0.5 - 0.5 * (std::f32::consts::PI * i as f32 / n as f32).cos();
+        let dx = left + (right - left) * t;
+        let edge = |d: &(f32, f32, f32)| (d.2 * d.2 - (dx - d.0).powi(2)).max(0.0).sqrt();
+        let up = DISCS.iter().filter(|d| (dx - d.0).abs() <= d.2).map(|d| d.1 - edge(d)).fold(5.5f32, f32::min);
+        let down = if dx < DISCS[0].0 { DISCS[0].1 + edge(&DISCS[0]) } else if dx > DISCS[2].0 { DISCS[2].1 + edge(&DISCS[2]) } else { 5.5 };
+        top.push((x + dx * k, y + up.min(down) * k));
+        base.push((x + dx * k, y + down * k));
+    }
+    top.extend(base.into_iter().rev());
+    g.area(&top, c, a);
+}

@@ -1,4 +1,5 @@
 use super::rank::Habits;
+use super::weather::Place;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fs, io, path::Path};
 
@@ -28,12 +29,24 @@ pub struct Config {
     /// Solid background. Off: the lower edge fades to glass.
     pub true_black: bool,
     pub pixel_shift: bool,
-    /// Date beside the time on the closed island.
+    /// What the closed island shows while nothing is going on, with `date`, `weather` and
+    /// `island_batteries`.
+    pub time: bool,
     pub date: bool,
+    /// Off also stops asking for it.
+    pub weather: bool,
+    /// None is wherever Windows says this PC is.
+    pub place: Option<Place>,
+    /// None follows the region Windows is set to.
+    pub fahrenheit: Option<bool>,
+    /// Resting the pointer on the island opens it.
+    pub hover: bool,
     pub idle: IdleMode,
     pub sound: bool,
     pub volume: bool,
-    pub hide_fullscreen: bool,
+    /// Get out of the way of full-screen apps. Up to 1.0.1 this was `hide_fullscreen`, which was on
+    /// for everyone, so its saved value says nothing about what the user wants.
+    pub minimise_fullscreen: bool,
     /// Light around the played part of the media bar.
     pub glow: bool,
     /// Read the batteries of wireless devices.
@@ -45,7 +58,7 @@ pub struct Config {
     pub connect_alerts: bool,
     /// Percentage for the low battery warning. 0 is off.
     pub low_battery: u8,
-    /// Fetch and install new versions. Off: no connections at all.
+    /// Fetch and install new versions. Off: only when asked.
     pub auto_update: bool,
     /// A version that did not run here, so it is not tried again.
     pub failed_update: String,
@@ -63,11 +76,16 @@ impl Default for Config {
             mono: false,
             true_black: true,
             pixel_shift: true,
+            time: true,
             date: true,
+            weather: true,
+            place: None,
+            fahrenheit: None,
+            hover: true,
             idle: IdleMode::Dim,
             sound: true,
             volume: true,
-            hide_fullscreen: true,
+            minimise_fullscreen: false,
             glow: true,
             devices: true,
             island_batteries: true,
@@ -118,9 +136,9 @@ mod tests {
         assert_eq!(Config::load(&p), c);
         fs::write(&p, "{ broken").unwrap();
         assert_eq!(Config::load(&p), Config::default());
-        fs::write(&p, r#"{"notch":true,"scale_percent":9000}"#).unwrap();
+        fs::write(&p, r#"{"notch":true,"scale_percent":9000,"hide_fullscreen":true}"#).unwrap();
         let c = Config::load(&p);
-        assert!(c.look == Look::Black && !c.mono && c.notch && c.date && c.sound && c.glow && c.devices && c.island_batteries && c.auto_update && c.low_battery == 20 && c.scale_percent == 150);
+        assert!(!c.minimise_fullscreen && c.look == Look::Black && !c.mono && c.notch && c.time && c.date && c.weather && c.hover && c.place.is_none() && c.sound && c.glow && c.devices && c.island_batteries && c.auto_update && c.low_battery == 20 && c.scale_percent == 150);
         fs::remove_dir_all(dir).unwrap();
     }
 }

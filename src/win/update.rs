@@ -216,7 +216,7 @@ pub fn probe() -> String {
 
 /// Fetches an address. None when there is nothing there. Uses the proxy Windows is set to, and
 /// if that leads nowhere tries without, since old proxy settings often stay behind.
-fn get(url: &str, max: usize) -> Res<Option<Vec<u8>>> {
+pub(super) fn get(url: &str, max: usize) -> Res<Option<Vec<u8>>> {
     fetch(url, max, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY).or_else(|a| {
         fetch(url, max, WINHTTP_ACCESS_TYPE_NO_PROXY).map_err(|b| {
             let hint = if b.contains("0x80072EFD") { ". A firewall or security program may be blocking FlowIsland" } else { "" };
@@ -252,7 +252,7 @@ fn fetch(url: &str, max: usize, access: WINHTTP_ACCESS_TYPE) -> Res<Option<Vec<u
         match status {
             200 => {}
             404 => return Ok(None),
-            _ => return Err(format!("GitHub answered {status}")),
+            _ => return Err(format!("the server answered {status}")),
         }
         let mut out = Vec::new();
         let mut buf = vec![0u8; 64 << 10];

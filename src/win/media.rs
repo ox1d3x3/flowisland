@@ -118,7 +118,7 @@ fn read(s: &Session, art: &mut (String, Option<Arc<Image>>)) -> Result<Media> {
     }
     let key = format!("{}\n{}", m.title, m.artist);
     if art.0 != key || art.1.is_none() {
-        *art = (key, p.Thumbnail().and_then(|t| load_image(&t, 160)).ok());
+        *art = (key, p.Thumbnail().and_then(|t| load_image(&t, 400)).ok());
     }
     m.art = art.1.clone();
     Ok(m)

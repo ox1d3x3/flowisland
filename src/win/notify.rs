@@ -142,7 +142,7 @@ impl Worker {
                 raw.icon = self
                     .icons
                     .entry(raw.app_id.clone())
-                    .or_insert_with(|| d.GetLogo(Size { Width: 96.0, Height: 96.0 }).and_then(|l| load_image(&l.cast()?, 96)).ok())
+                    .or_insert_with(|| d.GetLogo(Size { Width: 200.0, Height: 200.0 }).and_then(|l| load_image(&l.cast()?, 200)).ok())
                     .clone();
             }
         }

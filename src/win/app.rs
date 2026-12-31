@@ -1,26 +1,31 @@
 //! The window, input, timing and settings menu. Runs on one thread.
 use super::gfx::{Gfx, Rect};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{audio, devices, media, notify, now, shell, system, unix, update, Msg, Ui, WM_WAKE};
+use super::{ask, audio, devices, headset, media, notify, now, pages, shell, system, unix, update, weather, Msg, Ui, WM_WAKE};
 use crate::core::audio::{Audio, Channel, Level};
+use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look};
 use crate::core::device::{Class, Device, Event, Link};
+use crate::core::headset::{Brand, Choice, Power, Powers, State, Status, Switch, Topic};
+use crate::core::pace::Pace;
 use crate::core::rank::Kind;
 use crate::core::spring::Spring;
 use crate::core::state::{DeviceNews, Hud, Island, Media, Mode, Page, Raw};
 use crate::core::theme::{dominant, Palette, Rgb, DEFAULT_ACCENT};
 use crate::core::update::{UpdateNews, RELEASES};
+use crate::core::weather::{Day, Hour, Weather};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use windows::core::{w, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, ENUM_DATE_FORMATS_FLAGS, TIME_NOSECONDS};
+use windows::Win32::Globalization::*;
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT, SND_SYSTEM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::*;
@@ -30,12 +35,13 @@ use windows::UI::ViewManagement::{UIColorType, UISettings};
 
 const WM_TRAY: u32 = WM_APP + 2;
 const TICK: usize = 1;
-const BARS: usize = 2;
 const DEADLINE: usize = 3;
 /// Seconds without activity before the idle pill dims or hides.
 const IDLE_AFTER: f64 = 20.0;
 /// Seconds after the pointer leaves before the panel closes.
 const CLOSE_AFTER: f64 = 0.7;
+/// Seconds the pointer rests on the island before that opens it.
+const REST: f64 = 0.22;
 /// How long the previous picture takes to fade once the island changes.
 const GHOST: f32 = 0.16;
 /// Seconds of quiet before a ready update may restart the app.
@@ -54,7 +60,6 @@ enum Ev {
     Middle,
     Menu,
     Tick,
-    Bars,
     Deadline,
     Display,
     Wake,
@@ -87,7 +92,7 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_MOUSEWHEEL => push(Ev::Wheel((wp.0 >> 16 & 0xffff) as i16 as f32 / 120.0, wp.0 & 4 != 0)),
         WM_MBUTTONUP => push(Ev::Middle),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-        WM_TIMER => push(match wp.0 { TICK => Ev::Tick, BARS => Ev::Bars, _ => Ev::Deadline }),
+        WM_TIMER => push(if wp.0 == TICK { Ev::Tick } else { Ev::Deadline }),
         WM_TRAY if matches!(lp.0 as u32, WM_RBUTTONUP | WM_LBUTTONUP | WM_CONTEXTMENU) => push(Ev::Menu),
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => push(Ev::Display),
         WM_DWMCOLORIZATIONCOLORCHANGED => push(Ev::Colour),
@@ -133,7 +138,9 @@ struct App {
     media: Option<Sender<media::Cmd>>,
     audio: Option<Sender<audio::Cmd>>,
     devices: Option<Sender<devices::Cmd>>,
+    headset: Option<Sender<headset::Cmd>>,
     updates: Option<Sender<update::Cmd>>,
+    weather: Option<Sender<weather::Cmd>>,
     /// The newest version, once found, and what can be done about it.
     update: Option<UpdateNews>,
     leave: Leave,
@@ -173,6 +180,10 @@ struct App {
     system_accent: Rgb,
     pointer: Option<(f32, f32)>,
     left_at: f64,
+    /// Since when the pointer rests on the closed island. None once that has had its effect.
+    rests: Option<f64>,
+    /// Windows is set to a region that uses °F.
+    fahrenheit: bool,
     active_at: f64,
     press: Option<Press>,
     clock: String,
@@ -189,7 +200,13 @@ struct App {
     shown: bool,
     dirty: bool,
     tick_ms: u32,
+    /// Bars that dance to the music are on show.
     bars_on: bool,
+    /// Where the window is, and the part of it that takes the mouse.
+    place: (i32, i32, i32, i32),
+    region: (i32, i32, i32, i32),
+    pace: Pace,
+    hz: f64,
     demo: bool,
 }
 
@@ -209,6 +226,29 @@ fn time_strings() -> (String, String) {
     }
 }
 
+/// Date words in the user's language.
+fn date_words(d: Date, format: PCWSTR) -> String {
+    let mut b = [0u16; 120];
+    let t = SYSTEMTIME { wYear: d.year.clamp(1601, 9999) as u16, wMonth: d.month as u16, wDay: d.day as u16, ..Default::default() };
+    let n = unsafe { GetDateFormatEx(PCWSTR::null(), if format.is_null() { DATE_LONGDATE } else { ENUM_DATE_FORMATS_FLAGS(0) }, Some(&t), format, Some(&mut b), PCWSTR::null()) }.max(1) as usize;
+    String::from_utf16_lossy(&b[..n - 1])
+}
+
+fn locale_number(what: u32) -> u32 {
+    let mut n = 0u32;
+    // Windows writes a number instead of text when asked to; the size counts in letters.
+    let b = unsafe { std::slice::from_raw_parts_mut(&mut n as *mut u32 as *mut u16, 2) };
+    unsafe { GetLocaleInfoEx(PCWSTR::null(), what | LOCALE_RETURN_NUMBER, Some(b)) };
+    n
+}
+
+/// Of the regions with US measures, only these also use °F.
+fn uses_fahrenheit() -> bool {
+    let mut b = [0u16; 16];
+    let n = unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_SISO3166CTRYNAME, Some(&mut b)) }.max(1) as usize;
+    ["US", "BS", "BZ", "KY", "PW", "LR", "FM", "MH"].contains(&String::from_utf16_lossy(&b[..n - 1]).as_str())
+}
+
 /// Primary screen, its area and scale.
 fn primary() -> (HMONITOR, RECT, f32) {
     unsafe {
@@ -221,10 +261,26 @@ fn primary() -> (HMONITOR, RECT, f32) {
     }
 }
 
+/// How often this monitor shows a new picture, in Hz.
+fn refresh_rate(m: HMONITOR) -> f64 {
+    unsafe {
+        let mut i = MONITORINFOEXW::default();
+        i.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        let mut d = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+        let known = GetMonitorInfoW(m, &mut i as *mut _ as *mut MONITORINFO).as_bool() && EnumDisplaySettingsW(PCWSTR(i.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut d).as_bool();
+        if known { d.dmDisplayFrequency as f64 } else { 0.0 }
+    }
+}
+
+/// Smallest area holding both.
+fn around(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    Rect::new(x, y, (a.x + a.w).max(b.x + b.w) - x, (a.y + a.h).max(b.y + b.h) - y)
+}
+
 impl App {
-    fn new(hwnd: HWND, rx: Receiver<Msg>, cfg: Config, path: PathBuf, demo: bool) -> Result<Self> {
-        let (monitor, screen, dpi) = primary();
-        let g = Gfx::new(CANVAS_W, CANVAS_H, dpi * cfg.scale_percent as f32 / 100.0)?;
+    fn new(hwnd: HWND, g: Gfx, rx: Receiver<Msg>, cfg: Config, path: PathBuf, demo: bool) -> Result<Self> {
+        let (monitor, screen, _) = primary();
         let (clock, date) = time_strings();
         let accent = system_accent();
         let mut st = Island::default();
@@ -232,21 +288,23 @@ impl App {
         st.tick(0.0, false);
         let top = if cfg.notch { 0.0 } else { 8.0 };
         Ok(Self {
-            hwnd, g, st, path, save: false, rx, notify: None, media: None, audio: None, devices: None, updates: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, save: false, rx, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
             tone: Spring::new((cfg.look == Look::White || (cfg.look == Look::Windows && shell::windows_is_light())) as u8 as f32, 0.45, 0.0),
             vol: Spring::new(0.0, 0.22, 0.0), beat: f32::NAN, peak: Default::default(), metering: false, ghost: (0.0, Rect::default()), side: 0.0, turned: 0.0, animate: shell::animations(),
-            windows_light: shell::windows_is_light(), sliding: None, mode: Mode::Idle, page: Page::Home, accent, accent_to: accent, system_accent: accent, pointer: None, left_at: 0.0,
+            windows_light: shell::windows_is_light(), sliding: None, mode: Mode::Idle, page: Page::Home, accent, accent_to: accent, system_accent: accent, pointer: None, left_at: 0.0, rests: None, fahrenheit: uses_fahrenheit(),
             active_at: now(), press: None, clock, date, battery: system::battery(), output: None, volume: None, full: false, foreground: 0,
-            shift: (0, 0), shift_at: now(), shown: false, dirty: true, tick_ms: 0, bars_on: false, demo, cfg,
+            shift: (0, 0), shift_at: now(), shown: false, dirty: true, tick_ms: 0, bars_on: false, place: Default::default(), region: Default::default(), pace: Pace::new(refresh_rate(monitor)), hz: refresh_rate(monitor), demo, cfg,
         })
     }
 
     fn rect(&self) -> Rect {
         let w = self.w.pos.clamp(20.0, CANVAS_W - 20.0);
-        Rect::new((CANVAS_W - w) / 2.0, self.top.pos.max(0.0), w, self.h.pos.clamp(20.0, CANVAS_H - 12.0))
+        // Only while minimising may it leave through the top edge.
+        let top = if self.full || self.top.pos < -3.0 { self.top.pos } else { self.top.pos.max(0.0) };
+        Rect::new((CANVAS_W - w) / 2.0, top, w, self.h.pos.clamp(20.0, CANVAS_H - 12.0))
     }
 
     fn hit(&self, p: (f32, f32)) -> Option<&Hit> {
@@ -268,6 +326,9 @@ impl App {
                         let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
                         let _ = TrackMouseEvent(&mut t);
                     }
+                }
+                if self.pointer.is_none() {
+                    self.rests = Some(now());
                 }
                 self.pointer = Some(p);
                 // Reaching for the small volume message opens the full card.
@@ -292,10 +353,12 @@ impl App {
             }
             Ev::Leave => {
                 self.pointer = None;
+                self.rests = None;
                 self.left_at = now();
                 self.wake_up();
             }
             Ev::Down(x, y) => {
+                self.rests = None; // Whoever clicks has decided.
                 let p = (x / s, y / s);
                 let h = self.hit(p).map(|h| (h.act.clone(), h.swipe.clone()));
                 let (act, swipe) = h.map_or((None, None), |h| (Some(h.0), h.1));
@@ -328,7 +391,13 @@ impl App {
                 }
             }
             Ev::Wheel(d, shift) => {
-                if !self.st.expanded && shift {
+                self.rests = None;
+                // An open panel with nothing to scroll leaves the wheel to the volume too.
+                if self.st.expanded && self.st.page == Page::Home && self.most_scroll() <= 0.0 {
+                    let at = self.st.audio.out.map_or(0.5, |l| l.at);
+                    self.set_level(Channel::Out, at + d * 0.02);
+                    self.wake_up();
+                } else if !self.st.expanded && shift {
                     self.turned += d;
                     if self.turned.abs() >= 1.0 {
                         let next = self.st.audio.step_output(-self.turned.signum() as i32).map(|e| e.id.clone());
@@ -364,13 +433,17 @@ impl App {
             }
             Ev::Menu => self.menu(),
             Ev::Tick => self.tick(),
-            Ev::Bars | Ev::Deadline => self.dirty = true,
+            Ev::Deadline => self.dirty = true,
             Ev::Display => self.display(),
             Ev::Colour => {
                 self.system_accent = system_accent();
                 self.dirty = true;
             }
-            Ev::Hardware | Ev::Woke => self.look_for_devices(),
+            Ev::Hardware => self.look_for_devices(),
+            Ev::Woke => {
+                self.look_for_devices();
+                self.ask_weather(weather::Cmd::Fresh);
+            }
             Ev::Taskbar => shell::tray(self.hwnd, WM_TRAY, true),
             Ev::Wake => {
                 while let Ok(m) = self.rx.try_recv() {
@@ -448,6 +521,40 @@ impl App {
                 let list = if self.cfg.devices { list } else { vec![] };
                 self.device_news(list, t);
             }
+            Msg::Weather(n) => {
+                use weather::News;
+                self.st.no_weather = None;
+                match n {
+                    News::Now(w) => self.st.weather = Some(w),
+                    News::Place(p) => {
+                        self.cfg.place = Some(p);
+                        self.save = true;
+                        self.st.weather = None;
+                    }
+                    News::NoSuchPlace(name) => {
+                        shell::log(&format!("weather: no place called {name:?}"));
+                        self.st.weather = None;
+                        self.st.no_weather = Some("There is no town by that name. Try the nearest larger one, or its English name.");
+                    }
+                    News::NoLocation => {
+                        self.st.weather = None;
+                        self.st.no_weather = Some("Windows isn't sharing where this PC is. Choose a town to see its weather.");
+                    }
+                    // An older answer is better than none.
+                    News::Failed => self.st.no_weather = Some("The weather service can't be reached. FlowIsland will try again."),
+                }
+            }
+            Msg::Headset(id, status) => {
+                if let (Status::Ready(s), Some(d)) = (&status, self.st.devices.list.iter_mut().find(|d| d.id == id)) {
+                    if let Some(w) = s.power.worn() {
+                        (d.battery, d.charging, d.parts) = (Some(w.level), w.charging, s.power);
+                    }
+                }
+                if let Some(h) = self.st.headset.as_mut().filter(|h| h.0 == id) {
+                    h.1 = status;
+                    self.clamp_scroll();
+                }
+            }
             Msg::Update { news, asked } => {
                 if matches!(news, UpdateNews::Ready(_) | UpdateNews::Out(_)) {
                     self.update = Some(news.clone());
@@ -476,6 +583,42 @@ impl App {
         if let Some(t) = &self.audio {
             let _ = t.send(c);
         }
+    }
+
+    fn ask_weather(&self, c: weather::Cmd) {
+        if let Some(t) = &self.weather {
+            let _ = t.send(c);
+        }
+    }
+
+    fn choose_place(&mut self) {
+        let old = self.cfg.place.as_ref().map_or("", |p| &p.name).to_string();
+        if let Some(name) = ask::line("Weather", "Town or city:", &old) {
+            self.st.no_weather = None;
+            self.st.weather = None;
+            self.ask_weather(weather::Cmd::Find(name));
+            self.cfg.weather = true;
+            self.open(Page::Weather);
+        }
+    }
+
+    /// Brings the calendar up to date, or moves it.
+    fn turn_calendar(&mut self, away: i32) {
+        let t = unsafe { GetLocalTime() };
+        let c = &mut self.st.calendar;
+        let today = Date { year: t.wYear as i32, month: t.wMonth as u32, day: t.wDay as u32 };
+        let away = away.clamp(-2400, 2400);
+        if c.today == today && c.away == away && !c.names.is_empty() {
+            return;
+        }
+        (c.today, c.away) = (today, away);
+        c.first = locale_number(LOCALE_IFIRSTDAYOFWEEK).min(6);
+        c.long = date_words(today, PCWSTR::null());
+        let (year, month) = c.month();
+        c.title = date_words(Date { year, month, day: 1 }, w!("MMMM yyyy"));
+        // The first of June 2026 was a Monday.
+        c.names = (1..=7).map(|day| date_words(Date { year: 2026, month: 6, day }, w!("ddd"))).collect();
+        self.dirty = true;
     }
 
     fn look_for_devices(&self) {
@@ -600,7 +743,24 @@ impl App {
                 self.sound(audio::Cmd::Use(id));
             }
             Act::Page(p) => self.go(p),
-            Act::OpenSound => self.open_sound(),
+            Act::Show(p) => self.open(p),
+            Act::Month(0) => self.turn_calendar(0),
+            Act::Month(n) => self.turn_calendar(self.st.calendar.away + n),
+            Act::ChoosePlace => self.choose_place(),
+            Act::Link(u) => shell::open(u.into()),
+            Act::OnIsland(id) => {
+                if !self.cfg.hidden_devices.remove(&id) {
+                    self.cfg.hidden_devices.insert(id);
+                }
+                self.save = true;
+            }
+            Act::Headset(id) => self.open_headset(id),
+            Act::Wish(s) => {
+                if let Some((_, Status::Ready(state))) = &mut self.st.headset {
+                    state.expect(s); // Shown at once. The headset confirms or corrects it.
+                }
+                self.tell_headset(headset::Cmd::Set(s));
+            }
             Act::Timer(m) => {
                 self.st.timer_len = m as f64 * 60.0;
                 self.st.timer_end = Some(t + self.st.timer_len);
@@ -622,15 +782,36 @@ impl App {
         self.wake_up();
     }
 
-    fn open_sound(&mut self) {
+    fn tell_headset(&self, c: headset::Cmd) {
+        if let Some(t) = &self.headset {
+            let _ = t.send(c);
+        }
+    }
+
+    fn open_headset(&mut self, id: String) {
+        let Some((name, brand)) = self.st.devices.present().find(|d| d.id == id).and_then(|d| Some((d.name.clone(), d.brand?))) else { return };
+        let status = if self.demo { Status::Ready(sample_headset()) } else { Status::Connecting };
+        // Coming straight back to it: keep what is known, since the connection is still there.
+        if !matches!(&self.st.headset, Some((old, Status::Ready(_))) if *old == id) {
+            self.st.headset = Some((id.clone(), status));
+        }
+        self.tell_headset(headset::Cmd::Open { id, name, brand });
+        self.open(Page::Headset);
+    }
+
+    fn open(&mut self, p: Page) {
         self.st.expanded = !self.st.welcome;
         self.st.close_volume();
-        self.go(Page::Sound);
+        self.go(p);
         self.left_at = now();
     }
 
     fn go(&mut self, p: Page) {
         self.st.page = p;
+        self.turn_calendar(0); // The weather page needs the names of the days, too.
+        if p == Page::Weather {
+            self.ask_weather(weather::Cmd::Fresh);
+        }
         self.scroll.snap(0.0);
     }
 
@@ -639,6 +820,7 @@ impl App {
         let s = time_strings();
         if (&s.0, &s.1) != (&self.clock, &self.date) {
             (self.clock, self.date) = s;
+            self.turn_calendar(self.st.calendar.away);
             self.dirty = true;
         }
         if !self.demo {
@@ -654,7 +836,7 @@ impl App {
                 self.dirty = true;
             }
         }
-        let full = self.cfg.hide_fullscreen && shell::fullscreen_on(self.hwnd, self.monitor);
+        let full = self.cfg.minimise_fullscreen && shell::fullscreen_on(self.hwnd, self.monitor);
         if full != self.full {
             self.full = full;
             self.st.expanded &= !full;
@@ -665,6 +847,15 @@ impl App {
         if f != self.foreground {
             self.foreground = f;
             unsafe { let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+        }
+        // Windows does not always tell when the island shrinks away from under the pointer.
+        if self.pointer.is_some() && self.press.is_none() && self.region != Default::default() {
+            let (mut p, mut r) = (POINT::default(), RECT::default());
+            let known = unsafe { GetCursorPos(&mut p).and_then(|_| GetWindowRect(self.hwnd, &mut r)).is_ok() };
+            let (x, y, a) = (p.x - r.left, p.y - r.top, self.region);
+            if known && (x < a.0 || y < a.1 || x >= a.2 || y >= a.3) {
+                self.on(Ev::Leave);
+            }
         }
         if self.cfg.pixel_shift && t - self.shift_at > 60.0 && self.pointer.is_none() {
             self.shift_at = t;
@@ -700,24 +891,37 @@ impl App {
         let scale = dpi * self.cfg.scale_percent as f32 / 100.0;
         (self.monitor, self.screen) = (m, r);
         if (scale - self.g.scale).abs() > 0.001 {
-            match Gfx::new(CANVAS_W, CANVAS_H, scale) {
-                Ok(g) => self.g = g,
-                Err(e) => shell::log(&format!("could not resize: {e}")),
+            if let Err(e) = self.g.resize(scale) {
+                shell::log(&format!("could not resize: {e}"));
             }
+            self.region = Default::default();
         }
+        self.hz = refresh_rate(m);
+        self.pace.refresh(self.hz);
         self.windows_light = shell::windows_is_light();
         self.animate = shell::animations();
         self.dirty = true;
     }
 
     fn clamp_scroll(&mut self) {
-        let max = if self.st.page == Page::Sound {
+        self.scroll.target = self.scroll.target.clamp(0.0, self.most_scroll());
+    }
+
+    fn most_scroll(&self) -> f32 {
+        if self.st.page == Page::Sound {
             let (all, seen) = view::sound_height(&self.st);
             all - seen
-        } else {
+        } else if self.st.page == Page::Headset {
+            let (all, seen) = view::headset_height(&self.st);
+            all - seen
+        } else if self.st.page == Page::Devices {
+            let (all, seen) = pages::devices_height(&self.st);
+            all - seen
+        } else if self.st.page == Page::Home {
             (self.rows.len() as f32 * 58.0 - view::list_height(self.rows.len())).max(0.0)
-        };
-        self.scroll.target = self.scroll.target.clamp(0.0, max);
+        } else {
+            0.0
+        }
     }
 
     /// Moves everything forward. Returns true while something is still moving.
@@ -729,6 +933,15 @@ impl App {
         }
         if self.st.expanded && !hold && t - self.left_at > CLOSE_AFTER {
             self.st.expanded = false;
+        }
+        // A resting pointer opens what it is on: the weather, a battery, or the whole panel.
+        if self.cfg.hover && !self.full && self.press.is_none() && self.rests.is_some_and(|r| t - r >= REST) {
+            self.rests = None;
+            if !self.st.expanded && matches!(self.mode, Mode::Idle | Mode::Activity) {
+                let page = self.pointer.and_then(|p| self.hit(p)).and_then(|h| if let Act::Show(p) = h.act { Some(p) } else { None });
+                self.st.open_group = None;
+                self.open(page.unwrap_or(Page::Home));
+            }
         }
         // A finished swipe removes the notification.
         if let Some(ids) = &self.sliding {
@@ -750,21 +963,27 @@ impl App {
         let mode = self.st.mode(t);
         let before = self.rect();
         let mut changed = mode != self.mode;
+        if self.st.page == Page::Headset && self.st.headset_device().is_none() {
+            self.go(Page::Home); // It was switched off or put away.
+        }
         let page = if mode == Mode::Expanded { self.st.page } else { Page::Home };
         if page != self.page {
+            if self.page == Page::Headset {
+                self.tell_headset(headset::Cmd::Close);
+            }
             self.page = page;
             // Pages slide past each other; opening and closing do not.
             self.side = match (changed, page) {
                 (true, _) => 0.0,
-                (_, Page::Sound) => 1.0,
-                _ => -1.0,
+                (_, Page::Home) => -1.0,
+                _ => 1.0,
             };
             changed = true;
             self.content.snap(0.0);
             self.sound(audio::Cmd::Watch(page == Page::Sound));
         }
         if changed {
-            self.g.remember(((before.y + before.h + 2.0) * self.g.scale) as i32);
+            self.g.remember(((before.y + before.h + 2.0).max(1.0) * self.g.scale) as i32);
             self.ghost = (1.0, before);
         }
         self.rows = if mode == Mode::Expanded { view::rows(&self.st.groups(&self.cfg.habits, unix())) } else { vec![] };
@@ -782,7 +1001,7 @@ impl App {
             self.mode = mode;
         }
         self.content.target = 1.0;
-        let (mut w, h) = view::measure(&self.g, &self.st, &self.cfg, mode, &self.rows, (&self.clock, &self.date), t);
+        let (mut w, h) = view::measure(&self.g, &self.st, &self.cfg, mode, &self.rows, (&self.clock, &self.date, self.fahrenheit()), t);
         if self.pointer.is_some() && matches!(mode, Mode::Idle | Mode::Activity | Mode::Hud) {
             w += 8.0;
         }
@@ -793,9 +1012,16 @@ impl App {
         } else {
             h
         };
+        self.top.target = if self.cfg.notch { 0.0 } else { 8.0 };
+        // Minimised: draws itself together and slips out through the top edge.
+        let (w, h) = if self.full {
+            self.top.target = -34.0;
+            (72.0, 24.0)
+        } else {
+            (w, h)
+        };
         self.w.target = w;
         self.h.target = h;
-        self.top.target = if self.cfg.notch { 0.0 } else { 8.0 };
         self.bubble.target = (mode == Mode::Activity && self.st.live_media(t) && self.st.timer_end.is_some()) as u8 as f32;
         self.light.target = self.pointer.is_some() as u8 as f32;
         let idle = mode == Mode::Idle && self.pointer.is_none() && t - self.active_at > IDLE_AFTER;
@@ -854,6 +1080,10 @@ impl App {
         moving
     }
 
+    fn fahrenheit(&self) -> bool {
+        self.cfg.fahrenheit.unwrap_or(self.fahrenheit)
+    }
+
     fn pick_accent(&self, mode: Mode, _t: f64) -> Rgb {
         if self.cfg.mono {
             return Rgb(0.88, 0.88, 0.9);
@@ -883,14 +1113,14 @@ impl App {
                 self.metering = bars;
                 self.sound(audio::Cmd::Meter(bars));
             }
-            if bars != self.bars_on {
-                self.bars_on = bars;
-                if bars { SetTimer(Some(self.hwnd), BARS, 50, None); } else { let _ = KillTimer(Some(self.hwnd), BARS); }
-            }
+            self.bars_on = bars;
             let mut next = if self.full { None } else { self.st.next_deadline(t) };
             if self.st.expanded && self.pointer.is_none() {
                 let c = self.left_at + CLOSE_AFTER;
                 next = Some(next.map_or(c, |n| n.min(c)));
+            }
+            if let Some(r) = self.rests.filter(|_| self.cfg.hover && matches!(mode, Mode::Idle | Mode::Activity)) {
+                next = Some(next.map_or(r + REST, |n| n.min(r + REST)));
             }
             match next {
                 Some(d) => { SetTimer(Some(self.hwnd), DEADLINE, (((d - t) * 1000.0) as i64 + 12).clamp(12, 3_600_000) as u32, None); }
@@ -911,7 +1141,7 @@ impl App {
             st: &self.st, cfg: &self.cfg, mode: self.mode, rows: &self.rows, r, bubble: self.bubble.pos, pal: Palette::new(self.accent, self.tone.pos),
             content: self.content.pos, ghost: (self.ghost.0 * self.ghost.0, self.ghost.1), side: self.side, vol: self.vol.pos, beat: self.beat, pointer: self.pointer, light: self.light.pos,
             swipe: self.sliding.as_ref().map(|i| (i[0], self.slide.pos)), scroll: self.scroll.pos,
-            now: now(), unix: unix(), clock: &self.clock, date: &self.date, battery: self.battery,
+            now: now(), unix: unix(), clock: &self.clock, date: &self.date, fahrenheit: self.fahrenheit(), battery: self.battery,
         };
         match self.g.frame(|g| view::draw(g, &v)).and_then(|h| h) {
             Ok(h) => self.hits = h,
@@ -924,10 +1154,44 @@ impl App {
         let s = self.g.scale;
         let x = (self.screen.left + self.screen.right) / 2 - self.g.px.0 / 2 + self.shift.0;
         let y = self.screen.top + if self.cfg.notch { 0 } else { self.shift.1 };
-        let rows = ((r.y + r.h + 4.0) * s).ceil() as i32;
-        let _ = self.g.present(self.hwnd, x, y, rows, (self.alpha.pos * 255.0).round().clamp(1.0, 255.0) as u8);
+        let rows = ((r.y + r.h + 4.0).max(1.0) * s).ceil() as i32;
+        if self.g.direct() {
+            self.settle_window(x, y, r);
+        }
+        if self.g.present(self.hwnd, x, y, rows, self.alpha.pos.clamp(0.004, 1.0)).is_err() {
+            self.dirty = true;
+        }
         if !std::mem::replace(&mut self.shown, true) {
             unsafe { let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE); }
+        }
+    }
+
+    /// Places the window, and gives the mouse only the part with the island on it. A new
+    /// region costs Windows some work, so while the island moves it covers the whole way.
+    fn settle_window(&mut self, x: i32, y: i32, r: Rect) {
+        let s = self.g.scale;
+        let place = (x, y, self.g.px.0, self.g.px.1);
+        if place != self.place {
+            self.place = place;
+            unsafe { let _ = SetWindowPos(self.hwnd, None, x, y, place.2, place.3, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW); }
+        }
+        let mut all = r;
+        if !self.g.still {
+            let (w, h) = (self.w.target * 1.08, self.h.target * 1.08);
+            all = around(all, Rect::new((CANVAS_W - w) / 2.0, self.top.target, w, h));
+        }
+        if self.bubble.pos > 0.02 || self.bubble.target > 0.0 {
+            all.w += all.h.min(44.0) + 20.0;
+        }
+        let side = if self.cfg.notch { 10.0 } else { 1.5 };
+        let px = |v: f32| (v * s).round() as i32;
+        let need = (px(all.x - side), px(all.y - 1.5), px(all.x + all.w + side), px(all.y + all.h + 1.5));
+        let has = self.region;
+        let holds = has.0 <= need.0 && has.1 <= need.1 && has.2 >= need.2 && has.3 >= need.3;
+        if if self.g.still { has != need } else { !holds } {
+            self.region = need;
+            // Windows owns the region from here on.
+            unsafe { SetWindowRgn(self.hwnd, Some(CreateRectRgn(need.0, need.1, need.2, need.3)), false); }
         }
     }
 
@@ -937,6 +1201,8 @@ impl App {
         let chips: Vec<(String, String)> = self.st.pc.iter().chain(&self.st.devices.list).filter(|d| d.battery.is_some()).take(40).map(|d| (d.id.clone(), d.name.replace('&', "&&"))).collect();
         // Connected, but nobody can say how full they are.
         let silent: Vec<String> = self.st.devices.present().filter(|d| d.battery.is_none()).take(20).map(|d| d.name.replace('&', "&&")).collect();
+        // Headsets whose settings can be changed.
+        let sets: Vec<(String, String)> = self.st.devices.present().filter(|d| d.brand.is_some()).take(10).map(|d| (d.id.clone(), d.name.replace('&', "&&"))).collect();
         let picked = unsafe {
             let Ok(m) = CreatePopupMenu() else { return };
             let item = |m: HMENU, id: usize, s: &str, on: bool| {
@@ -945,7 +1211,22 @@ impl App {
             let line = |m: HMENU| { let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null()); };
             item(m, 1, "Mac-style notch", c.notch);
             item(m, 4, "OLED pixel shift", c.pixel_shift);
-            item(m, 15, "Show the date", c.date);
+            item(m, 18, "Open on hover", c.hover);
+            if let Ok(sub) = CreatePopupMenu() {
+                item(sub, 16, "Time", c.time);
+                item(sub, 15, "Date", c.date);
+                item(sub, 17, "Weather", c.weather);
+                item(sub, 71, "Batteries", c.island_batteries);
+                let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, w!("Show on the island"));
+            }
+            if let Ok(sub) = CreatePopupMenu() {
+                item(sub, 90, &c.place.as_ref().map_or("Choose a town…".to_string(), |p| format!("Town: {}…", p.name.replace('&', "&&"))), false);
+                item(sub, 91, "Use this PC's location", c.place.is_none());
+                line(sub);
+                item(sub, 92, "Celsius", !self.fahrenheit());
+                item(sub, 93, "Fahrenheit", self.fahrenheit());
+                let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, w!("Weather"));
+            }
             let sizes: Vec<_> = SIZES.iter().map(|p| (format!("{p}%"), c.scale_percent == *p)).collect();
             let pick = |s: &str, on: bool| (s.to_string(), on);
             let groups = [
@@ -965,7 +1246,6 @@ impl App {
             line(m);
             if let Ok(sub) = CreatePopupMenu() {
                 item(sub, 70, "Read wireless devices", c.devices);
-                item(sub, 71, "Keep batteries on the island", c.island_batteries);
                 item(sub, 72, "Tell me when devices connect", c.connect_alerts);
                 item(sub, 73, "Warn when a battery is low", c.low_battery > 0);
                 if !chips.is_empty() || !silent.is_empty() {
@@ -981,11 +1261,14 @@ impl App {
                 let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, w!("Devices and batteries"));
             }
             item(m, 13, "Sound…", false);
+            for (i, (_, name)) in sets.iter().enumerate() {
+                item(m, 140 + i, &format!("{name}…"), false);
+            }
             line(m);
             item(m, 14, "Glow on the media bar", c.glow);
             item(m, 5, "Notification sound", c.sound);
             item(m, 6, "Show volume changes", c.volume);
-            item(m, 7, "Hide in full screen", c.hide_fullscreen);
+            item(m, 7, "Minimise in full screen", c.minimise_fullscreen);
             item(m, 8, "Start with Windows", shell::runs_at_startup());
             line(m);
             item(m, 9, "Turn off Windows pop-ups…", false);
@@ -1023,7 +1306,7 @@ impl App {
             4 => { c.pixel_shift ^= true; self.shift = (0, 0) }
             5 => c.sound ^= true,
             6 => c.volume ^= true,
-            7 => c.hide_fullscreen ^= true,
+            7 => c.minimise_fullscreen ^= true,
             8 => shell::set_startup(!shell::runs_at_startup()),
             9 => shell::open("ms-settings:notifications".into()),
             10 => self.test_notifications(),
@@ -1033,11 +1316,25 @@ impl App {
                 self.quit(how);
             }
             13 => {
-                self.open_sound();
+                self.open(Page::Sound);
                 return;
             }
             14 => c.glow ^= true,
             15 => c.date ^= true,
+            16 => c.time ^= true,
+            17 | 91 => {
+                if picked == 17 { c.weather ^= true } else { (c.weather, c.place) = (true, None) }
+                let want = weather::Cmd::Want(c.weather, c.place.clone());
+                self.ask_weather(want);
+                (self.st.weather, self.st.no_weather) = (None, None);
+            }
+            18 => c.hover ^= true,
+            90 => {
+                self.choose_place();
+                self.save = true;
+                return;
+            }
+            92 | 93 => c.fahrenheit = Some(picked == 93),
             70 => {
                 c.devices ^= true;
                 let on = c.devices;
@@ -1072,6 +1369,12 @@ impl App {
                         c.hidden_devices.insert(id.clone());
                     }
                 }
+            }
+            n @ 140..=149 => {
+                if let Some((id, _)) = sets.get(n as usize - 140) {
+                    self.open_headset(id.clone());
+                }
+                return;
             }
             20 => c.idle = IdleMode::Bright,
             21 => c.idle = IdleMode::Dim,
@@ -1133,16 +1436,47 @@ fn sample_media() -> Media {
 }
 
 fn this_pc(b: Option<(u8, bool)>) -> Option<Device> {
-    b.map(|(level, charging)| Device { id: "pc".into(), name: "This PC".into(), class: Class::Laptop, battery: Some(level), charging, link: Link::On })
+    b.map(|(level, charging)| Device { id: "pc".into(), name: "This PC".into(), class: Class::Laptop, battery: Some(level), charging, link: Link::On, ..Default::default() })
 }
 
 fn sample_devices() -> Vec<Device> {
-    let d = |id: &str, name: &str, class, battery, charging, link| Device { id: id.into(), name: name.into(), class, battery: Some(battery), charging, link };
+    let d = |id: &str, name: &str, class, battery, charging, link| Device { id: id.into(), name: name.into(), class, battery: Some(battery), charging, link, ..Default::default() };
     vec![
         d("a", "Arctis Nova 7", Class::Headset, 76, false, Link::On),
         d("b", "MX Master 3S", Class::Mouse, 14, false, Link::On),
         d("c", "Keychron K3", Class::Keyboard, 58, true, Link::On),
     ]
+}
+
+/// Earbuds with everything their page can show.
+fn sample_buds() -> Device {
+    let p = |l, c| Power::new(l, c);
+    let parts = Powers { left: p(84, false), right: p(79, false), case: p(62, true), whole: None };
+    Device { id: "e".into(), name: "Ear (2)".into(), class: Class::Earbuds, battery: Some(79), parts, link: Link::On, brand: Some(Brand::Nothing), charging: false }
+}
+
+fn sample_weather() -> Weather {
+    // 31 December 2026, 6:00 in the morning.
+    let t = 1_798_696_800;
+    let codes = [2u8, 3, 61, 63, 80, 0];
+    Weather {
+        place: "Sydney".into(), temp: 23.4, feels: 24.6, humidity: 64, wind: 17.0, code: 2, day: true, offset: 0,
+        hours: (0..19).map(|i| Hour { time: t + 3600 * i, temp: 23.0 + (i as f32 * 0.4).sin() * 5.0, code: codes[(i / 3) as usize % 6], day: !(14..=18).contains(&i), wet: Some((i * 5) as u8) }).collect(),
+        days: [(2u8, 19.0, 27.0), (61, 18.0, 23.0), (95, 17.0, 22.0), (3, 18.0, 25.0), (0, 20.0, 31.0), (45, 19.0, 26.0)].iter().enumerate().map(|(i, d)| Day { time: t + 86_400 * i as i64, code: d.0, low: d.1, high: d.2 }).collect(),
+    }
+}
+
+fn sample_headset() -> State {
+    let o = |topic, names: &[&'static str], now| Choice { topic, options: names.iter().enumerate().map(|(i, n)| (i as u8, (*n).into())).collect(), now };
+    State {
+        power: sample_buds().parts,
+        choices: vec![
+            o(Topic::Noise, &["Noise cancelling", "Transparency", "Off"], Some(0)),
+            o(Topic::Strength, &["High", "Mid", "Low", "Adaptive"], Some(3)),
+            o(Topic::Sound, &["Balanced", "More bass", "More treble", "Voice", "Custom"], Some(1)),
+        ],
+        switches: vec![(Switch::Wear, true), (Switch::LowDelay, false)],
+    }
 }
 
 fn sample_audio() -> Audio {
@@ -1162,7 +1496,8 @@ fn sample_audio() -> Audio {
     }
 }
 
-fn window(name: PCWSTR) -> Result<HWND> {
+/// `direct` windows have no picture of their own: the graphics card provides it.
+fn window(name: PCWSTR, direct: bool) -> Result<HWND> {
     unsafe {
         let inst: HINSTANCE = GetModuleHandleW(None)?.into();
         let c = WNDCLASSEXW {
@@ -1175,7 +1510,8 @@ fn window(name: PCWSTR) -> Result<HWND> {
         };
         RegisterClassExW(&c);
         TASKBAR.with(|t| *t.borrow_mut() = RegisterWindowMessageW(w!("TaskbarCreated")));
-        CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, name, w!("FlowIsland"), WS_POPUP, 0, 0, 1, 1, None, None, Some(inst), None)
+        let kind = if direct { WS_EX_NOREDIRECTIONBITMAP } else { WS_EX_LAYERED };
+        CreateWindowExW(kind | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, name, w!("FlowIsland"), WS_POPUP, 0, 0, 1, 1, None, None, Some(inst), None)
     }
 }
 
@@ -1202,23 +1538,37 @@ pub fn run() -> Result<()> {
     }
     let demo = args.iter().any(|a| a == "--demo");
     let path = shell::data_dir().join("settings.json");
-    let hwnd = window(w!("FlowIslandWindow"))?;
+    let cfg = Config::load(&path);
+    let scale = primary().2 * cfg.scale_percent as f32 / 100.0;
+    let mut g = Gfx::new(CANVAS_W, CANVAS_H, scale, !args.iter().any(|a| a == "--memory"))?;
+    let mut hwnd = window(w!("FlowIslandWindow"), g.direct())?;
+    if let Err(e) = g.attach(hwnd) {
+        shell::log(&format!("drawing through memory: {e}"));
+        unsafe { let _ = DestroyWindow(hwnd); }
+        g = Gfx::new(CANVAS_W, CANVAS_H, scale, false)?;
+        hwnd = window(w!("FlowIslandWindow"), false)?;
+    }
     let (tx, rx) = channel();
-    let mut app = App::new(hwnd, rx, Config::load(&path), path, demo)?;
+    let mut app = App::new(hwnd, g, rx, cfg, path, demo)?;
     let ui = Ui { tx, hwnd: hwnd.0 as isize };
     if demo {
         app.st.sync(vec![], &app.cfg.habits, now());
         app.st.set_media(Some(sample_media()), now());
         app.st.audio = sample_audio();
-        app.device_news(sample_devices(), now());
-        app.test_notifications();
+        app.device_news(sample_devices().into_iter().take(2).chain([sample_buds()]).collect(), now());
+        app.st.weather = Some(sample_weather());
+        if !args.iter().any(|a| a == "--calm") {
+            app.test_notifications();
+        }
     } else {
         app.notify = Some(notify::start(ui.clone()));
         app.media = Some(media::start(ui.clone()));
         let (sound, peak) = audio::start(ui.clone());
         (app.audio, app.peak) = (Some(sound), peak);
         app.devices = Some(devices::start(ui.clone(), app.cfg.devices));
+        app.weather = Some(weather::start(ui.clone(), app.cfg.weather, app.cfg.place.clone()));
         let from = args.iter().position(|a| a == "--update-from").and_then(|i| args.get(i + 1).cloned());
+        app.headset = Some(headset::start(ui.clone()));
         app.updates = Some(update::start(ui.clone(), app.cfg.auto_update, app.cfg.failed_update.clone(), from));
         if args.iter().any(|a| a == "--updated") {
             app.st.show_hud(Hud::Update(UpdateNews::Updated(update::VERSION.into())), now());
@@ -1263,17 +1613,25 @@ fn finish_update(app: &mut App, v: &str) {
 fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
     let mut m = MSG::default();
     let mut moving = true;
-    let mut last = now();
-    let mut frames = 0u64;
-    let mut work = 0.0;
+    app.pace.start(now());
+    let (mut frames, mut work) = (0u64, 0.0);
+    // How evenly motion was shown, for the log.
+    let (mut steady, mut late, mut since) = (0u64, 0u64, None);
     loop {
         if !moving && !app.dirty {
-            // Sleeps here, using no processor time, until something happens.
-            if !unsafe { GetMessageW(&mut m, None, 0, 0) }.as_bool() {
-                return Ok(());
+            if app.bars_on {
+                // Follows the music at about 60 pictures a second.
+                unsafe { MsgWaitForMultipleObjectsEx(None, 15, QS_ALLINPUT, MWMO_INPUTAVAILABLE); }
+                app.dirty = true;
+            } else {
+                // Sleeps here, using no processor time, until something happens.
+                if !unsafe { GetMessageW(&mut m, None, 0, 0) }.as_bool() {
+                    return Ok(());
+                }
+                unsafe { DispatchMessageW(&m) };
+                app.pace.start(now());
             }
-            unsafe { DispatchMessageW(&m) };
-            last = now() - 1.0 / 120.0;
+            since = None;
         }
         while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
             if m.message == WM_QUIT {
@@ -1285,7 +1643,10 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
             app.on(e);
         }
         if end.is_some_and(|e| now() > e) {
-            shell::log(&format!("ran {:.0}s, {frames} frames, {:.2} ms each", now(), work * 1000.0 / frames.max(1) as f64));
+            shell::log(&format!(
+                "ran {:.0}s, {frames} frames, {:.2} ms each, {} at {:.0} Hz, {late} of {steady} moving frames late",
+                now(), work * 1000.0 / frames.max(1) as f64, if app.g.direct() { "direct" } else { "through memory" }, app.hz
+            ));
             return Ok(());
         }
         if !moving && !app.dirty {
@@ -1293,21 +1654,21 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
         }
         app.dirty = false;
         let t = now();
-        moving = app.step((t - last) as f32);
-        last = t;
+        let dt = app.pace.step(t);
+        if let Some(before) = since.replace(t) {
+            steady += 1;
+            late += (t - before > 1.5 / app.hz.max(20.0)) as u64;
+        }
+        moving = app.step(dt);
+        app.g.still = !moving;
         app.draw();
         frames += 1;
         work += now() - t;
         if moving {
-            // Follow the display, but no faster than about 150 frames a second.
-            loop {
-                let before = now();
-                if unsafe { DwmFlush() }.is_err() || now() - before < 0.0005 {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                if now() - t > 0.0062 {
-                    break;
-                }
+            // One picture per refresh, whatever the monitor's rate.
+            let before = now();
+            if !(app.shown && app.g.wait()) && unsafe { DwmFlush() }.is_err() || now() - before < 0.0002 && now() - t < 0.001 {
+                std::thread::sleep(std::time::Duration::from_millis(2));
             }
         }
     }
@@ -1335,6 +1696,9 @@ fn report() -> Result<()> {
         }
     }
     s += &format!("Updates\n  {}\n", update::probe());
+    if cfg.weather {
+        s += &format!("Weather service {}\n", weather::check());
+    }
     let p = shell::data_dir().join("report.txt");
     let _ = std::fs::create_dir_all(shell::data_dir());
     if let Err(e) = std::fs::write(&p, s) {
@@ -1345,10 +1709,9 @@ fn report() -> Result<()> {
 
 /// Development aid: writes each state as raw BGRA so the design can be reviewed.
 fn snapshot(dir: &str) -> Result<()> {
-    let hwnd = window(w!("FlowIslandSnapshot"))?;
+    let hwnd = window(w!("FlowIslandSnapshot"), false)?;
     let (_tx, rx) = channel();
-    let mut app = App::new(hwnd, rx, Config::default(), PathBuf::new(), true)?;
-    app.g = Gfx::new(CANVAS_W, CANVAS_H, 2.0)?;
+    let mut app = App::new(hwnd, Gfx::new(CANVAS_W, CANVAS_H, 2.0, false)?, rx, Config::default(), PathBuf::new(), true)?;
     app.cfg.island_batteries = false;
     app.animate = true;
     app.clock = "6:19".into();
@@ -1370,7 +1733,7 @@ fn snapshot(dir: &str) -> Result<()> {
     app.cfg.island_batteries = true;
     for (i, k) in kinds.chunks(4).enumerate() {
         app.st.devices = Default::default();
-        app.st.devices.sync(k.iter().enumerate().map(|(n, k)| Device { id: k.1.into(), name: k.1.into(), class: k.0, battery: Some(92 - 27 * n as u8), charging: n == 1, link: Link::On }).collect(), 20);
+        app.st.devices.sync(k.iter().enumerate().map(|(n, k)| Device { id: k.1.into(), name: k.1.into(), class: k.0, battery: Some(92 - 27 * n as u8), charging: n == 1, link: Link::On, ..Default::default() }).collect(), 20);
         shot(&mut app, &format!("{}-icons", 34 + i));
     }
     app.st.devices = Default::default();
@@ -1485,6 +1848,55 @@ fn snapshot(dir: &str) -> Result<()> {
     shot(&mut app, "29-sound");
     app.cfg.look = Look::White;
     shot(&mut app, "30-white-sound");
+    app.st.devices.sync(sample_devices().into_iter().take(2).chain([sample_buds()]).collect(), 20);
+    app.pointer = None;
+    app.st.page = Page::Headset;
+    app.st.headset = Some(("e".into(), Status::Ready(sample_headset())));
+    shot(&mut app, "43-white-headset");
+    app.cfg.look = Look::Black;
+    app.pointer = Some((150.0, 200.0));
+    shot(&mut app, "42-headset");
+    app.st.headset = Some(("e".into(), Status::Failed));
+    shot(&mut app, "44-headset-busy");
+    app.st.page = Page::Home;
+    app.pointer = Some((390.0, 270.0));
+    shot(&mut app, "45-panel-headset");
+    app.st.page = Page::Devices;
+    app.pointer = Some((390.0, 80.0));
+    shot(&mut app, "46-devices");
+    app.st.weather = Some(sample_weather());
+    app.fahrenheit = false;
+    app.go(Page::Weather);
+    app.pointer = None;
+    shot(&mut app, "47-weather");
+    app.go(Page::Calendar);
+    shot(&mut app, "48-calendar");
+    app.go(Page::Home);
+    shot(&mut app, "49-panel-weather");
+    app.st.expanded = false;
+    app.st.media = None;
+    app.st.dismiss(&(p..p + 8).collect::<Vec<_>>());
+    app.pointer = Some((270.0, 20.0));
+    shot(&mut app, "50-idle-everything");
+    app.st.devices = Default::default();
+    app.st.pc = None;
+    app.pointer = None;
+    app.cfg.notch = true;
+    for (i, (code, day)) in [(0, false), (2, false), (45, true), (53, true), (63, true), (73, true), (95, true), (0, true)].into_iter().enumerate() {
+        if let Some(w) = &mut app.st.weather { (w.code, w.day) = (code, day) }
+        shot(&mut app, &format!("{}-sky", 51 + i));
+    }
+    app.cfg.notch = false;
+    app.st.weather = None;
+    app.st.no_weather = Some("Windows isn't sharing where this PC is. Choose a town to see its weather.");
+    app.st.expanded = true;
+    app.go(Page::Weather);
+    shot(&mut app, "59-no-weather");
+    app.st.set_media(Some(sample_media()), now());
+    app.st.sync(vec![], &app.cfg.habits, now());
+    app.st.sync(samples(), &app.cfg.habits, now());
+    app.st.devices.sync(sample_devices(), 20);
+    app.cfg.look = Look::White;
     app.st.page = Page::Home;
     app.pointer = None;
     shot(&mut app, "31-white-panel");

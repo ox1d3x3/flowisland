@@ -1,10 +1,12 @@
 //! Finds wireless devices and their batteries, on a thread of its own.
 use super::pnp::{all_ids, guid, ids, node, property, text};
-use super::{hid, nothing, Msg, Ui};
+use super::airpods::Ears;
+use super::{headset, hid, Msg, Ui};
 use crate::core::battery::{self, Reading, Slot, DIRECT, LOGITECH, RAZER, SONY};
 use crate::core::device::{class_from_cod, class_from_name, Class, Device, Link};
-use crate::core::nothing::looks_like;
+use crate::core::headset::{apple, Brand, Powers, SERVICES};
 use crate::core::receivers;
+use crate::core::table::{Present, Spot, Table};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -79,8 +81,13 @@ pub fn report() -> String {
     w.ask_buds();
     let list = w.look(false);
     let mut s = String::from("Receivers and cables (vendor:product page:usage interface)\n");
-    let known: Vec<_> = w.entries.iter().map(|e| (e.vid, e.pid)).collect();
-    for e in &hid::list(None) {
+    let all = groups(&w.entries);
+    let known: Vec<_> = present(&all).iter().enumerate().filter(|(n, p)| {
+        let places: Vec<_> = p.spots.iter().map(|s| (s.page, s.usage)).collect();
+        receivers::find(p.vid, p.pid, &places).is_some() || w.table.as_ref().is_some_and(|t| t.find(*n, "").is_some())
+            || [LOGITECH, SONY].contains(&p.vid) || p.vid == RAZER && battery::razer(p.pid).is_some()
+    }).map(|(_, p)| (p.vid, p.pid)).collect();
+    for e in &w.entries {
         let ours = if known.contains(&(e.vid, e.pid)) { "" } else { " (unknown to FlowIsland)" };
         s += &format!("  {:04x}:{:04x} {:04x}:{:04x} {:?}{} \"{}\"{ours}\n", e.vid, e.pid, e.page, e.usage, e.interface, if e.bluetooth { " bluetooth" } else { "" }, e.product);
     }
@@ -88,16 +95,32 @@ pub fn report() -> String {
     for d in list {
         s += &format!("  {} ({:?}): {:?}, level {:?}, charging {}\n", d.name, d.class, d.link, d.battery, d.charging);
     }
-    for b in w.buds.values() {
-        s += &format!("  Asked earbuds directly: {:?}\n", b.said);
+    for b in &w.known.brands {
+        s += &format!("  Headset kind {:?}, asked directly: {:?}\n", b.1, w.buds.get(b.0).map(|b| &b.said));
+    }
+    if !w.known.apple.is_empty() {
+        std::thread::sleep(Duration::from_secs(6)); // They announce themselves every few seconds.
+        s += &format!("  AirPods or Beats heard: {:?}\n", w.known.apple.values().map(|p| w.ears.levels(*p)).collect::<Vec<_>>());
     }
     s
 }
 
-/// Earbuds that only answer on their own service.
+/// The last answer of a headset asked on its own channel.
 struct Buds {
-    said: Result<(u8, bool), String>,
+    said: Result<Powers, String>,
     next: Instant,
+    failed: u32,
+}
+
+/// Connected headsets by Bluetooth address, and what they are.
+#[derive(Default)]
+struct Known {
+    brands: HashMap<String, Brand>,
+    /// AirPods and Beats, with their product number.
+    apple: HashMap<String, u16>,
+    /// Those Windows itself has no level for.
+    levelless: HashSet<String>,
+    names: HashMap<String, String>,
 }
 
 struct Found {
@@ -108,20 +131,23 @@ struct Found {
 #[derive(Default)]
 struct Watch {
     entries: Vec<hid::Entry>,
+    /// What the table says about each of the `groups`.
+    table: Option<Table>,
     /// Receivers' devices from the last reading.
     usb: Vec<Found>,
     read_at: Option<Instant>,
     slots: HashMap<String, (Vec<Slot>, Instant)>,
     /// By Bluetooth address, while they are connected.
     buds: HashMap<String, Buds>,
-    /// Connected ones that have not been asked yet are in here too.
-    buds_here: HashSet<String>,
+    known: Known,
+    ears: Ears,
 }
 
 impl Watch {
     fn look(&mut self, changed: bool) -> Vec<Device> {
         if changed {
-            self.entries = hid::list(Some(&battery::vendors().chain(receivers::vendors()).collect::<Vec<_>>()));
+            self.entries = hid::list();
+            self.table = Some(Table::of(&present(&groups(&self.entries))));
             let paths = &self.entries;
             self.slots.retain(|p, _| paths.iter().any(|e| e.path == *p));
         }
@@ -129,13 +155,19 @@ impl Watch {
             self.read_at = Some(Instant::now());
             self.usb = self.read(changed);
         }
-        let (mut all, ours) = windows_knows();
-        self.buds_here = ours;
-        self.buds.retain(|mac, _| self.buds_here.contains(mac));
+        let (mut all, known) = windows_knows();
+        self.known = known;
+        self.buds.retain(|mac, _| self.known.brands.contains_key(mac));
+        self.ears.listen(!self.known.apple.is_empty());
         for f in &mut all {
-            let said = f.d.id.strip_prefix("bt:").and_then(|mac| self.buds.get(mac)).and_then(|b| b.said.as_ref().ok());
-            if let Some((level, charging)) = said {
-                (f.d.battery, f.d.charging) = (Some(*level), *charging);
+            let Some(mac) = f.d.id.strip_prefix("bt:") else { continue };
+            f.d.brand = self.known.brands.get(mac).copied().filter(|b| b.controls());
+            let heard = self.known.apple.get(mac).and_then(|p| self.ears.levels(*p));
+            let said = self.buds.get(mac).and_then(|b| b.said.clone().ok());
+            if let Some(p) = heard.or(said) {
+                if let Some(w) = p.worn() {
+                    (f.d.battery, f.d.charging, f.d.parts) = (Some(w.level), w.charging, p);
+                }
             }
         }
         for u in &self.usb {
@@ -158,25 +190,28 @@ impl Watch {
         all
     }
 
-    /// Asks connected Nothing earbuds when it is time. True if there is something new.
+    /// Asks connected headsets for their level when it is time. True if there is something new.
     fn ask_buds(&mut self) -> bool {
         let mut new = false;
-        for mac in &self.buds_here {
+        for (mac, brand) in &self.known.brands {
             let old = self.buds.get(mac);
-            if old.is_some_and(|b| Instant::now() < b.next) {
+            let Some(address) = headset::address(&format!("bt:{mac}")) else { continue };
+            // The others only when Windows doesn't know: asking takes the channel from the phone's app for a moment.
+            let needed = *brand == Brand::Nothing || self.known.levelless.contains(mac);
+            if !needed || headset::held(address) || old.is_some_and(|b| Instant::now() < b.next) {
                 continue;
             }
-            let Ok(address) = u64::from_str_radix(mac, 16) else { continue };
-            let said = nothing::read(address);
-            // A failure keeps the last level and is not repeated as often.
-            let wait = if said.is_ok() { 120 } else { 300 };
+            let said = headset::read(address, self.known.names.get(mac).map_or("", |n| n), *brand);
+            // A failure is not repeated as often, and less so each time.
+            let failed = if said.is_ok() { 0 } else { old.map_or(0, |o| o.failed) + 1 };
+            let wait = [120, 60, 300, 900][failed.min(3) as usize];
             if let Err(e) = &said {
-                if old.is_none_or(|o| o.said.is_ok()) {
-                    super::log(&format!("earbuds: {e}"));
+                if failed == 1 {
+                    super::log(&format!("{brand:?} headset: {e}"));
                 }
             }
             new |= said.is_ok() && old.is_none_or(|o| o.said != said);
-            self.buds.insert(mac.clone(), Buds { said, next: Instant::now() + Duration::from_secs(wait) });
+            self.buds.insert(mac.clone(), Buds { said, next: Instant::now() + Duration::from_secs(wait), failed });
         }
         new
     }
@@ -194,7 +229,7 @@ impl Watch {
                     _ => (None, false, Link::Off),
                 },
             };
-            let d = Device { id, name: name.into(), class, battery, charging, link };
+            let d = Device { id, name: name.into(), class, battery, charging, link, ..Default::default() };
             // A mouse on its cable and its idle receiver share a name: keep the one that answers.
             match out.iter_mut().find(|f| f.d.id == d.id) {
                 Some(f) if f.d.link != Link::On => *f = Found { d, container },
@@ -204,18 +239,21 @@ impl Watch {
         };
         let old = std::mem::take(&mut self.usb);
         let mut seen: Vec<(u16, u16)> = Vec::new();
-        // One receiver shows up as several collections, and which ones tells the chip inside.
-        let mut groups: Vec<Vec<&hid::Entry>> = Vec::new();
-        for e in self.entries.iter().filter(|e| !e.bluetooth) {
-            match groups.iter_mut().find(|g| (g[0].vid, g[0].pid, g[0].container) == (e.vid, e.pid, e.container)) {
-                Some(g) => g.push(e),
-                None => groups.push(vec![e]),
-            }
-        }
-        for g in &groups {
+        let groups = groups(&self.entries);
+        let present = present(&groups);
+        let table = self.table.get_or_insert_with(|| Table::of(&present));
+        for (n, g) in groups.iter().enumerate() {
             let (vid, pid) = (g[0].vid, g[0].pid);
             let places: Vec<_> = g.iter().map(|e| (e.page, e.usage)).collect();
-            let Some(f) = receivers::find(vid, pid, &places) else { continue };
+            let Some(f) = receivers::find(vid, pid, &places).filter(|_| !g[0].bluetooth) else {
+                // Over Bluetooth Windows tells the level itself, except for controllers.
+                if let Some((name, class)) = table.find(n, &present[n].product).filter(|f| !g[0].bluetooth || f.1 == Class::Controller) {
+                    let r = table.read(n, pid, &present[n].spots, |i| Some(Box::new(hid::connect(g[i], false)?)));
+                    add(g[0].container.filter(|_| g[0].bluetooth), format!("usb:{name}"), &name, class, r, &old);
+                    seen.push((vid, pid));
+                }
+                continue;
+            };
             let mut second = match f.kind {
                 receivers::Kind::Mouse { answers: Some(n) } => hid::connect(g[n], false),
                 _ => None,
@@ -227,7 +265,10 @@ impl Watch {
             add(None, format!("usb:{name}"), &name, f.class(), r, &old);
         }
         for e in &self.entries {
-            if e.vid == LOGITECH && (e.page, e.usage) == (0xff00, 2) || (e.page, e.usage) == (0xff43, 0x0202) && e.vid == LOGITECH && battery::model(e.vid, e.pid).is_none() {
+            if seen.contains(&(e.vid, e.pid)) {
+                continue;
+            }
+            if e.vid == LOGITECH && (e.page, e.usage) == (0xff00, 2) || (e.page, e.usage) == (0xff43, 0x0202) && e.vid == LOGITECH {
                 if e.bluetooth {
                     continue; // Windows reads these itself.
                 }
@@ -249,19 +290,7 @@ impl Watch {
                 }
                 continue;
             }
-            if seen.contains(&(e.vid, e.pid)) {
-                continue;
-            }
-            if let Some(m) = battery::model(e.vid, e.pid) {
-                if !m.place.fits(e.page, e.usage, e.interface) {
-                    continue;
-                }
-                let r = hid::connect(e, false).map_or(Reading::Silent, |mut p| battery::read_model(&mut p, m, e.pid));
-                if r != Reading::Silent {
-                    seen.push((e.vid, e.pid)); // This collection answered, so the others need not be asked.
-                }
-                add(None, format!("usb:{}", m.name), m.name, m.class, r, &old);
-            } else if let Some(m) = (e.vid == RAZER).then(|| battery::razer(e.pid)).flatten() {
+            if let Some(m) = (e.vid == RAZER).then(|| battery::razer(e.pid)).flatten() {
                 let r = hid::connect(e, false).map_or(Reading::Silent, |mut p| battery::read_razer(&mut p, m.1));
                 if r != Reading::Silent {
                     seen.push((e.vid, e.pid));
@@ -276,6 +305,23 @@ impl Watch {
     }
 }
 
+/// The collections of each device. One device shows up as several, and which ones tells the chip inside.
+fn groups(entries: &[hid::Entry]) -> Vec<Vec<&hid::Entry>> {
+    let mut out: Vec<Vec<&hid::Entry>> = Vec::new();
+    for e in entries {
+        match out.iter_mut().find(|g| (g[0].vid, g[0].pid, g[0].container) == (e.vid, e.pid, e.container)) {
+            Some(g) => g.push(e),
+            None => out.push(vec![e]),
+        }
+    }
+    out
+}
+
+fn present(groups: &[Vec<&hid::Entry>]) -> Vec<Present> {
+    let spot = |e: &&hid::Entry| Spot { page: e.page, usage: e.usage, interface: e.interface, path: e.path.clone() };
+    groups.iter().map(|g| Present { vid: g[0].vid, pid: g[0].pid, product: g[0].product.clone(), spots: g.iter().map(spot).collect() }).collect()
+}
+
 /// Address inside an id such as `BTHENUM\DEV_001122AABBCC\7&...`.
 fn address(id: &str) -> Option<&str> {
     let rest = id.strip_prefix("BTHENUM\\DEV_").or_else(|| id.strip_prefix("BTHLE\\DEV_"))?;
@@ -283,10 +329,11 @@ fn address(id: &str) -> Option<&str> {
 }
 
 /// Paired Bluetooth devices and anything else Windows itself keeps a level for.
-/// Also gives the addresses of connected Nothing earbuds.
-fn windows_knows() -> (Vec<Found>, HashSet<String>) {
-    let mut ours: HashSet<String> = HashSet::new();
-    let service = format!("{:?}", nothing::SERVICE).to_uppercase();
+/// Also tells which connected ones are headsets we can talk to or listen for.
+fn windows_knows() -> (Vec<Found>, Known) {
+    let mut known = Known::default();
+    let mut services: HashMap<String, Vec<u128>> = HashMap::new();
+    let names = SERVICES.map(|s| (format!("{:?}", GUID::from_u128(s.0)).to_uppercase(), s.0));
     let mut out: Vec<(String, Found)> = Vec::new();
     let mut parts: HashMap<[u8; 16], u8> = HashMap::new();
     for (class, bit) in [(KEYBOARDS, 1), (MICE, 2)] {
@@ -310,7 +357,7 @@ fn windows_knows() -> (Vec<Found>, HashSet<String>) {
             .find(|c| *c != Class::Other)
             .unwrap_or_default()
             .refine(&name);
-        let d = Device { id: format!("bt:{mac}"), name, class, battery, charging: false, link: if on { Link::On } else { Link::Off } };
+        let d = Device { id: format!("bt:{mac}"), name, class, battery, charging: false, link: if on { Link::On } else { Link::Off }, ..Default::default() };
         let f = Found { d, container: guid(n, &DEVPKEY_Device_ContainerId) };
         // Some devices are paired twice, as classic and low energy.
         match out.iter_mut().find(|o| o.0 == mac) {
@@ -327,8 +374,11 @@ fn windows_knows() -> (Vec<Found>, HashSet<String>) {
     let mut more: Vec<Found> = Vec::new();
     for id in all_ids() {
         let id = id.to_uppercase();
-        if id.contains(&service) {
-            ours.extend(out.iter().filter(|o| id.contains(&o.0)).map(|o| o.0.clone()));
+        if id.starts_with("BTHENUM\\{") {
+            if let Some(mac) = out.iter().map(|o| &o.0).find(|m| id.contains(*m)) {
+                services.entry(mac.clone()).or_default().extend(names.iter().filter(|n| id.contains(&n.0)).map(|n| n.1));
+                known.apple.extend(apple::product(&id).map(|p| (mac.clone(), p)));
+            }
         }
         let Some(n) = node(&id) else { continue };
         let Some(level) = property(n, &BATTERY).and_then(|b| b.first().copied()).filter(|b| *b <= 100) else { continue };
@@ -341,13 +391,23 @@ fn windows_knows() -> (Vec<Found>, HashSet<String>) {
         // Not a Bluetooth device, but it has a level all the same.
         let (Some(c), Some(name)) = (container, property(n, &DEVPKEY_NAME).map(|b| text(&b)).filter(|s| !s.trim().is_empty())) else { continue };
         if !more.iter().any(|f| f.container == container) {
-            let d = Device { id: format!("dev:{c:?}"), class: class_from_name(&name), name, battery: Some(level), charging: false, link: Link::On };
+            let d = Device { id: format!("dev:{c:?}"), class: class_from_name(&name), name, battery: Some(level), link: Link::On, ..Default::default() };
             more.push(Found { d, container });
         }
     }
-    ours.extend(out.iter().filter(|o| looks_like(&o.1.d.name)).map(|o| o.0.clone()));
-    ours.retain(|mac| out.iter().any(|o| o.0 == *mac && o.1.d.link == Link::On));
-    (out.into_iter().map(|o| o.1).chain(more).collect(), ours)
+    for (mac, f) in out.iter().filter(|o| o.1.d.link == Link::On) {
+        // A phone can carry a headset maker's name too.
+        if f.d.class.worn() || matches!(f.d.class, Class::Speaker | Class::Other) {
+            let brand = if known.apple.contains_key(mac) { None } else { Brand::find(&f.d.name, services.get(mac).map_or(&[], |s| s)) };
+            known.brands.extend(brand.map(|b| (mac.clone(), b)));
+            known.names.insert(mac.clone(), f.d.name.clone());
+            if f.d.battery.is_none() {
+                known.levelless.insert(mac.clone());
+            }
+        }
+    }
+    known.apple.retain(|mac, _| known.names.contains_key(mac));
+    (out.into_iter().map(|o| o.1).chain(more).collect(), known)
 }
 
 /// Controllers on Microsoft's own wireless receiver.
@@ -362,7 +422,7 @@ fn xbox() -> Vec<Device> {
             }
             // Only four steps are reported.
             let level = [5, 35, 65, 100][(b.BatteryLevel.0 as usize).min(3)];
-            Some(Device { id: format!("xbox:{i}"), name: format!("Xbox controller {}", i + 1), class: Class::Controller, battery: Some(level), charging: false, link: Link::On })
+            Some(Device { id: format!("xbox:{i}"), name: format!("Xbox controller {}", i + 1), class: Class::Controller, battery: Some(level), link: Link::On, ..Default::default() })
         })
         .collect()
 }

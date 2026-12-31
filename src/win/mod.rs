@@ -1,21 +1,27 @@
+mod airpods;
 pub mod app;
+mod ask;
 mod audio;
 mod devices;
 mod gfx;
+mod headset;
 mod hid;
 mod media;
-mod nothing;
 mod notify;
+mod pages;
 mod pnp;
+mod screen;
 mod shell;
 mod system;
 mod update;
 mod view;
+mod weather;
 
 pub use shell::log;
 
 use crate::core::audio::{Audio, Level};
 use crate::core::device::Device;
+use crate::core::headset::Status;
 use crate::core::state::{Image, Media, Raw};
 use crate::core::update::UpdateNews;
 use std::sync::mpsc::{sync_channel, Sender};
@@ -36,11 +42,14 @@ pub enum Msg {
     Notices(Vec<Raw>),
     Access(bool),
     Media(Option<Media>),
+    Weather(weather::News),
     /// The output changed, by us or anyone else.
     Volume(Level),
     Mic(Level),
     Audio(Audio),
     Devices(Vec<Device>),
+    /// About the headset whose page is open, by device id.
+    Headset(String, Status),
     /// `asked` when the user chose to check.
     Update { news: UpdateNews, asked: bool },
 }

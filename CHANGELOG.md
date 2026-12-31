@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.1.0
+
+### Added
+- The closed island shows the time, date, weather and batteries. Choose which in the menu; it grows and shrinks to fit. Click one to see more.
+- **Weather**, with the next hours and days, for a town you choose or where Windows says you are.
+- **Calendar** with week numbers.
+- **Devices** page with every level, and a switch for each to keep it on the island.
+- **Open on hover**: rest the pointer on the island and it opens. It can be switched off.
+- Batteries of about 1,800 more mice, keyboards, headsets and controllers, among them Attack Shark, Rapoo, LAMZU, WLmouse, Glorious, MCHOSE, Keychron, NuPhy, Akko, AJAZZ, Darmoshark, ASUS, MSI, Alienware, Turtle Beach, Audeze, Jabra, Poly, EPOS, JBL, 8BitDo, GameSir, Flydigi and Nintendo.
+- Headset page: noise cancelling, transparency, equaliser and more for Nothing, CMF, Sony, Bose, Sennheiser, Samsung, Huawei, Honor, OPPO, OnePlus and realme headsets, with the level of each earbud and the case.
+- Batteries of AirPods and Beats, and of other earbuds that share them over Bluetooth.
+- **Minimise in full screen**: the island slips away while a game, video or other full-screen app is open. Off unless you switch it on.
+
+### Changed
+- The wheel changes the volume over the open panel too, unless there is a list to scroll.
+- "Hide in full screen" is replaced by the setting above.
+- Pictures go straight from the graphics card to the screen, one for every refresh of the monitor: 60, 144, 240 Hz or more. Motion advances in even steps, text glides instead of jumping between pixels, and the music bars run at 60 pictures a second.
+- Sharper album covers and app icons on 4K and 8K monitors. A change of monitor, resolution, scaling or refresh rate is followed at once.
+
 ## 1.0.2
 
 ### Added
