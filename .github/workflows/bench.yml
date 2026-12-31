@@ -12,5 +12,5 @@ jobs:
         run: |
           python -m pip install --quiet pillow
           python -c "import ctypes; ctypes.windll.user32.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 0)"
-          python tools/setup.py target/release/FlowIsland.exe
+          python tools/look.py target/release/FlowIsland.exe
           exit 0
