@@ -2,7 +2,7 @@
 
 #[cfg(windows)]
 fn main() {
-    std::panic::set_hook(Box::new(|p| flowisland::win::log(&format!("crash: {p}"))));
+    std::panic::set_hook(Box::new(|p| flowisland::win::crashed(&p.to_string())));
     if let Err(e) = flowisland::win::app::run() {
         flowisland::win::log(&format!("stopped: {e}"));
         std::process::exit(1);

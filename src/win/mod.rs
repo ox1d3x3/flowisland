@@ -8,6 +8,7 @@ mod downloads;
 mod gfx;
 mod headset;
 mod hid;
+mod keep;
 mod media;
 mod notify;
 mod pages;
@@ -24,7 +25,7 @@ mod view;
 mod watch;
 mod weather;
 
-pub use shell::log;
+pub use shell::{crashed, log};
 
 use crate::core::audio::{Audio, Level};
 use crate::core::device::Device;

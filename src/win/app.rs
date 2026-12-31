@@ -2,7 +2,7 @@
 use super::gfx::{Gfx, Rect};
 use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{ask, audio, clock, devices, downloads, film, headset, media, notify, now, pages, sensors, settings, shelf, shell, stats, system, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
+use super::{ask, audio, clock, devices, downloads, film, headset, keep, media, notify, now, pages, sensors, settings, shelf, shell, stats, system, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
 use crate::core::audio::{Audio, Channel, Level, Profile, MAX_PROFILES};
 use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
@@ -18,7 +18,7 @@ use crate::core::sensors::Use;
 use crate::core::shelf::{add, items, Item};
 use crate::core::spring::Spring;
 use crate::core::stats::{Load, Reading};
-use crate::core::state::{DeviceNews, Hud, Island, Media, Mode, Page, Raw};
+use crate::core::state::{DeviceNews, Hud, Image, Island, Media, Mode, Page, Raw};
 use crate::core::theme::{dominant, Hex, Mix, Palette, Rgb, DEFAULT_ACCENT, THEMES};
 use crate::core::update::{UpdateNews, RELEASES};
 use crate::core::weather::{Day, Hour, Weather};
@@ -32,7 +32,9 @@ use windows::Win32::Globalization::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT, SND_SYSTEM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
 use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::*;
@@ -63,6 +65,8 @@ pub enum Ev {
     Deadline,
     Display,
     Wake,
+    /// The display went on or off.
+    Lit(bool),
     Taskbar,
     Colour,
     Hardware,
@@ -107,6 +111,12 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_TRAY if matches!(lp.0 as u32, WM_RBUTTONUP | WM_LBUTTONUP | WM_CONTEXTMENU) => push(Ev::Menu),
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => push(Ev::Display),
         WM_DWMCOLORIZATIONCOLORCHANGED => push(Ev::Colour),
+        WM_POWERBROADCAST if wp.0 as u32 == PBT_POWERSETTINGCHANGE => {
+            let s = unsafe { &*(lp.0 as *const POWERBROADCAST_SETTING) };
+            if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
+                push(Ev::Lit(s.Data[0] != 0));
+            }
+        }
         WM_POWERBROADCAST => { push(Ev::Tick); push(Ev::Woke) }
         WM_DEVICECHANGE => { push(Ev::Hardware); return LRESULT(1) }
         WM_WAKE => push(Ev::Wake),
@@ -238,7 +248,11 @@ struct App {
     shift: (i32, i32),
     shift_at: f64,
     shown: bool,
+    /// The display is on. While it is off nobody sees a movement.
+    lit: bool,
     dirty: bool,
+    /// The last picture whose colour was worked out, and the colour.
+    tint: RefCell<Option<(std::sync::Arc<Image>, Option<Rgb>)>>,
     tick_ms: u32,
     /// Bars that dance to the music are on show.
     bars_on: bool,
@@ -387,7 +401,7 @@ impl App {
             vol: Spring::new(0.0, 0.22, 0.0), beat: f32::NAN, peak: Default::default(), metering: false, ghost: (0.0, Rect::default()), side: 0.0, turned: 0.0, animate: shell::animations(),
             windows_light, panel: None, sliding: None, mode: Mode::Idle, page: Page::Home, accent, accent_to: accent, system_accent: accent, pointer: None, left_at: 0.0, rests: None, fahrenheit: uses_fahrenheit(),
             active_at: now(), press: None, clock, date, battery: system::battery(), output: None, volume: None, full: false, foreground: 0,
-            shift: (0, 0), shift_at: now(), shown: false, dirty: true, tick_ms: 0, bars_on: false, place: Default::default(), region: Default::default(), pace: Pace::new(refresh_rate(monitor)), hz: refresh_rate(monitor), demo, cfg,
+            shift: (0, 0), shift_at: now(), shown: false, lit: true, tint: Default::default(), dirty: true, tick_ms: 0, bars_on: false, place: Default::default(), region: Default::default(), pace: Pace::new(refresh_rate(monitor)), hz: refresh_rate(monitor), demo, cfg,
         };
         app.feel();
         Ok(app)
@@ -566,6 +580,10 @@ impl App {
                 if let Some(h) = Hotkey::ALL.get(i) {
                     self.hotkey(*h);
                 }
+            }
+            Ev::Lit(on) => {
+                self.lit = on;
+                self.dirty = true;
             }
             Ev::Woke => {
                 self.look_for_devices();
@@ -1223,9 +1241,7 @@ impl App {
         }
         self.note_batteries(t);
         if std::mem::take(&mut self.save) {
-            if let Err(e) = self.cfg.save(&self.path) {
-                shell::log(&format!("could not save settings: {e}"));
-            }
+            keep::write(self.path.clone(), self.cfg.text());
         }
     }
 
@@ -1247,9 +1263,7 @@ impl App {
         if self.demo {
             return;
         }
-        if let Err(e) = self.st.history.save(&self.path.with_file_name("batteries.json")) {
-            shell::log(&format!("could not save the battery history: {e}"));
-        }
+        keep::write(self.path.with_file_name("batteries.json"), self.st.history.text());
     }
 
     fn quit(&mut self, how: Leave) {
@@ -1344,7 +1358,7 @@ impl App {
         }
         // Nobody looking, nothing to read.
         let want = match self.st.page {
-            _ if self.full => stats::Want::NOTHING,
+            _ if self.full || !self.lit => stats::Want::NOTHING,
             Page::Pc if self.st.expanded => stats::Want::every(1, true),
             // So that the page has something to show at once.
             _ if self.st.expanded => stats::Want::every(1, self.cfg.load_gpu),
@@ -1502,12 +1516,22 @@ impl App {
             Mode::Activity | Mode::Expanded | Mode::Hud => self.st.media.as_ref().and_then(|m| m.art.as_ref()),
             _ => None,
         };
-        from.and_then(|i| dominant(&i.bgra)).unwrap_or(usual)
+        from.and_then(|i| {
+            let mut last = self.tint.borrow_mut();
+            match &*last {
+                Some((old, c)) if std::sync::Arc::ptr_eq(old, i) => *c,
+                _ => {
+                    let c = dominant(&i.bgra);
+                    *last = Some((i.clone(), c));
+                    c
+                }
+            }
+        }).unwrap_or(usual)
     }
 
     fn timers(&mut self, mode: Mode, t: f64) {
         unsafe {
-            let visible = self.alpha.target > 0.0;
+            let visible = self.alpha.target > 0.0 && self.lit;
             let fast = visible && (self.st.timer_end.is_some() || mode == Mode::Expanded);
             let ms = if fast { 250 } else { 1000 };
             if ms != self.tick_ms {
@@ -2167,10 +2191,20 @@ pub fn run() -> Result<()> {
         std::process::exit((args.get(i + 1).map(String::as_str) != Some(update::VERSION)) as i32);
     }
     // One copy at a time.
-    let lock = unsafe { CreateMutexW(None, false, w!("FlowIsland.single"))? };
-    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-        return Ok(());
-    }
+    let again = args.iter().any(|a| a == shell::AGAIN);
+    let mut tries = if again { 50 } else { 1 };
+    let lock = loop {
+        let lock = unsafe { CreateMutexW(None, false, w!("FlowIsland.single"))? };
+        if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+            break lock;
+        }
+        let _ = unsafe { CloseHandle(lock) };
+        tries -= 1;
+        if tries == 0 {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100)); // The one that crashed is on its way out.
+    };
     let demo = args.iter().any(|a| a == "--demo");
     let path = shell::data_dir().join("settings.json");
     let cfg = Config::load(&path);
@@ -2220,6 +2254,7 @@ pub fn run() -> Result<()> {
             app.st.show_hud(Hud::Update(UpdateNews::Updated(update::VERSION.into())), now());
         }
     }
+    let _ = unsafe { RegisterPowerSettingNotification(HANDLE(hwnd.0), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE) };
     shell::tray(hwnd, WM_TRAY, true);
     if args.iter().any(|a| a == "--settings") {
         app.open_settings();
@@ -2228,11 +2263,12 @@ pub fn run() -> Result<()> {
     let r = main_loop(&mut app, end);
     shell::tray(hwnd, WM_TRAY, false);
     if app.save {
-        let _ = app.cfg.save(&app.path);
+        keep::write(app.path.clone(), app.cfg.text());
     }
     if app.cfg.battery_history {
         app.keep_history();
     }
+    keep::finish();
     if let (true, Some(UpdateNews::Ready(v))) = (app.leave != Leave::Nothing, app.update.clone()) {
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);

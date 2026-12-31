@@ -28,6 +28,19 @@ pub fn log(s: &str) {
     }
 }
 
+/// Started again after a crash.
+pub const AGAIN: &str = "--again";
+
+/// Writes down what went wrong and starts anew, unless it went wrong right after the start.
+pub fn crashed(what: &str) {
+    log(&format!("crash: {what}"));
+    if super::now() > 60.0 {
+        if let Ok(p) = std::env::current_exe() {
+            let _ = std::process::Command::new(p).arg(AGAIN).spawn();
+        }
+    }
+}
+
 /// Opens an address, settings page or app without ever showing an error box.
 pub fn open(target: String) {
     std::thread::spawn(move || unsafe {

@@ -13,6 +13,7 @@ use crate::core::state::{Island, Mode};
 use crate::core::stats::Load;
 use crate::core::theme::{Hex, Mix, Palette, Rgb, THEMES};
 use crate::core::update::UpdateNews;
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use windows::core::{w, Result, BOOL};
@@ -183,12 +184,49 @@ pub enum Ev {
     Close,
 }
 
+thread_local! {
+    /// Where the window is held while it is moved, from its corner.
+    static HELD: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+    /// The button in the title bar that is pressed.
+    static BUTTON: Cell<u32> = const { Cell::new(0) };
+}
+
 /// A shortcut is being typed, so keys with Alt are not for the window's menu.
 static RECORDING: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let xy = || ((lp.0 & 0xffff) as i16 as f32, (lp.0 >> 16 & 0xffff) as i16 as f32);
     let e = match m {
+        // Windows would keep this thread to itself while a finger is on the title bar, and the
+        // island would stand still. So moving and closing are done here.
+        WM_NCLBUTTONDOWN if [HTCAPTION, HTCLOSE, HTMINBUTTON].contains(&(wp.0 as u32)) => {
+            BUTTON.set(wp.0 as u32);
+            let (mut p, mut r) = (POINT::default(), RECT::default());
+            if wp.0 as u32 == HTCAPTION && GetCursorPos(&mut p).and_then(|_| GetWindowRect(h, &mut r)).is_ok() {
+                HELD.set(Some((p.x - r.left, p.y - r.top)));
+                SetCapture(h);
+            }
+            return LRESULT(0);
+        }
+        WM_NCLBUTTONUP if BUTTON.replace(0) == wp.0 as u32 => match wp.0 as u32 {
+            HTCLOSE => Ev::Close,
+            HTMINBUTTON => {
+                let _ = ShowWindow(h, SW_MINIMIZE);
+                return LRESULT(0);
+            }
+            _ => return LRESULT(0),
+        },
+        WM_MOUSEMOVE if HELD.get().is_some() => {
+            let mut p = POINT::default();
+            if let (Some((x, y)), Ok(())) = (HELD.get(), GetCursorPos(&mut p)) {
+                let _ = SetWindowPos(h, None, p.x - x, p.y - y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP if HELD.take().is_some() => {
+            let _ = ReleaseCapture();
+            return LRESULT(0);
+        }
         WM_MOUSEMOVE => Ev::Move(xy().0, xy().1),
         WM_MOUSELEAVE => Ev::Leave,
         // Here and not once the event is looked at, so that every press lets go of the mouse again.
@@ -201,7 +239,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             let _ = ReleaseCapture();
             return LRESULT(0);
         }
-        WM_CAPTURECHANGED => Ev::LostCapture,
+        WM_CAPTURECHANGED => {
+            HELD.set(None);
+            Ev::LostCapture
+        }
         WM_MOUSEWHEEL => Ev::Wheel((wp.0 >> 16 & 0xffff) as i16 as f32 / 120.0),
         WM_SYSCHAR if wp.0 != 32 => return LRESULT(0),
         _ if m == WM_KEYDOWN || m == WM_SYSKEYDOWN && RECORDING.load(Relaxed) => {
@@ -528,6 +569,9 @@ impl Panel {
         if ok.is_ok() && !self.hwnd.is_invalid() {
             self.dirty |= self.g.paint(self.hwnd).is_err();
             self.dress(base, i.tone > 0.5);
+        }
+        if self.dirty && !self.hwnd.is_invalid() {
+            std::thread::sleep(std::time::Duration::from_millis(100)); // The graphics card is starting over.
         }
     }
 

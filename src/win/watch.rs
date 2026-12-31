@@ -28,7 +28,7 @@ fn micros() -> u64 {
     (super::now() * 1e6) as u64
 }
 
-fn write(s: &str) {
+pub fn write(s: &str) {
     if LINES.fetch_add(1, Relaxed) < 40 {
         super::log(s);
     }
