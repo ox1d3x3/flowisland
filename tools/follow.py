@@ -84,6 +84,17 @@ worst["pointer on the island until it opens"] = time.perf_counter() - t
 time.sleep(0.8)
 path = (w / 2, 190, 140, 90)
 worst["the open island under the pointer"], b = still(body, 6)
+
+# Its menu must open, and not hold the island up.
+path = None; u.SetCursorPos(w // 2, 22); time.sleep(0.6)
+u.mouse_event(8, 0, 0, 0, 0); u.mouse_event(16, 0, 0, 0, 0)
+t = time.perf_counter()
+while not u.FindWindowW("#32768", None) and time.perf_counter() - t < 4: time.sleep(0.005)
+worst["right click until the menu opens"] = time.perf_counter() - t
+time.sleep(0.5)
+worst["music in the island beside its menu"] = max(0, still(Eye(w / 2 - 180, 60, 170, 110), 3)[0] - 0.25)  # Its time moves four times a second.
+u.keybd_event(0x1B, 0, 0, 0); u.keybd_event(0x1B, 0, 2, 0); time.sleep(0.5)
+print("menu closed:", not u.FindWindowW("#32768", None))
 print(f"looked {a} and {b} times, moved the pointer {moves} times")
 for n, s in worst.items(): print(f"{'BAD ' if s > limit else 'ok  '}{1000 * s:5.0f} ms  {n}")
 sys.exit(max(worst.values()) > limit)

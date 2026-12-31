@@ -460,7 +460,7 @@ impl Panel {
         self.moving = moving;
         self.dirty = ok.is_err();
         if ok.is_ok() && !self.hwnd.is_invalid() {
-            self.dirty |= !self.g.paint(self.hwnd).unwrap_or(false);
+            self.dirty |= self.g.paint(self.hwnd).is_err();
             self.dress(base, i.tone > 0.5);
         }
     }

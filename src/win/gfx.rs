@@ -353,8 +353,7 @@ impl Gfx {
     }
 
     /// Shows the picture, of which only the first `rows` pixel rows are used.
-    /// False if Windows was too busy to take the picture.
-    pub fn present(&mut self, hwnd: HWND, x: i32, y: i32, rows: i32, alpha: f32) -> Result<bool> {
+    pub fn present(&mut self, hwnd: HWND, x: i32, y: i32, rows: i32, alpha: f32) -> Result<()> {
         let r = match &self.out {
             Out::Screen(s, _) => s.present(rows.max(1) as u32, alpha),
             Out::Memory(m) => unsafe {
@@ -362,7 +361,7 @@ impl Gfx {
                 let size = SIZE { cx: self.px.0, cy: rows.clamp(1, self.px.1) };
                 let alpha = (alpha * 255.0).round().clamp(1.0, 255.0) as u8;
                 let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
-                return UpdateLayeredWindow(hwnd, None, Some(&POINT { x, y }), Some(&size), Some(m.dc), Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA).map(|_| true);
+                return UpdateLayeredWindow(hwnd, None, Some(&POINT { x, y }), Some(&size), Some(m.dc), Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA);
             },
         };
         if r.is_err() {
@@ -372,7 +371,7 @@ impl Gfx {
     }
 
     /// Shows the picture in an ordinary window.
-    pub fn paint(&mut self, hwnd: HWND) -> Result<bool> {
+    pub fn paint(&mut self, hwnd: HWND) -> Result<()> {
         if self.direct() {
             return self.present(hwnd, 0, 0, self.px.1, 1.0);
         }
@@ -384,7 +383,7 @@ impl Gfx {
                 ReleaseDC(Some(hwnd), to);
             }
         }
-        Ok(true)
+        Ok(())
     }
 
     /// The picture as it is in memory. Empty when drawing straight to the screen.

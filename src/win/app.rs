@@ -1253,7 +1253,7 @@ impl App {
             self.settle_window(x, y, r);
         }
         watch::at(watch::SHOW);
-        if !self.g.present(self.hwnd, x, y, rows, self.alpha.pos.clamp(0.004, 1.0)).unwrap_or(false) {
+        if self.g.present(self.hwnd, x, y, rows, self.alpha.pos.clamp(0.004, 1.0)).is_err() {
             self.dirty = true;
         }
         if !std::mem::replace(&mut self.shown, true) {
@@ -1940,9 +1940,9 @@ impl Film {
         let (late, early) = (count(&|g| g > 1.5 * p), count(&|g| g < 0.6 * p));
         let worst = self.gaps.iter().fold(0.0f32, |a, b| a.max(*b)) * 1000.0;
         shell::log(&format!(
-            "{}{} frames, {:.2} ms each, {}x{} {} at {:.0} Hz, {late} late and {early} early of {n} moving frames, longest {worst:.0} ms",
+            "{}{} frames, {:.2} ms each, {}x{} {} at {:.0} Hz, {late} late and {early} early of {n} moving frames, longest {worst:.0} ms, {} beats missed",
             if end { format!("ran {:.0}s, ", now()) } else { "motion: ".into() },
-            self.frames, self.work * 1000.0 / self.frames.max(1) as f64, app.g.px.0, app.g.px.1, if app.g.direct() { "direct" } else { "through memory" }, app.hz
+            self.frames, self.work * 1000.0 / self.frames.max(1) as f64, app.g.px.0, app.g.px.1, if app.g.direct() { "direct" } else { "through memory" }, app.hz, clock::MISSED.swap(0, std::sync::atomic::Ordering::Relaxed)
         ));
         *self = Film { told: self.told, ..Film::default() };
     }

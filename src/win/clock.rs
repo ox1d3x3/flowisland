@@ -1,5 +1,6 @@
 //! The beat of the screen. Pictures are handed over once per beat.
 use super::now;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::OnceLock;
 use windows::core::{s, w};
 use windows::Win32::Foundation::HANDLE;
@@ -8,6 +9,9 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
 /// Longest wait, in milliseconds. While the display is off there is no beat.
 const LONGEST: u32 = 30;
+
+/// Waits that ended without a beat, for the log.
+pub static MISSED: AtomicU32 = AtomicU32::new(0);
 
 type Wait = unsafe extern "system" fn(u32, *const HANDLE, u32) -> u32;
 
@@ -21,7 +25,10 @@ fn wait() {
         Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, Wait>(f))
     }) {
         // The beat itself answers with the number of handles, which is none.
-        Some(f) => unsafe { matches!(f(0, std::ptr::null(), LONGEST), 0 | 0x102) },
+        Some(f) => match unsafe { f(0, std::ptr::null(), LONGEST) } {
+            0x102 => MISSED.fetch_add(1, Relaxed) < u32::MAX,
+            n => n == 0,
+        },
         None => unsafe { DwmFlush() }.is_ok(),
     };
     if !ok || now() - from < 0.0002 {
