@@ -1233,14 +1233,17 @@ impl App {
         let x = (self.screen.left + self.screen.right) / 2 - self.g.px.0 / 2 + self.shift.0;
         let y = self.screen.top + if self.cfg.notch { 0 } else { self.shift.1 };
         let rows = ((r.y + r.h + 4.0).max(1.0) * s).ceil() as i32;
+        super::watch::at(6);
         if self.g.direct() {
             self.settle_window(x, y, r);
         }
+        super::watch::at(7);
         let before = now();
         if self.g.present(self.hwnd, x, y, rows, self.alpha.pos.clamp(0.004, 1.0)).is_err() {
             self.dirty = true;
         }
         self.present = now() - before;
+        super::watch::at(6);
         if !std::mem::replace(&mut self.shown, true) {
             unsafe { let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE); }
         }
@@ -1363,6 +1366,7 @@ impl App {
 
     fn draw_panel(&mut self, dt: f32) {
         let Some(mut p) = self.panel.take() else { return };
+        super::watch::at(9);
         p.draw(&self.info(), dt);
         self.panel = Some(p);
     }
@@ -1765,6 +1769,7 @@ fn finish_update(app: &mut App, v: &str) {
 }
 
 fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
+    super::watch::start();
     let mut m = MSG::default();
     let mut moving = true;
     app.pace.start(now());
@@ -1775,6 +1780,7 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
     loop {
         let panel = |app: &App| app.panel.as_ref().is_some_and(|p| p.busy());
         if !moving && !app.dirty && !panel(app) {
+            super::watch::at(0);
             if app.bars_on {
                 // Follows the music at about 60 pictures a second.
                 unsafe { MsgWaitForMultipleObjectsEx(None, 15, QS_ALLINPUT, MWMO_INPUTAVAILABLE); }
@@ -1792,6 +1798,7 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
             }
             since = None;
         }
+        super::watch::at(1);
         while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
             if m.message == WM_QUIT {
                 return Ok(());
@@ -1801,6 +1808,7 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
                 DispatchMessageW(&m);
             }
         }
+        super::watch::at(2);
         while let Some(e) = EVENTS.with(|q| q.borrow_mut().pop_front()) {
             app.on(e);
         }
@@ -1832,6 +1840,7 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
         if !island {
             // Only the settings window has something to show.
             app.draw_panel(dt);
+            super::watch::at(12);
             if !app.panel.as_ref().is_some_and(|p| p.wait()) && unsafe { DwmFlush() }.is_err() {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
@@ -1842,7 +1851,9 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
             steady += 1;
             late += (t - before > 1.5 / app.hz.max(20.0)) as u64;
         }
+        super::watch::at(3);
         moving = app.step(dt);
+        super::watch::at(4);
         app.g.still = !moving;
         app.draw();
         // Its preview follows the island, but not the beat of the music.
@@ -1856,6 +1867,7 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
         work += now() - t;
         let (spent, presented) = (now() - t, app.present);
         let waiting = now();
+        super::watch::at(8);
         if moving {
             // One picture per refresh, whatever the monitor's rate.
             let before = now();

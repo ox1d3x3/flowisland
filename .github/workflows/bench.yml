@@ -4,18 +4,19 @@ permissions: { contents: read }
 jobs:
   bench:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix: { s: ['1', '2.3'], m: [slow, fast, settings] }
     steps:
       - uses: actions/checkout@v7
       - run: cargo build --locked --release
         env: { CARGO_PROFILE_RELEASE_LTO: 'off', CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16 }
       - shell: pwsh
         run: |
-          foreach ($k in @(@('1','slow'),@('1','fast'),@('2.3','slow'),@('2.3','fast'))) {
-            $env:FI_SCALE = $k[0]
-            $p = Start-Process target/release/FlowIsland.exe -ArgumentList '--demo --calm --seconds 26' -PassThru
-            python tools/bench.py $k[1]
-            $p.WaitForExit(60000) | Out-Null
-            "== scale $($k[0]) mouse $($k[1])"
-            Get-Content "$env:LOCALAPPDATA/FlowIsland/log.txt"
-            Remove-Item "$env:LOCALAPPDATA/FlowIsland/log.txt"
-          }
+          $env:FI_SCALE = '${{ matrix.s }}'
+          $a = '--demo --calm --seconds 26'
+          if ('${{ matrix.m }}' -eq 'settings') { $a += ' --settings' }
+          $p = Start-Process target/release/FlowIsland.exe -ArgumentList $a -PassThru
+          python tools/bench.py ${{ matrix.m }}
+          if (-not $p.WaitForExit(30000)) { "HUNG at the end"; Stop-Process $p }
+          Get-Content "$env:LOCALAPPDATA/FlowIsland/log.txt"

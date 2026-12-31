@@ -324,6 +324,8 @@ impl Gfx {
             self.images.retain(|_, i| i.2);
             keep_used(&self.textures);
             keep_used(&self.layouts);
+            let was = super::watch::at(0);
+            super::watch::at(if was == 9 { 10 } else { 5 });
             if let Err(e) = self.rt.EndDraw(None, None) {
                 self.rebuild()?;
                 return Err(e);
