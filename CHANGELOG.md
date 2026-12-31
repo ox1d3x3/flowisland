@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.9.0
+
+### Fixed
+- **Choosing Quick, or clicking close to any button in Settings, could make FlowIsland seem frozen.** A press that ended beside the button left the settings window holding the mouse, so the island and even the window's own cross got no clicks. A press now always lets go of the mouse, and FlowIsland notices and corrects it if that should ever happen in another way.
+- The island stands still no more while the settings window is moved by its title bar.
+- Media and sound controls try again when Windows isn't ready for them right after signing in. Before, they stayed away until the next start.
+
+### Better
+- **This PC opens smoothly.** Its lines glide instead of jumping once a second, numbers ease to their new value, and the first reading is there when the page opens.
+- Settings are written away from the screen's own thread, so a slow disk can't hold up a movement. They survive a power cut, and one setting that can't be read no longer costs the others.
+- Nothing is drawn or measured while the display is off.
+- After a crash FlowIsland starts again by itself.
+
+### Added
+- **System load on the closed island**: processor, graphics, memory and network, any of them together. Choose under **Settings › Island** or in the right-click menu.
+- **Detailed log**, off at first, under **Settings › Advanced**. It notes what happens to the millisecond and where it gets stuck, but never titles, texts, files or people.
+- **Make a report** gathers the logs, settings and devices in one file without names, towns, files or app names, shows it to you and opens the page where you can send it. Nothing is sent by itself.
+
 ## 1.8.0
 
 ### Added
