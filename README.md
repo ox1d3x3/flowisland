@@ -287,7 +287,7 @@ FlowIsland has no accounts or tracking. It connects to two places:
 - **GitHub**, to look for and download updates. It sends nothing about you beyond what any download does, and its version number. Turn off **Install updates automatically** and it connects only when you choose **Check now**.
 - **[Open-Meteo](https://open-meteo.com)**, for the weather. It sends your position rounded to about a kilometre, or the name of the town you type, and nothing else. Untick **Weather** under **Show on the island** and it never connects there.
 
-Notifications are kept in memory only. The settings file holds your choices, the town you picked, the ids of devices you unticked, your sound profiles, the names you let through quiet hours, the apps that sent notifications with your rule for each, and a count per app of what you open and dismiss. **Settings › Alerts › Forget what it learned** clears those counts and every app without a rule.
+Notifications are kept in memory only. The settings file holds your choices, the town you picked, the ids of devices you unticked, your sound profiles, the names you let through quiet hours, the apps that sent notifications with your rule for each, and a count per app of what you open and dismiss. **Settings › Alerts › Forget what it learned** clears those counts and every app without a rule. A second file, `batteries.json`, holds thirty days of battery levels by device id; **Settings › Devices** deletes it.
 
 ## Roadmap
 
