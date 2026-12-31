@@ -28,6 +28,8 @@ What the mouse page asks and changes comes from these, all under the MIT licence
 - Rapoo: [rapoo-control](https://github.com/nico2525nn/rapoo-control)
 - Pulsar: [mousectl](https://github.com/D3m0nZOnFire/mousectl)
 
+How the keyboards tell and change their profile was learned from the notes of [keyboard-protocol](https://github.com/OpenMouse-Project/keyboard-protocol). It is under the AGPL, so no code was taken from it.
+
 Weather data by [Open-Meteo.com](https://open-meteo.com), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). FlowIsland rounds it for display.
 
 Product names belong to their owners. FlowIsland is not connected with any of them.

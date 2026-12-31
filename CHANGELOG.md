@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.14.0
+
+### Added
+- **Choose the profile of your keyboard.** Click it on the open island, or on the Devices page. A keyboard on its cable now shows there too, if it has profiles to choose from.
+  - Keychron with magnetic switches (HE and TMR), on the cable.
+  - Wooting Two HE (ARM), 60HE, 60HE+, 60HE v2, 80HE, 80HE+ and UwU. The choice lasts until the keyboard is unplugged.
+  - MCHOSE Ace 68 Air II and III, Ace 68 II, Ace 68 V2 III and Mix 87 III.
+  - AULA HERO 68 XS, on the cable.
+- The profile is read back after each change. Keys, lights and switch settings are never touched.
+
 ## 1.13.0
 
 ### Added

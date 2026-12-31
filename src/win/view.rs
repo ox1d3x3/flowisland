@@ -330,7 +330,7 @@ fn headset_note(st: &Island) -> Option<&'static str> {
     let gear = st.headset_device().is_some_and(|d| d.gear.is_some());
     match &st.headset.as_ref()?.1 {
         Status::Connecting if gear => Some("Reading its settings…"),
-        Status::Failed if gear => Some("It doesn't answer. Move it to wake it up, and close its own software if that is open."),
+        Status::Failed if gear => Some("It doesn't answer. Wake it up, and close its own software if that is open."),
         Status::Connecting => Some("Connecting to its controls…"),
         Status::Failed => Some("Another app is using its controls, most likely on your phone. Close that app, and this page connects by itself."),
         Status::Ready(s) if !s.has_controls() => Some("It shares its battery, but no settings."),
