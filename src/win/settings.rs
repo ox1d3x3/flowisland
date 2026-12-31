@@ -320,6 +320,10 @@ impl Panel {
         self.s.pointer = pointer;
     }
 
+    pub fn point(&mut self, p: Option<(f32, f32)>) {
+        self.s.pointer = p;
+    }
+
     pub fn pixels(&self) -> ((i32, i32), Vec<u8>) {
         (self.g.px, self.g.pixels())
     }
