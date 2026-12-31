@@ -2,7 +2,7 @@
 use super::gfx::{Gfx, Rect};
 use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{ask, audio, clock, devices, downloads, film, headset, installs, keep, media, notify, now, pages, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
+use super::{ask, audio, clock, devices, downloads, film, headset, installs, keep, media, notify, now, pages, quiet, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
 use crate::core::audio::{Audio, Channel, Level, Profile, MAX_PROFILES};
 use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
@@ -210,6 +210,11 @@ struct App {
     /// Since when a sample of it runs.
     sample: Option<f64>,
     installs: Option<Sender<installs::Cmd>>,
+    quieter: Option<Sender<quiet::Cmd>>,
+    /// Windows' Do not disturb, where it is known, and when that was looked up.
+    quiet: Option<String>,
+    quiet_at: f64,
+    quiet_look: f64,
     content: Spring,
     light: Spring,
     alpha: Spring,
@@ -409,7 +414,7 @@ impl App {
         let mut app = Self {
             hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
-            bubble: Spring::new(0.0, 0.45, 0.25), pod: Spring::new(0.0, 0.8, 0.3), pod_w: Spring::new(34.0, 0.4, 0.1), hangs: true, aside: false, sample: None, installs: None, content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
+            bubble: Spring::new(0.0, 0.45, 0.25), pod: Spring::new(0.0, 0.8, 0.3), pod_w: Spring::new(34.0, 0.4, 0.1), hangs: true, aside: false, sample: None, installs: None, quieter: None, quiet: None, quiet_at: f64::MIN, quiet_look: 0.0, content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
             tone: Spring::new(back.is_light() as u8 as f32, 0.45, 0.0), back, second: accent,
             vol: Spring::new(0.0, 0.22, 0.0), beat: f32::NAN, peak: Default::default(), metering: false, ghost: (0.0, Rect::default()), side: 0.0, turned: 0.0, animate: shell::animations(),
@@ -785,6 +790,25 @@ impl App {
                     self.active_at = t;
                 }
             }
+            Msg::Quiet(now, asked) => {
+                let first = self.quiet_at == f64::MIN;
+                self.quiet_at = t;
+                if now.as_deref() == Some(quiet::OFF) && self.cfg.popups_before.is_some() && !asked {
+                    if first {
+                        // Some PCs forget it when they restart.
+                        self.popups(true);
+                    } else {
+                        // Turned off by hand, and that counts.
+                        self.cfg.popups_before = None;
+                        self.save = true;
+                    }
+                }
+                if asked && now.is_none() {
+                    self.say("Windows didn't allow it. Turn on Do not disturb in its settings");
+                    shell::open("ms-settings:notifications".into());
+                }
+                self.quiet = now;
+            }
             Msg::Installs(from, list, ends) => {
                 trace::note(|| format!("installing: {from:?}, {} under way, {} ended otherwise", list.len(), ends.len()));
                 self.st.progress.sync(from, if self.cfg.progress { list } else { vec![] }, &ends, t);
@@ -1032,12 +1056,14 @@ impl App {
             Event::Disconnected(_) => 0,
             Event::Connected(_) => 1,
             Event::Low(_) => 2,
+            Event::Empty(_) => 3,
         });
         for e in news {
             let hud = match e {
                 Event::Connected(d) if self.cfg.connect_alerts => Hud::Device(DeviceNews::Connected, d),
                 Event::Disconnected(d) if self.cfg.connect_alerts => Hud::Device(DeviceNews::Disconnected, d),
                 Event::Low(d) => Hud::Device(DeviceNews::Low, d),
+                Event::Empty(d) => Hud::Device(DeviceNews::Empty, d),
                 _ => continue,
             };
             self.st.show_hud(hud, t);
@@ -1219,7 +1245,10 @@ impl App {
                     if name.is_empty() { shell::open(d.to_string_lossy().into_owned()) } else { shell::reveal(d.join(name)) }
                 }
             }
-            Act::OpenDnd => shell::open("ms-settings:notifications".into()),
+            Act::SetUp => {
+                self.popups(true);
+                self.act(Act::WelcomeDone);
+            }
             Act::WelcomeDone => {
                 self.st.welcome = false;
                 self.cfg.welcomed = true;
@@ -1336,6 +1365,13 @@ impl App {
             self.quit(Leave::Restart);
         }
         self.check(t);
+        // Follows what is chosen in Windows itself.
+        if (self.panel.is_some() || self.cfg.popups_before.is_some()) && t - self.quiet_look > if self.panel.is_some() { 2.0 } else { 60.0 } {
+            self.quiet_look = t;
+            if let Some(q) = &self.quieter {
+                let _ = q.send(quiet::Cmd::Look);
+            }
+        }
         self.note_batteries(t);
         if std::mem::take(&mut self.save) {
             keep::write(self.path.clone(), self.cfg.text());
@@ -1881,7 +1917,25 @@ impl App {
     fn info(&self) -> Info<'_> {
         Info {
             cfg: &self.cfg, st: &self.st, back: self.back, accent: self.accent, second: self.second, tone: self.tone.pos, system_accent: self.system_accent,
-            windows_light: self.windows_light, clock: &self.clock, date: &self.date, fahrenheit: self.fahrenheit(), animate: self.animate, update: self.update.as_ref(), taken: &self.taken,
+            windows_light: self.windows_light, clock: &self.clock, date: &self.date, fahrenheit: self.fahrenheit(), animate: self.animate, update: self.update.as_ref(), quiet: self.quiet.as_deref(), taken: &self.taken,
+        }
+    }
+
+    /// Stops Windows' own pop-ups, or puts back what was there before.
+    fn popups(&mut self, on: bool) {
+        let to = if on {
+            if self.cfg.popups_before.is_none() {
+                self.cfg.popups_before = Some(self.quiet.clone().unwrap_or(quiet::OFF.into()));
+            }
+            quiet::ON.into()
+        } else {
+            self.cfg.popups_before.take().unwrap_or(quiet::OFF.into())
+        };
+        self.save = true;
+        if let Some(t) = &self.quieter {
+            let _ = t.send(quiet::Cmd::Use(to));
+        } else if self.demo {
+            self.quiet = Some(to);
         }
     }
 
@@ -2019,6 +2073,8 @@ impl App {
             },
             Do::Place => return self.ask(Ask::Place),
             Do::Here => c.place = None,
+            Do::SetUp(on) => return self.popups(on),
+            Do::Access => shell::open("ms-settings:privacy-notifications".into()),
             Do::Popups => shell::open("ms-settings:notifications".into()),
             Do::Samples => self.test_notifications(),
             Do::Forget => {
@@ -2394,6 +2450,7 @@ pub fn run() -> Result<()> {
     shelf::accept(hwnd, ui.clone(), app.cfg.shelf_on);
     app.shelf();
     if demo {
+        app.quiet = Some(quiet::OFF.into());
         app.st.sync(vec![], &app.cfg, now());
         app.st.set_media(Some(sample_media()), now());
         app.st.audio = sample_audio();
@@ -2416,6 +2473,9 @@ pub fn run() -> Result<()> {
         sensors::start(ui.clone());
         downloads::start(ui.clone());
         app.installs = Some(installs::start(ui.clone(), app.cfg.progress));
+        let quiet = quiet::start(ui.clone());
+        let _ = quiet.send(quiet::Cmd::Look);
+        app.quieter = Some(quiet);
         app.stats = Some(stats::start(ui.clone()));
         app.devices = Some(devices::start(ui.clone(), app.cfg.devices));
         app.weather = Some(weather::start(ui.clone(), app.cfg.weather, app.cfg.place.clone()));
@@ -2666,6 +2726,7 @@ fn report_text(cfg: &Config) -> String {
             }
         }
     }
+    s += &format!("Do not disturb\n  {}\n", quiet::probe());
     s += &format!("Updates\n  {}\n", update::probe());
     if cfg.weather {
         s += &format!("Weather service {}\n", weather::check());
@@ -2887,6 +2948,8 @@ fn snapshot(dir: &str) -> Result<()> {
     shot(&mut app, "22-device-connected");
     app.st.show_hud(Hud::Device(DeviceNews::Low, d[1].clone()), now() + 60.0);
     shot(&mut app, "23-device-low");
+    app.st.show_hud(Hud::Device(DeviceNews::Empty, Device { battery: Some(7), ..d[1].clone() }), now() + 60.0);
+    shot(&mut app, "231-device-empty");
     app.st.tick(now() + 100.0, false);
     app.st.show_hud(Hud::Output("Arctis Nova 7".into()), now() + 60.0);
     shot(&mut app, "24-output");
@@ -3153,6 +3216,7 @@ fn snapshot(dir: &str) -> Result<()> {
     app.st.page = Page::Home;
     app.st.expanded = false;
     let mut window = settings::Panel::picture(2.0, preview_island())?;
+    app.quiet = Some(quiet::OFF.into());
     let shots = [
         (62, "", Tab::Themes, 0.0, None), (63, "Neon", Tab::Themes, 420.0, Some((300.0, 520.0))), (64, "Aurora", Tab::Island, 0.0, None), (65, "Lavender", Tab::Behaviour, 0.0, None),
         (66, "Sky", Tab::Alerts, 0.0, None), (67, "Graphite", Tab::Devices, 0.0, None), (68, "Gold", Tab::Advanced, 0.0, None), (69, "Rose", Tab::Themes, 0.0, None), (70, "Ember", Tab::About, 0.0, None),

@@ -160,6 +160,9 @@ pub enum Do {
     Place,
     Here,
     Popups,
+    /// Turns Windows' own pop-ups off, or puts back what was there.
+    SetUp(bool),
+    Access,
     Samples,
     Forget,
     ForgetBatteries,
@@ -283,6 +286,8 @@ pub struct Info<'a> {
     pub fahrenheit: bool,
     pub animate: bool,
     pub update: Option<&'a UpdateNews>,
+    /// Windows' Do not disturb, where it is known.
+    pub quiet: Option<&'a str>,
     /// Shortcuts another app has.
     pub taken: &'a BTreeSet<Hotkey>,
 }
@@ -879,9 +884,20 @@ impl Pen<'_> {
                 ]);
             }
             Tab::Alerts => {
+                self.head(y, "Set up notifications");
+                let open = ("Windows settings".to_string(), Do::Popups);
+                let (about, buttons) = match i.quiet {
+                    None => ("Turn on Do not disturb there, so that nothing shows twice", vec![open]),
+                    Some(q) if q == super::quiet::OFF => ("Now everything shows twice. One press turns on Do not disturb", vec![open, ("Set it up".into(), Do::SetUp(true))]),
+                    Some(_) => ("All set. Only the island shows notifications, and Notification Center keeps them", vec![open, ("Put it back".into(), Do::SetUp(false))]),
+                };
+                let mut all = vec![row("Windows' own pop-ups", about, Ctl::Buttons(buttons))];
+                if i.st.access_denied {
+                    all.push(row("Access to notifications", "Windows holds them back from FlowIsland. Allow it there", Ctl::Buttons(vec![("Allow in Windows".into(), Do::Access)])));
+                }
+                self.card(y, all);
                 self.head(y, "Notifications");
                 self.card(y, vec![
-                    row("Windows' own pop-ups", "Turn them off, so that nothing shows twice", Ctl::Buttons(vec![("Open Windows settings".into(), Do::Popups)])),
                     row("Sound", "", flag(c.sound, Flag::Sound)),
                     row("Try it", "Shows a few samples", Ctl::Buttons(vec![("Send samples".into(), Do::Samples)])),
                     row("Smart sorting", "It learns which apps you open and which you dismiss", Ctl::Buttons(vec![("Forget what it learned".into(), Do::Forget)])),

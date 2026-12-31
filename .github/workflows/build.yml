@@ -63,6 +63,8 @@ jobs:
           $p.WaitForExit(60000) | Out-Null
           python tools/keys.py target/release/FlowIsland.exe shots
           if ($LASTEXITCODE) { throw 'shortcuts, rules or quiet hours do not work' }
+          python tools/setup.py target/release/FlowIsland.exe
+          if ($LASTEXITCODE) { throw 'the pop-ups of Windows do not go and come back' }
           python tools/sensors.py target/release/FlowIsland.exe shots
           if ($LASTEXITCODE) { throw 'a microphone in use does not show' }
           python tools/downloads.py target/release/FlowIsland.exe shots

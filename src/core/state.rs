@@ -83,6 +83,7 @@ pub enum DeviceNews {
     Connected,
     Disconnected,
     Low,
+    Empty,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -394,6 +395,8 @@ impl Island {
             return;
         }
         let secs = match hud {
+            Hud::Device(DeviceNews::Low, _) => 6.0,
+            Hud::Device(DeviceNews::Empty, _) => 12.0,
             Hud::Device(..) => 4.0,
             Hud::Power { .. } => 3.0,
             Hud::Update(_) | Hud::Sensor(_) => 4.0,

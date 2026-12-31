@@ -72,7 +72,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 1. Download [`FlowIsland-app.zip`](https://github.com/ox1d3x3/flowisland/releases/latest/download/FlowIsland-app.zip) and unzip it to a folder you can write to, such as one in Documents.
 2. Open `FlowIsland.exe`. It is not code-signed, so Windows may show **Windows protected your PC**. Choose **More info**, then **Run anyway**.
 3. Allow access to notifications if Windows asks.
-4. Turn on **Do not disturb** when the island suggests it. This stops Windows' own pop-ups. Notifications still arrive in the island and in Notification Center.
+4. Press **Set it up** when the island offers it. This turns on **Do not disturb** in Windows, which stops its own pop-ups. Notifications still arrive in the island and in Notification Center. Apps on Windows' priority list may still pop up.
 
 | To | Do this |
 |---|---|
@@ -263,7 +263,7 @@ The ways to read them come from [Battery Hub](https://github.com/battery-hub/bat
 
 **A notification didn't pop up.** Look for the moon on the island: it is quiet, and the notification waits in the list. Otherwise see whether its app is set to Silent or Block under **Settings › Apps**.
 
-**Everything pops up twice.** Turn on Do not disturb in Windows.
+**Everything pops up twice.** Press **Set it up** under **Settings › Alerts**. **Put it back** there undoes it; do that before you stop using FlowIsland, or Windows stays quiet.
 
 **A device is missing or shows no level.** Turn it on and use it for a moment, then wait a minute. Close the maker's own software if it is open, as it can hold the device. To see what FlowIsland finds, run `FlowIsland.exe --report` in the program's folder, then open `report.txt` in `%LOCALAPPDATA%\FlowIsland`. It lists product ids, device names, sound devices and whether GitHub and the weather service can be reached, but no addresses or serial numbers.
 

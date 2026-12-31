@@ -81,7 +81,8 @@ pub enum Act {
     ClearAll,
     Group(String),
     FixAccess,
-    OpenDnd,
+    /// Turns Windows' own pop-ups off.
+    SetUp,
     /// A file on the shelf: a click opens it, and it can be dragged away.
     File(String),
     /// Drags everything on the shelf away.
@@ -840,6 +841,7 @@ fn hud(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
                 DeviceNews::Connected => ("Connected", v.pal.accent),
                 DeviceNews::Disconnected => ("Disconnected", v.pal.fg.mix(v.pal.bg, 0.4)),
                 DeviceNews::Low => ("Battery low", v.pal.fix(RED)),
+                DeviceNews::Empty => ("Charge it now, almost empty", v.pal.fix(RED)),
             };
             g.text(s, Font::Body, Rect { y: cy + 1.0, h: 17.0, ..t }, c, 0.95, Align::Left);
             if let Some(b) = d.battery {
@@ -983,12 +985,12 @@ fn welcome(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     let x = r.x + PAD + 4.0;
     g.text("Let the island replace Windows pop-ups", Font::Title, Rect::new(x, r.y + 16.0, w, 20.0), v.pal.fg, 1.0, Align::Left);
     g.text_lines(
-        "Turn on Do not disturb in Windows. Pop-ups stop, notifications still arrive here and stay in Notification Center.",
+        "One press turns on Do not disturb in Windows. Its pop-ups stop, and notifications still arrive here and in Notification Center.",
         Font::Body, Rect::new(x, r.y + 41.0, w, 54.0), v.pal.fg, 0.7, Align::Left, true,
     );
     let y = r.y + r.h - 46.0;
-    button(g, v, Rect::new(x, y, 190.0, 32.0), "Open Windows settings", true, Act::OpenDnd, hits);
-    button(g, v, Rect::new(x + 200.0, y, 84.0, 32.0), "Done", false, Act::WelcomeDone, hits);
+    button(g, v, Rect::new(x, y, 110.0, 32.0), "Set it up", true, Act::SetUp, hits);
+    button(g, v, Rect::new(x + 120.0, y, 84.0, 32.0), "Not now", false, Act::WelcomeDone, hits);
 }
 
 fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {

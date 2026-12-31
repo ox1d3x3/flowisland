@@ -15,6 +15,7 @@ mod notify;
 mod pages;
 mod pnp;
 mod screen;
+mod quiet;
 mod sensors;
 mod settings;
 mod shelf;
@@ -74,6 +75,8 @@ pub enum Msg {
     Stats(Reading),
     /// What this source is installing, and which ended otherwise than well.
     Installs(Source, Vec<Job>, Vec<(String, End)>),
+    /// Windows' Do not disturb, or None if it can't be read. True if that was just asked for.
+    Quiet(Option<String>, bool),
     /// Who uses the microphone and the camera.
     Sensors(Vec<Use>),
     Devices(Vec<Device>),
@@ -105,6 +108,7 @@ impl Msg {
             Msg::Shelf(_) => "shelf",
             Msg::Files(_) => "downloads",
             Msg::Stats(_) => "load",
+            Msg::Quiet(..) => "Do not disturb",
             Msg::Installs(..) => "installing",
             Msg::Sensors(_) => "microphone or camera use",
             Msg::Devices(_) => "devices",
