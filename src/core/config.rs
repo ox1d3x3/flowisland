@@ -119,6 +119,8 @@ pub struct Config {
     pub low_battery: u8,
     /// Fetch and install new versions. Off: only when asked.
     pub auto_update: bool,
+    /// Write down what happens in detail, to find faults with.
+    pub detailed_log: bool,
     /// A version that did not run here, so it is not tried again.
     pub failed_update: String,
     pub scale_percent: u32,
@@ -260,6 +262,7 @@ impl Default for Config {
             load_memory: false,
             load_net: false,
             auto_update: true,
+            detailed_log: false,
             failed_update: String::new(),
             scale_percent: 100,
             display: String::new(),

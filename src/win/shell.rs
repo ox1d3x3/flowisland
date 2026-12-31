@@ -41,6 +41,18 @@ pub fn crashed(what: &str) {
     }
 }
 
+/// Memory in MB and handles this program has.
+pub fn holds() -> (usize, u32) {
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    let (mut m, mut n) = (PROCESS_MEMORY_COUNTERS::default(), 0);
+    unsafe {
+        let _ = GetProcessMemoryInfo(GetCurrentProcess(), &mut m, std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32);
+        let _ = GetProcessHandleCount(GetCurrentProcess(), &mut n);
+    }
+    (m.PagefileUsage >> 20, n)
+}
+
 /// Opens an address, settings page or app without ever showing an error box.
 pub fn open(target: String) {
     std::thread::spawn(move || unsafe {
@@ -54,7 +66,7 @@ pub fn open(target: String) {
             ..Default::default()
         };
         if let Err(e) = ShellExecuteExW(&mut i) {
-            log(&format!("could not open {target}: {e}"));
+            log(&format!("could not open {}: {e}", if target.contains(":\\") { "a file" } else { &target }));
         }
     });
 }
