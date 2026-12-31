@@ -73,7 +73,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 | To | Do this |
 |---|---|
 | **Update** | FlowIsland does this itself, see [Updates](#updates). To do it by hand, quit, replace the file and open it again. Your settings are kept. |
-| **Start with Windows** | Right-click the island and choose **Start with Windows**. |
+| **Start with Windows** | Right-click the island › **Settings** › **Behaviour**. |
 | **Remove** | Turn off **Start with Windows**, quit, then delete the program and `%LOCALAPPDATA%\FlowIsland`. |
 
 ## Features
@@ -92,9 +92,14 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 
 ### Wireless devices
 - Battery levels for mice, keyboards, headsets and controllers, over Bluetooth and the USB receivers of more than 80 brands.
-- Up to four levels stay on the closed island, also while music plays. A laptop's own battery is one of them. Untick any you don't want there, or choose **Show every battery**. Connected devices whose level Windows and FlowIsland can't read are greyed out in the same menu.
+- Up to four levels stay on the closed island, also while music plays. A laptop's own battery is one of them. Switch off any you don't want there under **Settings › Devices**.
 - Separate icons for mice, keyboards, headphones, earbuds, speakers, controllers, phones, watches, pens and laptops. A low battery moves to the front and turns red; a charging one is green with a bolt.
 - A message when a device connects or disconnects, and a warning at 20%. A mouse that falls asleep is dimmed, not reported as disconnected.
+
+### Themes
+- Sixteen ready-made themes, plain black and white, and one that follows Windows' light or dark setting.
+- Mix your own: a background, an accent and a second colour that bars and light run into. Text is adjusted so that any mix stays readable.
+- Save up to twelve, share one as a short code, or let **Surprise me** choose.
 
 ### Headsets
 - Click your headset for its own page: noise cancelling, transparency and their strength, equaliser, and switches such as pausing when you take it off. What it shows depends on what the headset can do.
@@ -144,34 +149,38 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 | Click a speaker or microphone icon | Mute or unmute |
 | Click a notification | Open its app |
 | Swipe sideways, or press the cross | Dismiss it |
-| Right-click the island or tray icon | Settings and Quit |
+| Right-click the island or tray icon | Settings, Sound, the switches you use most, and Quit |
 
 ## Settings
 
-Right-click the island.
+Right-click the island or its tray icon and choose **Settings**. Changes show at once, on the island and in the preview.
 
-| Setting | Choices | At first |
-|---|---|---|
-| Mac-style notch | On or off | Off |
-| OLED pixel shift | On or off | On |
-| Open on hover | On or off | On |
-| Show on the island | Time, Date, Weather, Batteries | All |
-| Weather | A town, or this PC's location; Celsius or Fahrenheit | This PC's location, and what is usual in your region |
-| Theme | Black, White, Match Windows | Black |
-| Colour | From music and apps, Windows accent, None | From music and apps |
-| Background | Solid, Glass | Solid |
-| When idle | Stay bright, Dim, Hide | Dim |
-| Size | 85%, 100%, 115%, 130% | 100% |
-| Devices and batteries › Read wireless devices | On or off | On |
-| Devices and batteries › Which batteries | Tick devices | The first four |
-| Devices and batteries › Tell me when devices connect | On or off | On |
-| Devices and batteries › Warn when a battery is low | On or off | On |
-| Glow on the media bar | On or off | On |
-| Notification sound | On or off | On |
-| Show volume changes | On or off | On |
-| Minimise in full screen | On or off | Off |
-| Start with Windows | On or off | Off |
-| Updates › Install updates automatically | On or off | On |
+<p align="center"><img src="docs/settings.png" alt="The settings window in two themes, with the live preview, the themes and the colour picker"></p>
+
+| Page | Setting | Choices | At first |
+|---|---|---|---|
+| **Themes** | Theme | Black, White, Match Windows, 16 themes, your own | Black |
+| | Take the colour from | The theme, Music and apps, Windows, No colour | Music and apps |
+| **Island** | Shown while nothing is going on | Time, Date, Weather, Batteries | All |
+| | Weather | A town, or this PC's location; Celsius or Fahrenheit | This PC's location, and what is usual in your region |
+| | Shape | Floating, Notch | Floating |
+| | Size | 75% to 150% | 100% |
+| | Distance from the top | 0 to 40 | 8 |
+| | Display | Any connected one | The main one |
+| **Behaviour** | Open on hover | On or off, after 0.1 to 1 second | On, 0.22 seconds |
+| | Close after the pointer leaves | 0.2 to 3 seconds | 0.7 seconds |
+| | When idle | Stays bright, Dims, Hides; after 5 to 120 seconds; how bright | Dims to 42% after 20 seconds |
+| | Minimise in full screen | On or off | Off |
+| | Start with Windows | On or off | Off |
+| **Alerts** | Notification sound, volume changes, devices connecting | On or off | On |
+| | Warn when a battery is below | Never, or 5% to 50% | 20% |
+| **Devices** | Read wireless devices, and which batteries the island shows | On or off | On |
+| **Advanced** | Feel | Calm, Fluid, Lively, Quick | Fluid |
+| | Background | Solid, Glass | Solid |
+| | Coloured light | 0% to 200% | 100% |
+| | Glow on the media bar, OLED pixel shift | On or off | On |
+| | Corners when open | 8 to 28 | 28 |
+| **Updates** | Install updates automatically | On or off | On |
 
 While batteries are kept on the island, **Hide** dims the island instead, so the levels stay in view.
 
@@ -185,7 +194,7 @@ FlowIsland looks for a new release on GitHub a minute after it starts and every 
 
 If the new version stops with an error in its first ten seconds, the previous one comes back and that version is not tried again. The checksum catches damaged downloads. The program is not code-signed, so trust in an update rests on this GitHub repository.
 
-Right-click › **Updates** has **Check now**, **What's new** and the switch for automatic updates. If the program is in a folder it can't write to, such as Program Files, it tells you about new versions instead.
+**Settings › Updates** has **Check now**, **What's new** and the switch for automatic updates. If the program is in a folder it can't write to, such as Program Files, it tells you about new versions instead.
 
 ## Supported devices
 
@@ -218,7 +227,7 @@ The ways to read them come from [Battery Hub](https://github.com/battery-hub/bat
 
 **A headset's page says another app is using it.** Headsets talk to one app at a time. Close the maker's app on your phone.
 
-**No weather.** Windows only shares where the PC is if **Location** is on for desktop apps. Or right-click › **Weather** › **Choose a town**.
+**No weather.** Windows only shares where the PC is if **Location** is on for desktop apps. Or choose a town under **Settings › Island**.
 
 **The volume of an app is not listed.** Apps appear once they have played sound on the current output.
 
@@ -232,7 +241,7 @@ The ways to read them come from [Battery Hub](https://github.com/battery-hub/bat
 - Clicking a notification opens the app, not always the exact message.
 - AirPods and Beats show their levels only. Windows can't reach their noise control without a special driver.
 - Of the headset controls, only some have been tried on real hardware. Headsets of the same brand can differ.
-- The island shows on the main display only.
+- The island shows on one display at a time.
 - Windows has no documented way to choose the default sound device. FlowIsland uses the same internal interface as other sound switchers, which a future Windows update could change.
 
 ## Privacy
@@ -242,14 +251,13 @@ FlowIsland has no accounts or tracking. It connects to two places:
 - **GitHub**, to look for and download updates. It sends nothing about you beyond what any download does, and its version number. Turn off **Install updates automatically** and it connects only when you choose **Check now**.
 - **[Open-Meteo](https://open-meteo.com)**, for the weather. It sends your position rounded to about a kilometre, or the name of the town you type, and nothing else. Untick **Weather** under **Show on the island** and it never connects there.
 
-Notifications are kept in memory only. The settings file holds your choices, the town you picked, the ids of devices you unticked, and a count per app of what you open and dismiss. **Forget sorting habits** in the menu clears those counts.
+Notifications are kept in memory only. The settings file holds your choices, the town you picked, the ids of devices you unticked, and a count per app of what you open and dismiss. **Settings › Alerts › Forget what it learned** clears those counts.
 
 ## Roadmap
 
 1. Rules per app, quiet hours and priority contacts
-2. A settings page, themes and your own colours
-3. More than one display, and keyboard shortcuts
-4. Battery history and time left
+2. Keyboard shortcuts
+3. Battery history and time left
 
 ## Build from source
 

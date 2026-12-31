@@ -1,4 +1,5 @@
 use super::rank::Habits;
+use super::theme::Mix;
 use super::weather::Place;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fs, io, path::Path};
@@ -18,11 +19,48 @@ pub enum Look {
     Windows,
 }
 
+/// How the island moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Motion {
+    Calm,
+    Fluid,
+    Lively,
+    Quick,
+}
+
+impl Motion {
+    /// What to multiply the length of a movement and its bounce by.
+    pub fn feel(self) -> (f32, f32) {
+        match self {
+            Motion::Calm => (1.45, 0.0),
+            Motion::Fluid => (1.0, 1.0),
+            Motion::Lively => (1.1, 1.9),
+            Motion::Quick => (0.62, 0.35),
+        }
+    }
+}
+
+/// Where the accent colour comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Theme,
+    /// Album art and app icons.
+    Media,
+    Windows,
+    None,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub notch: bool,
     pub look: Look,
+    /// Colours that take the place of `look`.
+    pub theme: Option<Mix>,
+    /// Accents are the theme's own, where there is one.
+    pub theme_accent: bool,
+    /// Combinations the user kept.
+    pub mixes: Vec<Mix>,
     pub dynamic_theme: bool,
     /// No colour at all: accents use the text colour.
     pub mono: bool,
@@ -63,8 +101,68 @@ pub struct Config {
     /// A version that did not run here, so it is not tried again.
     pub failed_update: String,
     pub scale_percent: u32,
+    /// Windows' name for the display the island is on. Empty is the main one.
+    pub display: String,
+    pub motion: Motion,
+    /// Strength of the coloured light, in percent.
+    pub light: u32,
+    /// Radius of the corners once the island is open.
+    pub corners: u32,
+    /// Distance from the top edge.
+    pub gap: u32,
+    /// Milliseconds the pointer rests on the island before it opens.
+    pub hover_after: u32,
+    /// Milliseconds after the pointer leaves before the panel closes.
+    pub close_after: u32,
+    /// Seconds without activity before the island dims or hides.
+    pub idle_after: u32,
+    /// How visible it stays when dimmed, in percent.
+    pub idle_light: u32,
     pub welcomed: bool,
     pub habits: Habits,
+}
+
+pub const MAX_MIXES: usize = 12;
+
+/// Settings with a slider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Dial {
+    Size,
+    Light,
+    Corners,
+    Gap,
+    HoverAfter,
+    CloseAfter,
+    IdleAfter,
+    IdleLight,
+    LowBattery,
+}
+
+impl Dial {
+    pub const ALL: [Dial; 9] = [Dial::Size, Dial::Light, Dial::Corners, Dial::Gap, Dial::HoverAfter, Dial::CloseAfter, Dial::IdleAfter, Dial::IdleLight, Dial::LowBattery];
+    /// Least, most and step.
+    pub fn range(self) -> (u32, u32, u32) {
+        match self {
+            Dial::Size => (75, 150, 5),
+            Dial::Light => (0, 200, 10),
+            Dial::Corners => (8, 28, 1),
+            Dial::Gap => (0, 40, 1),
+            Dial::HoverAfter => (100, 1000, 20),
+            Dial::CloseAfter => (200, 3000, 100),
+            Dial::IdleAfter => (5, 120, 5),
+            Dial::IdleLight => (10, 90, 2),
+            Dial::LowBattery => (0, 50, 5),
+        }
+    }
+    pub fn say(self, v: u32) -> String {
+        match self {
+            Dial::LowBattery if v == 0 => "Never".into(),
+            Dial::Size | Dial::Light | Dial::IdleLight | Dial::LowBattery => format!("{v}%"),
+            Dial::Corners | Dial::Gap => v.to_string(),
+            Dial::HoverAfter | Dial::CloseAfter => format!("{:.1$} s", v as f32 / 1000.0, if self == Dial::HoverAfter { 2 } else { 1 }),
+            Dial::IdleAfter => format!("{v} s"),
+        }
+    }
 }
 
 impl Default for Config {
@@ -72,6 +170,9 @@ impl Default for Config {
         Self {
             notch: false,
             look: Look::Black,
+            theme: None,
+            theme_accent: true,
+            mixes: vec![],
             dynamic_theme: true,
             mono: false,
             true_black: true,
@@ -95,6 +196,15 @@ impl Default for Config {
             auto_update: true,
             failed_update: String::new(),
             scale_percent: 100,
+            display: String::new(),
+            motion: Motion::Fluid,
+            light: 100,
+            corners: 28,
+            gap: 8,
+            hover_after: 220,
+            close_after: 700,
+            idle_after: 20,
+            idle_light: 42,
             welcomed: false,
             habits: Habits::default(),
         }
@@ -109,7 +219,67 @@ impl Config {
             .unwrap_or_default();
         c.scale_percent = c.scale_percent.clamp(75, 150);
         c.low_battery = c.low_battery.min(50);
+        for d in Dial::ALL {
+            let v = c.dial(d);
+            c.turn(d, v);
+        }
+        c.mixes.truncate(MAX_MIXES);
         c
+    }
+    pub fn source(&self) -> Source {
+        match () {
+            _ if self.mono => Source::None,
+            _ if self.theme.is_some() && self.theme_accent => Source::Theme,
+            _ if self.dynamic_theme => Source::Media,
+            _ => Source::Windows,
+        }
+    }
+    pub fn take_from(&mut self, s: Source) {
+        self.mono = s == Source::None;
+        if !self.mono {
+            self.theme_accent = s == Source::Theme;
+            self.dynamic_theme = s != Source::Windows;
+        }
+    }
+    pub fn dial(&self, d: Dial) -> u32 {
+        match d {
+            Dial::Size => self.scale_percent,
+            Dial::Light => self.light,
+            Dial::Corners => self.corners,
+            Dial::Gap => self.gap,
+            Dial::HoverAfter => self.hover_after,
+            Dial::CloseAfter => self.close_after,
+            Dial::IdleAfter => self.idle_after,
+            Dial::IdleLight => self.idle_light,
+            Dial::LowBattery => self.low_battery as u32,
+        }
+    }
+    /// Sets a dial to the nearest step it has.
+    pub fn turn(&mut self, d: Dial, v: u32) {
+        let (min, max, step) = d.range();
+        let v = min + (v.clamp(min, max) - min + step / 2) / step * step;
+        match d {
+            Dial::Size => self.scale_percent = v,
+            Dial::Light => self.light = v,
+            Dial::Corners => self.corners = v,
+            Dial::Gap => self.gap = v,
+            Dial::HoverAfter => self.hover_after = v,
+            Dial::CloseAfter => self.close_after = v,
+            Dial::IdleAfter => self.idle_after = v,
+            Dial::IdleLight => self.idle_light = v,
+            Dial::LowBattery => self.low_battery = v as u8,
+        }
+    }
+    /// Everything as it was at first, except what the user made or what this PC taught.
+    pub fn reset(&mut self) {
+        *self = Self {
+            mixes: std::mem::take(&mut self.mixes),
+            habits: std::mem::take(&mut self.habits),
+            failed_update: std::mem::take(&mut self.failed_update),
+            place: self.place.take(),
+            welcomed: self.welcomed,
+            ..Self::default()
+        };
     }
     /// Writes to a temporary file first, so a crash cannot leave half a file.
     pub fn save(&self, path: &Path) -> io::Result<()> {
@@ -125,6 +295,7 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::theme::Hex;
     #[test]
     fn round_trip_and_corrupt() {
         let dir = std::env::temp_dir().join(format!("flowisland-test-{}", std::process::id()));
@@ -139,6 +310,35 @@ mod tests {
         fs::write(&p, r#"{"notch":true,"scale_percent":9000,"hide_fullscreen":true}"#).unwrap();
         let c = Config::load(&p);
         assert!(!c.minimise_fullscreen && c.look == Look::Black && !c.mono && c.notch && c.time && c.date && c.weather && c.hover && c.place.is_none() && c.sound && c.glow && c.devices && c.island_batteries && c.auto_update && c.low_battery == 20 && c.scale_percent == 150);
+        assert!(c.theme.is_none() && c.source() == Source::Media && c.gap == 8 && c.motion == Motion::Fluid && c.hover_after == 220);
+        // Colours survive, and a damaged one costs nothing else.
+        fs::write(&p, r##"{"notch":true,"theme":{"back":"#0B1020","accent":"oops","second":"#B28DFF"},"gap":900,"hover_after":0}"##).unwrap();
+        let c = Config::load(&p);
+        assert_eq!(c.theme, Some(Mix { back: Hex(0x0B1020), accent: Hex(0), second: Hex(0xB28DFF) }));
+        assert!(c.notch && c.gap == 40 && c.hover_after == 100 && c.source() == Source::Theme);
         fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn dials_and_sources() {
+        let mut c = Config::default();
+        for d in Dial::ALL {
+            let was = c.dial(d);
+            c.turn(d, was);
+            assert_eq!(c.dial(d), was, "{d:?} starts between two steps");
+            let (min, max, _) = d.range();
+            c.turn(d, 0);
+            assert_eq!(c.dial(d), min);
+            c.turn(d, u32::MAX);
+            assert_eq!(c.dial(d), max, "{d:?}");
+        }
+        c.theme = Some(crate::core::theme::THEMES[0].1);
+        for s in [Source::Theme, Source::Media, Source::Windows, Source::None, Source::Theme] {
+            c.take_from(s);
+            assert_eq!(c.source(), s);
+        }
+        c.mixes.push(crate::core::theme::THEMES[1].1);
+        c.reset();
+        assert_eq!(c, Config { mixes: c.mixes.clone(), ..Default::default() });
+        assert_eq!(c.mixes.len(), 1);
     }
 }

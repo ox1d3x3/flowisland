@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.0
+
+### Added
+- **Settings window** with a live preview of the island. The right-click menu keeps only what you use often.
+- **Themes**: sixteen of them, besides black, white and following Windows.
+- **Your own colours**: choose a background, an accent and a second colour, save up to twelve combinations, and share one as a code. Text always stays readable.
+- **Feel**: calm, fluid, lively or quick motion.
+- The display the island is on, its distance from the top and the shape of its corners.
+- How long to rest the pointer before it opens, when it closes, when it dims and how far, how strong its light is, and at which level a battery is low.
+- Reset all settings.
+
 ## 1.1.0
 
 ### Added

@@ -376,6 +376,22 @@ impl Gfx {
         r
     }
 
+    /// Shows the picture in an ordinary window.
+    pub fn paint(&mut self, hwnd: HWND) -> Result<()> {
+        if self.direct() {
+            return self.present(hwnd, 0, 0, self.px.1, 1.0);
+        }
+        if let Out::Memory(m) = &self.out {
+            unsafe {
+                let _ = GdiFlush();
+                let to = GetDC(Some(hwnd));
+                let _ = BitBlt(to, 0, 0, self.px.0, self.px.1, Some(m.dc), 0, 0, SRCCOPY);
+                ReleaseDC(Some(hwnd), to);
+            }
+        }
+        Ok(())
+    }
+
     /// The picture as it is in memory. Empty when drawing straight to the screen.
     pub fn pixels(&self) -> Vec<u8> {
         let Out::Memory(m) = &self.out else { return vec![] };
@@ -472,9 +488,27 @@ impl Gfx {
         unsafe { self.rt.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius }, self.ink(c, a), width, None) }
     }
 
-    /// The played part of a media bar: tinted at the start, white at the head, with light
+    /// A bar that runs from one colour into another.
+    pub fn sweep(&self, r: Rect, radius: f32, from: Rgb, to: Rgb, a: f32) {
+        if from == to {
+            return self.fill(r, radius, from, a);
+        }
+        self.gradient(r, radius, "sweep", (64, 1), &[from, to], a, |u, _| (from.mix(to, u), 1.0));
+    }
+
+    /// Any small picture, stretched over a rounded area. `name` and `c` tell it from others.
+    #[allow(clippy::too_many_arguments)]
+    pub fn gradient(&self, r: Rect, radius: f32, name: &str, n: (u32, u32), c: &[Rgb], a: f32, f: impl Fn(f32, f32) -> (Rgb, f32)) {
+        let k: Vec<_> = c.iter().map(|c| bits(*c)).collect();
+        let q = radius.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
+        if let Ok(b) = self.soft(key((name, k)), n, r, a * self.fade, f) {
+            unsafe { self.rt.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: q, radiusY: q }, &b) }
+        }
+    }
+
+    /// The played part of a media bar: tinted at the start, `head` at its end, with light
     /// that opens towards the head like a comet. `power` is 0 to 1.
-    pub fn comet(&self, bar: Rect, c: Rgb, head: Rgb, power: f32) {
+    pub fn comet(&self, bar: Rect, from: Rgb, c: Rgb, head: Rgb, power: f32) {
         let r = bar.h / 2.0;
         let paint = |to: Rect, radius: f32, b: Result<ID2D1BitmapBrush>| {
             if let Ok(b) = b {
@@ -499,7 +533,7 @@ impl Gfx {
                 (c, edge * (s * 6.0).min(1.0) * (0.3 + 0.7 * s) * (-3.0 * d * d - 5.0 * past * past).exp() * (1.0 - past))
             }));
         }
-        let tint = c.mix(head, 0.25);
+        let tint = from.mix(head, if from == c { 0.25 } else { 0.0 });
         paint(bar, r, self.soft(key(("bar", bits(tint), bits(head))), (64, 1), bar, self.fade, |u, _| (tint.mix(head, u.powf(1.6)), 1.0)));
     }
 
@@ -747,6 +781,14 @@ impl Gfx {
             self.rt.PopLayer();
             ManuallyDrop::drop(&mut p.geometricMask);
         }
+    }
+
+    /// Drawing stays inside `r` until `pop_clip`.
+    pub fn push_clip(&self, r: Rect) {
+        unsafe { self.rt.PushAxisAlignedClip(&r.d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) }
+    }
+    pub fn pop_clip(&self) {
+        unsafe { self.rt.PopAxisAlignedClip() }
     }
 
     pub fn clip_rect(&mut self, r: Rect, f: impl FnOnce(&mut Self)) {
