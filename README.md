@@ -140,6 +140,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 - [Keyboard shortcuts](#keyboard-shortcuts) that work in every app, with keys of your choice.
 - Timers of 5, 15, 25 and 45 minutes, shown beside music when both run.
 - Laptop battery and charging messages.
+- **How busy the PC is**: processor, graphics, memory and network over the last minute, room on the drive and time since the start. The load can stay on the closed island.
 - **Microphone and camera**: a message when an app begins to use one, and an orange or green dot for as long as it does. The open island names the app.
 - Can slip away while a game, video or presentation is full screen.
 
@@ -189,7 +190,7 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 |---|---|---|---|
 | **Themes** | Theme | Black, White, Match Windows, 16 themes, your own | Black |
 | | Take the colour from | The theme, Music and apps, Windows, No colour | Music and apps |
-| **Island** | Shown while nothing is going on | Time, Date, Weather, Batteries | All |
+| **Island** | Shown while nothing is going on | Time, Date, Weather, Batteries, Processor load | All but the load |
 | | Weather | A town, or this PC's location; Celsius or Fahrenheit | This PC's location, and what is usual in your region |
 | | Shape | Floating, Notch | Floating |
 | | Size | 75% to 150% | 100% |
@@ -292,9 +293,8 @@ Notifications are kept in memory only. The settings file holds your choices, the
 
 ## Roadmap
 
-1. PC stats
-2. Download progress
-3. A shelf to keep files at hand
+1. Download progress
+2. A shelf to keep files at hand
 
 ## Build from source
 

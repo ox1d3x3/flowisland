@@ -15,6 +15,7 @@ pub mod screen;
 pub mod sensors;
 pub mod spring;
 pub mod state;
+pub mod stats;
 pub mod table;
 pub mod theme;
 pub mod update;

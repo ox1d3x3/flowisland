@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.0
+
+### Added
+- **How busy your PC is**: a page with the processor, graphics, memory and network over the last minute, the room left on Windows' drive, and how long the PC has been on. Open it with the chip at the top of the island, or from the right-click menu.
+- **Settings › Island › Processor load** keeps the processor's load on the closed island. It is off at first.
+- Nothing is read while nobody looks, so this costs no power.
+
 ## 1.5.0
 
 ### Added

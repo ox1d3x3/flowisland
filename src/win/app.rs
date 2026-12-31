@@ -2,7 +2,7 @@
 use super::gfx::{Gfx, Rect};
 use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{ask, audio, clock, devices, film, headset, media, notify, now, pages, sensors, settings, shell, system, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
+use super::{ask, audio, clock, devices, film, headset, media, notify, now, pages, sensors, settings, shell, stats, system, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
 use crate::core::audio::{Audio, Channel, Level, Profile, MAX_PROFILES};
 use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
@@ -15,6 +15,7 @@ use crate::core::rank::Kind;
 use crate::core::rules::{Rule, MAX_PEOPLE};
 use crate::core::sensors::Use;
 use crate::core::spring::Spring;
+use crate::core::stats::Reading;
 use crate::core::state::{DeviceNews, Hud, Island, Media, Mode, Page, Raw};
 use crate::core::theme::{dominant, Hex, Mix, Palette, Rgb, DEFAULT_ACCENT, THEMES};
 use crate::core::update::{UpdateNews, RELEASES};
@@ -141,6 +142,8 @@ struct App {
     st: Island,
     cfg: Config,
     path: PathBuf,
+    stats: Option<Sender<stats::Want>>,
+    want: stats::Want,
     /// Who uses the microphone and the camera, also while that isn't shown.
     in_use: Vec<Use>,
     /// When battery levels were last noted, and last written to disk.
@@ -366,7 +369,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, stats: None, want: stats::Want::Nothing, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -634,6 +637,7 @@ impl App {
                 self.st.audio = a;
                 self.clamp_scroll();
             }
+            Msg::Stats(r) => self.st.stats.push(r),
             Msg::Sensors(list) => {
                 self.in_use = list;
                 if !self.cfg.sensors {
@@ -1260,6 +1264,22 @@ impl App {
         if self.st.page == Page::Headset && self.st.headset_device().is_none() {
             self.go(Page::Home); // It was switched off or put away.
         }
+        // Nobody looking, nothing to read.
+        let want = match self.st.page {
+            _ if self.full => stats::Want::Nothing,
+            Page::Pc if self.st.expanded => stats::Want::All,
+            _ if self.cfg.load => stats::Want::Little,
+            _ => stats::Want::Nothing,
+        };
+        if want != self.want {
+            self.want = want;
+            if want == stats::Want::All {
+                self.st.stats.last.clear();
+            }
+            if let Some(t) = &self.stats {
+                let _ = t.send(want);
+            }
+        }
         if self.st.page == Page::Battery && self.st.battery_device().is_none() {
             self.go(Page::Devices);
         }
@@ -1536,6 +1556,7 @@ impl App {
             }
             item(m, 2, "Settings…", false);
             item(m, 13, "Sound…", false);
+            item(m, 14, "This PC…", false);
             for (i, (_, name)) in sets.iter().enumerate() {
                 item(m, 140 + i, &format!("{name}…"), false);
             }
@@ -1545,6 +1566,7 @@ impl App {
                 item(sub, 15, "Date", c.date);
                 item(sub, 17, "Weather", c.weather);
                 item(sub, 71, "Batteries", c.island_batteries);
+                item(sub, 20, "Processor load", c.load);
                 let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, w!("Show on the island"));
             }
             if let (false, Ok(sub)) = (c.profiles.is_empty(), CreatePopupMenu()) {
@@ -1593,6 +1615,8 @@ impl App {
                 let Some((id, name)) = offer.app else { return };
                 Do::Rule(id, name, Rule::ALL[n - 200].1)
             }
+            14 => return self.open(Page::Pc),
+            20 => set(Flag::Load),
             71 => set(Flag::Batteries),
             81 => Do::Check,
             82 => Do::Update,
@@ -1672,6 +1696,7 @@ impl App {
                     Flag::Connect => &mut c.connect_alerts,
                     Flag::History => &mut c.battery_history,
                     Flag::Sensors => &mut c.sensors,
+                    Flag::Load => &mut c.load,
                     Flag::AutoUpdate => &mut c.auto_update,
                     Flag::Schedule => &mut c.quiet.schedule,
                     Flag::QuietCalls => &mut c.quiet.calls,
@@ -1949,6 +1974,17 @@ fn sample_history(t: i64) -> History {
     h
 }
 
+fn sample_stats() -> impl Iterator<Item = Reading> {
+    (0..60).map(|i| {
+        let t = i as f32;
+        let wave = |a: f32, b: f32| 0.5 + 0.3 * (t * a).sin() + 0.2 * (t * b + 1.0).sin();
+        Reading {
+            cpu: 0.08 + 0.35 * wave(0.21, 0.83), gpu: Some(0.2 + 0.5 * wave(0.11, 0.47)), memory: (((14.2 + 1.2 * wave(0.05, 0.13)) * 1.074e9) as u64, 34_270_000_000),
+            disk: (412_000_000_000, 999_000_000_000), net: (4.0e6 * wave(0.31, 1.1).powi(3), 6.0e5 * wave(0.4, 0.9)), up: 275_000,
+        }
+    })
+}
+
 fn sample_weather() -> Weather {
     // 31 December 2026, 6:00 in the morning.
     let t = 1_798_696_800;
@@ -2065,6 +2101,7 @@ pub fn run() -> Result<()> {
         app.device_news(sample_devices().into_iter().take(2).chain([sample_buds()]).collect(), now());
         app.st.weather = Some(sample_weather());
         app.st.history = sample_history(unix());
+        sample_stats().for_each(|r| app.st.stats.push(r));
         if !args.iter().any(|a| a == "--calm") {
             app.test_notifications();
         }
@@ -2075,6 +2112,7 @@ pub fn run() -> Result<()> {
         let (sound, peak) = audio::start(ui.clone());
         (app.audio, app.peak) = (Some(sound), peak);
         sensors::start(ui.clone());
+        app.stats = Some(stats::start(ui.clone()));
         app.devices = Some(devices::start(ui.clone(), app.cfg.devices));
         app.weather = Some(weather::start(ui.clone(), app.cfg.weather, app.cfg.place.clone()));
         let from = args.iter().position(|a| a == "--update-from").and_then(|i| args.get(i + 1).cloned());
@@ -2279,6 +2317,7 @@ fn report() -> Result<()> {
         "FlowIsland {}\nThis PC's battery {:?}\nOn the island {}, read wireless devices {}, left off {}\n{}",
         env!("CARGO_PKG_VERSION"), system::battery(), cfg.island_batteries, cfg.devices, cfg.hidden_devices.len(), devices::report()
     );
+    s += &format!("\nHow busy {:?}", stats::once());
     let _ = sound.send(audio::Cmd::Watch(true));
     // The first answer comes before the request for app levels, the second after it.
     for _ in 0..2 {
@@ -2431,7 +2470,12 @@ fn snapshot(dir: &str) -> Result<()> {
     app.date = "Thu 31 Dec".into();
     app.battery = Some((82, false));
     app.st.sync(vec![], &app.cfg, now());
+    // `--only 46,8` draws just the states whose names begin like that.
+    let only = std::env::args().skip_while(|a| a != "--only").nth(1).unwrap_or_default();
     let shot = |app: &mut App, name: &str| {
+        if !only.split(',').any(|o| name.starts_with(o)) {
+            return;
+        }
         for _ in 0..400 {
             app.active_at = now();
             app.left_at = now();
@@ -2680,9 +2724,20 @@ fn snapshot(dir: &str) -> Result<()> {
     shot(&mut app, "83-dots-music");
     app.st.expanded = true;
     shot(&mut app, "84-panel-sensors");
+    app.st.sensors = Default::default();
+    app.st.page = Page::Pc;
+    shot(&mut app, "85-pc-empty");
+    sample_stats().for_each(|r| app.st.stats.push(r));
+    shot(&mut app, "86-pc");
+    app.st.page = Page::Home;
+    app.pointer = Some((390.0, 40.0));
+    shot(&mut app, "87-panel-pc");
+    app.pointer = None;
     app.st.expanded = false;
     app.st.media = None;
-    app.st.sensors = Default::default();
+    app.cfg.load = true;
+    shot(&mut app, "88-load");
+    app.cfg.load = false;
     // Rules, quiet hours, profiles and shortcuts.
     let two = |id: &str, name: &str| Some((id.to_string(), name.to_string()));
     app.cfg.profiles = vec![
