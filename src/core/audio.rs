@@ -235,4 +235,26 @@ mod tests {
         assert_eq!(a.level(Channel::App(7)).unwrap().at, 0.3);
         assert!(a.level(Channel::Mic).is_none() && a.level_mut(Channel::App(8)).is_none());
     }
+    #[test]
+    fn profiles() {
+        let e = |id: &str, name: &str, default| Endpoint { id: id.into(), name: name.into(), default, ..Default::default() };
+        let mut a = Audio { outputs: vec![e("a", "Speakers", true), e("b", "Headset", false)], inputs: vec![e("m", "Webcam", true), e("n", "Headset", false)], ..Default::default() };
+        let first = a.profile().unwrap();
+        assert!(first.name == "Speakers" && a.uses(&first));
+        let d = |id: &str, name: &str| Some((id.to_string(), name.to_string()));
+        // On another port, so known by name only.
+        let second = Profile { name: "Calls".into(), out: d("old", "Headset"), mic: d("n", "Headset") };
+        let gone = Profile { name: "Gone".into(), out: d("x", "Ear"), mic: None };
+        let all = [first.clone(), gone.clone(), second.clone()];
+        assert_eq!(a.devices_of(&second).0.unwrap().id, "b");
+        assert_eq!(a.next_profile(&all), Some(2)); // Past the one that isn't connected.
+        a.outputs.iter_mut().chain(&mut a.inputs).for_each(|e| e.default ^= true);
+        assert!(a.uses(&second) && !a.uses(&first) && !a.uses(&gone));
+        assert_eq!(a.next_profile(&all), Some(0));
+        assert_eq!((a.next_profile(&all[1..2]), a.next_profile(&all[2..]), a.next_profile(&[])), (None, None, None));
+        // Without its microphone it is not all there, but can still be chosen.
+        a.inputs.pop();
+        assert!(!a.uses(&second) && a.devices_of(&second).0.is_some());
+        assert!(Audio::default().profile().is_none() && a.lines(&all).len() == a.lines(&[]).len() + 4);
+    }
 }
