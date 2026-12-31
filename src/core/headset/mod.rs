@@ -122,6 +122,15 @@ pub struct State {
     pub switches: Vec<(Switch, bool)>,
 }
 
+/// Where the page stands with the headset it is about.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Status {
+    Connecting,
+    Ready(State),
+    /// Its channel can't be reached, most often because a phone is using it.
+    Failed,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Set {
     Pick(Topic, u8),

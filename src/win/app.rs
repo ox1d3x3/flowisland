@@ -1,10 +1,11 @@
 //! The window, input, timing and settings menu. Runs on one thread.
 use super::gfx::{Gfx, Rect};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{audio, devices, media, notify, now, shell, system, unix, update, Msg, Ui, WM_WAKE};
+use super::{audio, devices, headset, media, notify, now, shell, system, unix, update, Msg, Ui, WM_WAKE};
 use crate::core::audio::{Audio, Channel, Level};
 use crate::core::config::{Config, IdleMode, Look};
 use crate::core::device::{Class, Device, Event, Link};
+use crate::core::headset::{Brand, Choice, Power, Powers, State, Status, Switch, Topic};
 use crate::core::rank::Kind;
 use crate::core::spring::Spring;
 use crate::core::state::{DeviceNews, Hud, Island, Media, Mode, Page, Raw};
@@ -133,6 +134,7 @@ struct App {
     media: Option<Sender<media::Cmd>>,
     audio: Option<Sender<audio::Cmd>>,
     devices: Option<Sender<devices::Cmd>>,
+    headset: Option<Sender<headset::Cmd>>,
     updates: Option<Sender<update::Cmd>>,
     /// The newest version, once found, and what can be done about it.
     update: Option<UpdateNews>,
@@ -232,7 +234,7 @@ impl App {
         st.tick(0.0, false);
         let top = if cfg.notch { 0.0 } else { 8.0 };
         Ok(Self {
-            hwnd, g, st, path, save: false, rx, notify: None, media: None, audio: None, devices: None, updates: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, save: false, rx, notify: None, media: None, audio: None, devices: None, headset: None, updates: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -450,6 +452,17 @@ impl App {
                 let list = if self.cfg.devices { list } else { vec![] };
                 self.device_news(list, t);
             }
+            Msg::Headset(id, status) => {
+                if let (Status::Ready(s), Some(d)) = (&status, self.st.devices.list.iter_mut().find(|d| d.id == id)) {
+                    if let Some(w) = s.power.worn() {
+                        (d.battery, d.charging, d.parts) = (Some(w.level), w.charging, s.power);
+                    }
+                }
+                if let Some(h) = self.st.headset.as_mut().filter(|h| h.0 == id) {
+                    h.1 = status;
+                    self.clamp_scroll();
+                }
+            }
             Msg::Update { news, asked } => {
                 if matches!(news, UpdateNews::Ready(_) | UpdateNews::Out(_)) {
                     self.update = Some(news.clone());
@@ -602,7 +615,14 @@ impl App {
                 self.sound(audio::Cmd::Use(id));
             }
             Act::Page(p) => self.go(p),
-            Act::OpenSound => self.open_sound(),
+            Act::OpenSound => self.open(Page::Sound),
+            Act::Headset(id) => self.open_headset(id),
+            Act::Wish(s) => {
+                if let Some((_, Status::Ready(state))) = &mut self.st.headset {
+                    state.expect(s); // Shown at once. The headset confirms or corrects it.
+                }
+                self.tell_headset(headset::Cmd::Set(s));
+            }
             Act::Timer(m) => {
                 self.st.timer_len = m as f64 * 60.0;
                 self.st.timer_end = Some(t + self.st.timer_len);
@@ -624,10 +644,27 @@ impl App {
         self.wake_up();
     }
 
-    fn open_sound(&mut self) {
+    fn tell_headset(&self, c: headset::Cmd) {
+        if let Some(t) = &self.headset {
+            let _ = t.send(c);
+        }
+    }
+
+    fn open_headset(&mut self, id: String) {
+        let Some((name, brand)) = self.st.devices.present().find(|d| d.id == id).and_then(|d| Some((d.name.clone(), d.brand?))) else { return };
+        let status = if self.demo { Status::Ready(sample_headset()) } else { Status::Connecting };
+        // Coming straight back to it: keep what is known, since the connection is still there.
+        if !matches!(&self.st.headset, Some((old, Status::Ready(_))) if *old == id) {
+            self.st.headset = Some((id.clone(), status));
+        }
+        self.tell_headset(headset::Cmd::Open { id, name, brand });
+        self.open(Page::Headset);
+    }
+
+    fn open(&mut self, p: Page) {
         self.st.expanded = !self.st.welcome;
         self.st.close_volume();
-        self.go(Page::Sound);
+        self.go(p);
         self.left_at = now();
     }
 
@@ -716,6 +753,9 @@ impl App {
         let max = if self.st.page == Page::Sound {
             let (all, seen) = view::sound_height(&self.st);
             all - seen
+        } else if self.st.page == Page::Headset {
+            let (all, seen) = view::headset_height(&self.st);
+            all - seen
         } else {
             (self.rows.len() as f32 * 58.0 - view::list_height(self.rows.len())).max(0.0)
         };
@@ -752,14 +792,20 @@ impl App {
         let mode = self.st.mode(t);
         let before = self.rect();
         let mut changed = mode != self.mode;
+        if self.st.page == Page::Headset && self.st.headset_device().is_none() {
+            self.go(Page::Home); // It was switched off or put away.
+        }
         let page = if mode == Mode::Expanded { self.st.page } else { Page::Home };
         if page != self.page {
+            if self.page == Page::Headset {
+                self.tell_headset(headset::Cmd::Close);
+            }
             self.page = page;
             // Pages slide past each other; opening and closing do not.
             self.side = match (changed, page) {
                 (true, _) => 0.0,
-                (_, Page::Sound) => 1.0,
-                _ => -1.0,
+                (_, Page::Home) => -1.0,
+                _ => 1.0,
             };
             changed = true;
             self.content.snap(0.0);
@@ -946,6 +992,8 @@ impl App {
         let chips: Vec<(String, String)> = self.st.pc.iter().chain(&self.st.devices.list).filter(|d| d.battery.is_some()).take(40).map(|d| (d.id.clone(), d.name.replace('&', "&&"))).collect();
         // Connected, but nobody can say how full they are.
         let silent: Vec<String> = self.st.devices.present().filter(|d| d.battery.is_none()).take(20).map(|d| d.name.replace('&', "&&")).collect();
+        // Headsets whose settings can be changed.
+        let sets: Vec<(String, String)> = self.st.devices.present().filter(|d| d.brand.is_some()).take(10).map(|d| (d.id.clone(), d.name.replace('&', "&&"))).collect();
         let picked = unsafe {
             let Ok(m) = CreatePopupMenu() else { return };
             let item = |m: HMENU, id: usize, s: &str, on: bool| {
@@ -990,6 +1038,9 @@ impl App {
                 let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, w!("Devices and batteries"));
             }
             item(m, 13, "Sound…", false);
+            for (i, (_, name)) in sets.iter().enumerate() {
+                item(m, 140 + i, &format!("{name}…"), false);
+            }
             line(m);
             item(m, 14, "Glow on the media bar", c.glow);
             item(m, 5, "Notification sound", c.sound);
@@ -1042,7 +1093,7 @@ impl App {
                 self.quit(how);
             }
             13 => {
-                self.open_sound();
+                self.open(Page::Sound);
                 return;
             }
             14 => c.glow ^= true,
@@ -1081,6 +1132,12 @@ impl App {
                         c.hidden_devices.insert(id.clone());
                     }
                 }
+            }
+            n @ 140..=149 => {
+                if let Some((id, _)) = sets.get(n as usize - 140) {
+                    self.open_headset(id.clone());
+                }
+                return;
             }
             20 => c.idle = IdleMode::Bright,
             21 => c.idle = IdleMode::Dim,
@@ -1142,16 +1199,36 @@ fn sample_media() -> Media {
 }
 
 fn this_pc(b: Option<(u8, bool)>) -> Option<Device> {
-    b.map(|(level, charging)| Device { id: "pc".into(), name: "This PC".into(), class: Class::Laptop, battery: Some(level), charging, link: Link::On })
+    b.map(|(level, charging)| Device { id: "pc".into(), name: "This PC".into(), class: Class::Laptop, battery: Some(level), charging, link: Link::On, ..Default::default() })
 }
 
 fn sample_devices() -> Vec<Device> {
-    let d = |id: &str, name: &str, class, battery, charging, link| Device { id: id.into(), name: name.into(), class, battery: Some(battery), charging, link };
+    let d = |id: &str, name: &str, class, battery, charging, link| Device { id: id.into(), name: name.into(), class, battery: Some(battery), charging, link, ..Default::default() };
     vec![
         d("a", "Arctis Nova 7", Class::Headset, 76, false, Link::On),
         d("b", "MX Master 3S", Class::Mouse, 14, false, Link::On),
         d("c", "Keychron K3", Class::Keyboard, 58, true, Link::On),
     ]
+}
+
+/// Earbuds with everything their page can show.
+fn sample_buds() -> Device {
+    let p = |l, c| Power::new(l, c);
+    let parts = Powers { left: p(84, false), right: p(79, false), case: p(62, true), whole: None };
+    Device { id: "e".into(), name: "Ear (2)".into(), class: Class::Earbuds, battery: Some(79), parts, link: Link::On, brand: Some(Brand::Nothing), charging: false }
+}
+
+fn sample_headset() -> State {
+    let o = |topic, names: &[&'static str], now| Choice { topic, options: names.iter().enumerate().map(|(i, n)| (i as u8, (*n).into())).collect(), now };
+    State {
+        power: sample_buds().parts,
+        choices: vec![
+            o(Topic::Noise, &["Noise cancelling", "Transparency", "Off"], Some(0)),
+            o(Topic::Strength, &["High", "Mid", "Low", "Adaptive"], Some(3)),
+            o(Topic::Sound, &["Balanced", "More bass", "More treble", "Voice", "Custom"], Some(1)),
+        ],
+        switches: vec![(Switch::Wear, true), (Switch::LowDelay, false)],
+    }
 }
 
 fn sample_audio() -> Audio {
@@ -1219,7 +1296,7 @@ pub fn run() -> Result<()> {
         app.st.sync(vec![], &app.cfg.habits, now());
         app.st.set_media(Some(sample_media()), now());
         app.st.audio = sample_audio();
-        app.device_news(sample_devices(), now());
+        app.device_news(sample_devices().into_iter().take(2).chain([sample_buds()]).collect(), now());
         app.test_notifications();
     } else {
         app.notify = Some(notify::start(ui.clone()));
@@ -1228,6 +1305,7 @@ pub fn run() -> Result<()> {
         (app.audio, app.peak) = (Some(sound), peak);
         app.devices = Some(devices::start(ui.clone(), app.cfg.devices));
         let from = args.iter().position(|a| a == "--update-from").and_then(|i| args.get(i + 1).cloned());
+        app.headset = Some(headset::start(ui.clone()));
         app.updates = Some(update::start(ui.clone(), app.cfg.auto_update, app.cfg.failed_update.clone(), from));
         if args.iter().any(|a| a == "--updated") {
             app.st.show_hud(Hud::Update(UpdateNews::Updated(update::VERSION.into())), now());
@@ -1379,7 +1457,7 @@ fn snapshot(dir: &str) -> Result<()> {
     app.cfg.island_batteries = true;
     for (i, k) in kinds.chunks(4).enumerate() {
         app.st.devices = Default::default();
-        app.st.devices.sync(k.iter().enumerate().map(|(n, k)| Device { id: k.1.into(), name: k.1.into(), class: k.0, battery: Some(92 - 27 * n as u8), charging: n == 1, link: Link::On }).collect(), 20);
+        app.st.devices.sync(k.iter().enumerate().map(|(n, k)| Device { id: k.1.into(), name: k.1.into(), class: k.0, battery: Some(92 - 27 * n as u8), charging: n == 1, link: Link::On, ..Default::default() }).collect(), 20);
         shot(&mut app, &format!("{}-icons", 34 + i));
     }
     app.st.devices = Default::default();
@@ -1494,6 +1572,21 @@ fn snapshot(dir: &str) -> Result<()> {
     shot(&mut app, "29-sound");
     app.cfg.look = Look::White;
     shot(&mut app, "30-white-sound");
+    app.st.devices.sync(sample_devices().into_iter().take(2).chain([sample_buds()]).collect(), 20);
+    app.pointer = None;
+    app.st.page = Page::Headset;
+    app.st.headset = Some(("e".into(), Status::Ready(sample_headset())));
+    shot(&mut app, "43-white-headset");
+    app.cfg.look = Look::Black;
+    app.pointer = Some((150.0, 200.0));
+    shot(&mut app, "42-headset");
+    app.st.headset = Some(("e".into(), Status::Failed));
+    shot(&mut app, "44-headset-busy");
+    app.st.page = Page::Home;
+    app.pointer = Some((390.0, 270.0));
+    shot(&mut app, "45-panel-headset");
+    app.st.devices.sync(sample_devices(), 20);
+    app.cfg.look = Look::White;
     app.st.page = Page::Home;
     app.pointer = None;
     shot(&mut app, "31-white-panel");

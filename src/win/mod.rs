@@ -1,10 +1,11 @@
+mod airpods;
 pub mod app;
 mod audio;
 mod devices;
 mod gfx;
+mod headset;
 mod hid;
 mod media;
-mod nothing;
 mod notify;
 mod pnp;
 mod shell;
@@ -16,6 +17,7 @@ pub use shell::log;
 
 use crate::core::audio::{Audio, Level};
 use crate::core::device::Device;
+use crate::core::headset::Status;
 use crate::core::state::{Image, Media, Raw};
 use crate::core::update::UpdateNews;
 use std::sync::mpsc::{sync_channel, Sender};
@@ -41,6 +43,8 @@ pub enum Msg {
     Mic(Level),
     Audio(Audio),
     Devices(Vec<Device>),
+    /// About the headset whose page is open, by device id.
+    Headset(String, Status),
     /// `asked` when the user chose to check.
     Update { news: UpdateNews, asked: bool },
 }

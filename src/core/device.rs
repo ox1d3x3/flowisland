@@ -1,4 +1,5 @@
 //! Wireless devices: what is connected, how full it is, and when to say so.
+use super::headset::{Brand, Powers};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,6 +53,10 @@ pub struct Device {
     pub battery: Option<u8>,
     pub charging: bool,
     pub link: Link,
+    /// Levels of each side and the case, where known.
+    pub parts: Powers,
+    /// Set when its settings can be changed from here.
+    pub brand: Option<Brand>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +85,7 @@ impl Devices {
             let old = self.list.iter().find(|o| o.id == d.id);
             if d.battery.is_none() {
                 d.battery = old.and_then(|o| o.battery);
+                d.parts = old.map(|o| o.parts).unwrap_or_default();
             }
             let was = old.map_or(Link::Off, |o| o.link);
             match (was, d.link) {

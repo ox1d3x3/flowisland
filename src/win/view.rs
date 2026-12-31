@@ -3,6 +3,7 @@ use super::gfx::{Align, Font, Gfx, Rect};
 use crate::core::audio::{same_device, Channel, Endpoint, Level, Line};
 use crate::core::config::Config;
 use crate::core::device::{Class, Device, Link};
+use crate::core::headset::{self, Set, State, Status};
 use crate::core::state::{DeviceNews, Group, Hud, Island, Media, Mode, Notice, Page};
 use crate::core::update::UpdateNews;
 use crate::core::theme::{Palette, Rgb};
@@ -21,7 +22,7 @@ const MAX_TAGS: usize = 4;
 /// Outputs offered on the volume card. The Sound page has them all.
 const MAX_OUTPUTS: usize = 4;
 const CARD_W: f32 = 380.0;
-/// Tallest scrolling part of the Sound page.
+/// Tallest scrolling part of the Sound and headset pages.
 const SOUND_H: f32 = 430.0;
 const WIDE: f32 = 404.0;
 const GREEN: Rgb = Rgb(0.30, 0.85, 0.45);
@@ -48,6 +49,10 @@ pub enum Act {
     UseSound(String),
     Page(Page),
     OpenSound,
+    /// Opens the controls of this device.
+    Headset(String),
+    /// Changes a setting of the headset shown.
+    Wish(Set),
     Timer(u32),
     CancelTimer,
     ClearAll,
@@ -141,6 +146,7 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
         }
         Mode::Welcome => (WIDE, 158.0),
         Mode::Expanded if st.page == Page::Sound => (WIDE, 52.0 + sound_height(st).1 + 14.0),
+        Mode::Expanded if st.page == Page::Headset => (WIDE, 52.0 + headset_height(st).1 + 14.0),
         Mode::Expanded => {
             let mut h = 52.0;
             if st.media.is_some() {
@@ -187,6 +193,28 @@ fn tag_width(g: &Gfx, d: &Device) -> f32 {
 /// Full and visible height of the Sound page's list.
 pub fn sound_height(st: &Island) -> (f32, f32) {
     let all: f32 = st.audio.lines().iter().map(Line::height).sum();
+    (all, all.min(SOUND_H))
+}
+
+const RINGS_H: f32 = 74.0;
+const NOTE_H: f32 = 64.0;
+
+/// What to say when there is nothing to change.
+fn headset_note(s: &Status) -> Option<&'static str> {
+    match s {
+        Status::Connecting => Some("Connecting to its controls…"),
+        Status::Failed => Some("Another app is using its controls, most likely on your phone. Close that app, and this page connects by itself."),
+        Status::Ready(s) if !s.has_controls() => Some("It shares its battery, but no settings."),
+        _ => None,
+    }
+}
+
+/// Full and visible height of what is under the headset page's title.
+pub fn headset_height(st: &Island) -> (f32, f32) {
+    let all = RINGS_H + match st.headset.as_ref().map(|h| &h.1) {
+        Some(Status::Ready(s)) if s.has_controls() => s.lines().iter().map(headset::Line::height).sum(),
+        _ => NOTE_H,
+    };
     (all, all.min(SOUND_H))
 }
 
@@ -632,6 +660,9 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     if v.st.page == Page::Sound {
         return sound(g, v, hits);
     }
+    if v.st.page == Page::Headset {
+        return headset_page(g, v, hits);
+    }
     let r = v.r;
     let (x, right) = (r.x + PAD, r.x + r.w - PAD);
     let w = right - x;
@@ -716,6 +747,14 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         for (i, d) in v.st.devices.present().take(shown).enumerate() {
             let cx = x + cw * i as f32;
             let text = Rect::new(cx + 44.0, y + 6.0, cw - 48.0, 17.0);
+            if d.brand.is_some() {
+                // Its settings can be changed: opens its page.
+                let b = Rect::new(cx - 5.0, y - 3.0, cw - 1.0, 54.0);
+                g.fill(b, 15.0, v.pal.fg, if hot(v, b) { 0.15 } else { 0.07 });
+                hits.push(Hit { r: b, act: Act::Headset(d.id.clone()), swipe: None });
+                let (ax, ay) = (b.x + b.w - 11.0, if shown <= 3 { y + 32.0 } else { y + 24.0 });
+                g.path(&[(ax - 2.0, ay - 4.0), (ax + 2.0, ay), (ax - 2.0, ay + 4.0)], 1.6, v.pal.fg, 0.6);
+            }
             device_ring(g, v, d, cx + 20.0, y + 24.0, 17.0, g.fade);
             // Four devices leave no room for a name beside the ring.
             if shown <= 3 {
@@ -952,10 +991,9 @@ fn volume(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     }
 }
 
-fn sound(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
-    let r = v.r;
-    let (x, right) = (r.x + PAD, r.x + r.w - PAD);
-    let w = right - x;
+/// Back arrow and title of a page.
+fn heading(g: &mut Gfx, v: &View, title: &str, w: f32, hits: &mut Vec<Hit>) {
+    let (r, x) = (v.r, v.r.x + PAD);
     let b = Rect::new(x - 6.0, r.y + 12.0, 28.0, 28.0);
     let (cx, cy) = b.centre();
     if hot(v, b) {
@@ -963,7 +1001,125 @@ fn sound(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     }
     g.path(&[(cx + 2.5, cy - 5.5), (cx - 3.0, cy), (cx + 2.5, cy + 5.5)], 2.0, v.pal.fg, 0.9);
     hits.push(Hit { r: Rect { w: 90.0, ..b }, act: Act::Page(Page::Home), swipe: None });
-    g.text("Sound", Font::Clock, Rect::new(x + 28.0, r.y + 12.0, 200.0, 28.0), v.pal.fg, 1.0, Align::Left);
+    g.text(title, Font::Clock, Rect::new(x + 28.0, r.y + 12.0, w, 28.0), v.pal.fg, 1.0, Align::Left);
+}
+
+/// Cuts what can be clicked to the part of a scrolling list that is in view.
+fn in_view(mine: Vec<Hit>, port: Rect) -> impl Iterator<Item = Hit> {
+    mine.into_iter().filter_map(move |mut h| {
+        let top = h.r.y.max(port.y);
+        h.r.h = (h.r.y + h.r.h).min(port.y + port.h) - top;
+        h.r.y = top;
+        (h.r.h > 4.0).then_some(h)
+    })
+}
+
+/// How far down a list is, at its right edge.
+fn scrollbar(g: &mut Gfx, v: &View, port: Rect, full: f32) {
+    if full > port.h + 1.0 {
+        let h = port.h * port.h / full;
+        g.fill(Rect::new(v.r.x + v.r.w - 6.0, port.y + v.scroll / full * port.h, 2.5, h), 1.2, v.pal.fg, 0.28);
+    }
+}
+
+fn headset_page(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
+    let r = v.r;
+    let (x, w) = (r.x + PAD, r.w - 2.0 * PAD);
+    let Some((_, status)) = &v.st.headset else { return };
+    let d = v.st.headset_device();
+    heading(g, v, d.map_or("Headset", |d| &d.name), w - 28.0, hits);
+    let (full, seen) = headset_height(v.st);
+    let port = Rect::new(r.x, r.y + 50.0, r.w, seen);
+    hits.push(Hit { r: port, act: Act::Nothing, swipe: None });
+    g.clip_rect(port, |g| {
+        let mut y = port.y - v.scroll;
+        if let Some(d) = d {
+            rings(g, v, d, Rect::new(x, y, w, RINGS_H));
+        }
+        y += RINGS_H;
+        if let Some(s) = headset_note(status) {
+            g.text_lines(s, Font::Body, Rect::new(x, y + 4.0, w, NOTE_H - 8.0), v.pal.fg, 0.65, Align::Left, true);
+        } else if let Status::Ready(s) = status {
+            for line in s.lines() {
+                let row = Rect::new(x, y, w, line.height());
+                y += row.h;
+                if y <= port.y || row.y >= port.y + port.h {
+                    continue;
+                }
+                let mut mine = Vec::new();
+                setting(g, v, s, &line, row, &mut mine);
+                hits.extend(in_view(mine, port));
+            }
+        }
+    });
+    scrollbar(g, v, port, full);
+}
+
+/// The level of each side and the case, or the one number there is.
+fn rings(g: &mut Gfx, v: &View, d: &Device, r: Rect) {
+    let mut parts: Vec<(&str, Class, headset::Power)> = d.parts.parts().into_iter().map(|(n, p)| (n, if n == "Case" { Class::Other } else { d.class }, p)).collect();
+    if parts.is_empty() {
+        let p = d.parts.whole.or(d.battery.and_then(|b| headset::Power::new(b, d.charging)));
+        match p {
+            Some(p) => parts.push(("Battery", d.class, p)),
+            None => return,
+        }
+    }
+    let cw = r.w / 3.0;
+    let cy = r.y + 30.0;
+    for (i, (name, class, p)) in parts.into_iter().enumerate() {
+        let cx = r.x + cw * i as f32;
+        let one = Device { class, battery: Some(p.level), charging: p.charging, ..d.clone() };
+        if name == "Case" {
+            // The ring as for the others, with a case in it.
+            let c = if p.charging || p.level <= v.cfg.low_battery.max(10) { level_colour(v, &one) } else { v.pal.accent };
+            g.ring(cx + 20.0, cy, 17.0, 1.0, 2.6, v.pal.fg, 0.14);
+            g.ring(cx + 20.0, cy, 17.0, p.level as f32 / 100.0 * g.fade, 2.6, c, 1.0);
+            g.frame_line(Rect::new(cx + 12.0, cy - 6.0, 16.0, 12.5), 4.5, 1.5, v.pal.fg, 0.95);
+            g.line(&[(cx + 12.5, cy - 1.0), (cx + 27.5, cy - 1.0)], 1.5, v.pal.fg, 0.95);
+        } else {
+            device_ring(g, v, &one, cx + 20.0, cy, 17.0, g.fade);
+        }
+        g.text(name, Font::Small, Rect::new(cx + 44.0, cy - 18.0, cw - 46.0, 17.0), v.pal.fg, 0.65, Align::Left);
+        g.text(&format!("{}%", p.level), Font::Title, Rect::new(cx + 44.0, cy - 1.0, 40.0, 18.0), level_colour(v, &one), 0.95, Align::Left);
+        if p.charging {
+            bolt(g, cx + 44.0 + g.text_width(&format!("{}%", p.level), Font::Title) + 7.0, cy + 8.0, level_colour(v, &one), 1.0);
+        }
+    }
+}
+
+/// One line of the headset page.
+fn setting(g: &mut Gfx, v: &View, s: &State, line: &headset::Line, r: Rect, hits: &mut Vec<Hit>) {
+    match line {
+        headset::Line::Heading(t) => g.text(t.title(), Font::Small, Rect { y: r.y + 8.0, h: 18.0, ..r }, v.pal.accent, 0.95, Align::Left),
+        headset::Line::Options(i, range) => {
+            let c = &s.choices[*i];
+            let n = if c.options.len() == 4 { 4 } else { 3 };
+            let cw = (r.w - 6.0 * (n - 1) as f32) / n as f32;
+            for (k, (id, name)) in c.options[range.clone()].iter().enumerate() {
+                let b = Rect::new(r.x + (cw + 6.0) * k as f32, r.y + 1.0, cw, 32.0);
+                button(g, v, b, name, c.now == Some(*id), Act::Wish(Set::Pick(c.topic, *id)), hits);
+            }
+        }
+        headset::Line::Switch(i) => {
+            let (k, on) = s.switches[*i];
+            let b = Rect::new(r.x - 8.0, r.y + 1.0, r.w + 16.0, r.h - 2.0);
+            if hot(v, b) {
+                g.fill(b, 12.0, v.pal.fg, 0.08);
+            }
+            g.text(k.title(), Font::Body, Rect { w: r.w - 60.0, ..r }, v.pal.fg, 0.9, Align::Left);
+            let t = Rect::new(r.x + r.w - 40.0, r.y + r.h / 2.0 - 11.0, 40.0, 22.0);
+            g.fill(t, 11.0, if on { v.pal.accent } else { v.pal.fg }, if on { 1.0 } else { 0.18 });
+            g.dot(if on { t.x + 29.0 } else { t.x + 11.0 }, t.y + 11.0, 8.0, if on { v.pal.on_accent() } else { v.pal.fg }, if on { 1.0 } else { 0.8 });
+            hits.push(Hit { r: b, act: Act::Wish(Set::Turn(k, !on)), swipe: None });
+        }
+    }
+}
+
+fn sound(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
+    let r = v.r;
+    let (x, w) = (r.x + PAD, r.w - 2.0 * PAD);
+    heading(g, v, "Sound", 200.0, hits);
 
     let (full, seen) = sound_height(v.st);
     let port = Rect::new(r.x, r.y + 50.0, r.w, seen);
@@ -994,18 +1150,10 @@ fn sound(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
                 Line::Output(i) => choice(g, v, &a.outputs[*i], row, false, &mut mine),
                 Line::Input(i) => choice(g, v, &a.inputs[*i], row, true, &mut mine),
             }
-            hits.extend(mine.into_iter().filter_map(|mut h| {
-                let top = h.r.y.max(port.y);
-                h.r.h = (h.r.y + h.r.h).min(port.y + port.h) - top;
-                h.r.y = top;
-                (h.r.h > 4.0).then_some(h)
-            }));
+            hits.extend(in_view(mine, port));
         }
     });
-    if full > seen + 1.0 {
-        let h = port.h * port.h / full;
-        g.fill(Rect::new(r.x + r.w - 6.0, port.y + v.scroll / full * port.h, 2.5, h), 1.2, v.pal.fg, 0.28);
-    }
+    scrollbar(g, v, port, full);
 }
 
 /// One sound device. A tick marks the one in use.
