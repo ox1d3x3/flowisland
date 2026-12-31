@@ -1334,17 +1334,9 @@ fn tick(g: &Gfx, v: &View, r: Rect) {
     g.path(&[(t - 5.0, cy), (t - 1.0, cy + 4.0), (t + 6.0, cy - 5.0)], 2.0, v.pal.accent, 1.0);
 }
 
-/// A crescent.
+/// A crescent of radius `r`.
 pub fn moon(g: &Gfx, x: f32, y: f32, r: f32, c: Rgb, a: f32) {
-    use std::f32::consts::{PI, TAU};
-    // Two circles, the second cut out of the first.
-    let (d, k, turn) = (0.62 * r, 0.86 * r, -0.7f32);
-    let outer = ((r * r + d * d - k * k) / (2.0 * r * d)).acos();
-    let inner = ((d * d + k * k - r * r) / (2.0 * d * k)).acos();
-    let on = |cx: f32, cy: f32, k: f32, q: f32| (x + cx + k * q.cos(), y + cy + k * q.sin());
-    let mut p: Vec<_> = (0..=24).map(|i| on(0.0, 0.0, r, turn + outer + (TAU - 2.0 * outer) * i as f32 / 24.0)).collect();
-    p.extend((1..16).map(|i| on(d * turn.cos(), d * turn.sin(), k, turn + PI + inner - 2.0 * inner * i as f32 / 16.0)));
-    g.area(&p, c, a);
+    pages::moon(g, x, y, r / 6.6, c, a);
 }
 
 fn microphone(g: &Gfx, v: &View, x: f32, cy: f32, muted: bool) {

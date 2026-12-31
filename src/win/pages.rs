@@ -254,7 +254,7 @@ fn shining(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
 }
 
 /// A disc with a smaller disc taken out of its upper right.
-fn moon(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
+pub fn moon(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
     use std::f32::consts::{PI, TAU};
     let (big, small, way, far) = (6.6f32, 5.6f32, -0.6f32, 3.6f32);
     let out = ((far * far + big * big - small * small) / (2.0 * far * big)).acos();
