@@ -246,7 +246,11 @@ struct App {
     /// Loudness as drawn, or NaN.
     beat: f32,
     peak: audio::Peak,
-    metering: bool,
+    metering: audio::Follow,
+    /// The bars as they were drawn last.
+    bars_were: u32,
+    /// Nothing else moves by itself.
+    only_bars: bool,
     /// What is left of the previous picture, 1 to 0, and where it was.
     ghost: (f32, Rect),
     side: f32,
@@ -437,7 +441,7 @@ impl App {
             bubble: Spring::new(0.0, 0.45, 0.25), pod: Spring::new(0.0, 0.8, 0.3), pod_w: Spring::new(34.0, 0.4, 0.1), hangs: true, aside: false, sample: None, installs: None, covers: None, covers_asked: false, quieter: None, quiet: None, quiet_at: f64::MIN, quiet_look: 0.0, content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
             tone: Spring::new(back.is_light() as u8 as f32, 0.45, 0.0), back, second: accent,
-            vol: Spring::new(0.0, 0.22, 0.0), beat: f32::NAN, peak: Default::default(), metering: false, ghost: (0.0, Rect::default()), side: 0.0, turned: 0.0, animate: shell::animations(),
+            vol: Spring::new(0.0, 0.22, 0.0), beat: f32::NAN, peak: Default::default(), metering: Default::default(), bars_were: 0, only_bars: false, ghost: (0.0, Rect::default()), side: 0.0, turned: 0.0, animate: shell::animations(),
             windows_light, panel: None, sliding: None, mode: Mode::Idle, page: Page::Home, accent, accent_to: accent, system_accent: accent, pointer: None, left_at: 0.0, rests: None, fahrenheit: uses_fahrenheit(),
             active_at: now(), press: None, clock, date, battery: system::battery(), output: None, volume: None, full: false, foreground: 0,
             shift: (0, 0), shift_at: now(), shown: false, lit: true, told: 0.0, tint: Default::default(), dirty: true, tick_ms: 0, bars_on: false, place: Default::default(), region: Default::default(), pace: Pace::new(refresh_rate(monitor)), hz: refresh_rate(monitor), demo, cfg,
@@ -1664,7 +1668,7 @@ impl App {
             self.vol.snap(self.vol.target); // Stays under the finger.
         }
         let p = self.peak.get();
-        self.beat = if !self.metering || p.is_nan() {
+        self.beat = if self.metering == audio::Follow::Nothing || self.peak.bars().is_some() || p.is_nan() {
             f32::NAN
         } else {
             let from = if self.beat.is_nan() { 0.0 } else { self.beat };
@@ -1753,14 +1757,21 @@ impl App {
                 SetCoalescableTimer(Some(self.hwnd), TICK, ms, None, if fast { 0 } else { 250 });
             }
             let bars = visible && (mode == Mode::Volume || mode == Mode::Activity && self.st.media.as_ref().is_some_and(|m| m.playing));
-            if bars != self.metering {
-                self.metering = bars;
-                self.sound(audio::Cmd::Meter(bars));
+            let follow = match mode {
+                _ if !bars => audio::Follow::Nothing,
+                Mode::Volume => audio::Follow::Loudness,
+                _ => audio::Follow::Bars,
+            };
+            if follow != self.metering {
+                self.metering = follow;
+                self.sound(audio::Cmd::Meter(follow));
             }
             // The arrow of a download moves as well.
             // Lines that glide with the time look even at 60 pictures a second too.
             let glides = mode == Mode::Expanded && self.st.page == Page::Pc;
-            self.bars_on = bars || visible && (glides || matches!(mode, Mode::Activity | Mode::Expanded) && !self.st.downloads.active(t).is_empty() || self.pod.target > 0.0 && (self.sample.is_some() || !self.st.progress.list.is_empty() && self.st.progress.part().is_none()));
+            let more = visible && (glides || matches!(mode, Mode::Activity | Mode::Expanded) && !self.st.downloads.active(t).is_empty() || self.pod.target > 0.0 && (self.sample.is_some() || !self.st.progress.list.is_empty() && self.st.progress.part().is_none()));
+            self.only_bars = bars && !more && mode != Mode::Volume;
+            self.bars_on = bars || more;
             let mut next = if self.full { None } else { self.st.next_deadline(t) };
             if self.st.expanded && self.pointer.is_none() {
                 let c = self.left_at + secs(self.cfg.close_after);
@@ -1791,7 +1802,7 @@ impl App {
         let r = self.rect();
         let v = View {
             st: &self.st, cfg: &self.cfg, mode: self.mode, rows: &self.rows, r, bubble: self.bubble.pos, pod: (self.pod.pos, self.pod_w.pos, self.hangs), pal: self.palette(),
-            content: self.content.pos, ghost: (self.ghost.0 * self.ghost.0, self.ghost.1), side: self.side, vol: self.vol.pos, beat: self.beat, pointer: self.pointer, light: self.light.pos,
+            content: self.content.pos, ghost: (self.ghost.0 * self.ghost.0, self.ghost.1), side: self.side, vol: self.vol.pos, beat: self.beat, bars: self.peak.bars().filter(|_| self.metering == audio::Follow::Bars), pointer: self.pointer, light: self.light.pos,
             swipe: self.sliding.as_ref().map(|i| (i[0], self.slide.pos)), scroll: self.scroll.pos,
             now: now(), unix: unix(), clock: &self.clock, date: &self.date, fahrenheit: self.fahrenheit(), battery: self.battery,
         };
@@ -2548,6 +2559,11 @@ pub fn run() -> Result<()> {
         if !args.iter().any(|a| a == "--calm") {
             app.test_notifications();
         }
+        if args.iter().any(|a| a == "--listen") {
+            // The made-up music with the bars of what really plays, to measure them.
+            let (sound, peak) = audio::start(ui.clone());
+            (app.audio, app.peak) = (Some(sound), peak);
+        }
         if args.iter().any(|a| a == "--installing") {
             app.sample = Some(now());
         }
@@ -2638,7 +2654,10 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
             if app.bars_on {
                 // Follows the music at about 60 pictures a second.
                 unsafe { MsgWaitForMultipleObjectsEx(None, 15, QS_ALLINPUT, MWMO_INPUTAVAILABLE); }
-                app.dirty = true;
+                // A quiet moment needs no new picture.
+                let code = app.peak.code();
+                app.dirty |= !(app.only_bars && app.peak.bars().is_some() && code == app.bars_were);
+                app.bars_were = code;
             } else {
                 // Sleeps here, using no processor time, until something happens.
                 if !unsafe { GetMessageW(&mut m, None, 0, 0) }.as_bool() {
@@ -2805,7 +2824,7 @@ fn report() -> Result<()> {
 
 fn report_text(cfg: &Config) -> String {
     let (tx, rx) = channel();
-    let (sound, _) = audio::start(Ui { tx, hwnd: 0 });
+    let (sound, peak) = audio::start(Ui { tx, hwnd: 0 });
     let mut s = format!(
         "FlowIsland {}\nThis PC's battery {:?}\nOn the island {}, read wireless devices {}, left off {}\n{}",
         env!("CARGO_PKG_VERSION"), system::battery(), cfg.island_batteries, cfg.devices, cfg.hidden_devices.len(), devices::report()
@@ -2823,6 +2842,20 @@ fn report_text(cfg: &Config) -> String {
             }
         }
     }
+    let _ = sound.send(audio::Cmd::Meter(audio::Follow::Bars));
+    let mut most: Option<[f32; 4]> = None;
+    for _ in 0..60 {
+        std::thread::sleep(std::time::Duration::from_millis(16));
+        if let Some(b) = peak.bars() {
+            let m = most.get_or_insert_default();
+            m.iter_mut().zip(b).for_each(|(m, b)| *m = m.max(b));
+        }
+    }
+    let _ = sound.send(audio::Cmd::Meter(audio::Follow::Nothing));
+    s += &match most {
+        Some(m) => format!("  music bars, highest within a second: {:.2} {:.2} {:.2} {:.2}\n", m[0], m[1], m[2], m[3]),
+        None => "  music bars: only the loudness is known\n".into(),
+    };
     s += &format!("Do not disturb\n  {}\n", quiet::probe());
     s += &format!("Updates\n  {}\n", update::probe());
     if cfg.weather {
@@ -3073,7 +3106,7 @@ fn snapshot(dir: &str) -> Result<()> {
     app.st.expanded = false;
     app.pointer = Some((230.0, 60.0));
     app.st.show_volume(now() + 60.0);
-    app.metering = true;
+    app.metering = audio::Follow::Loudness;
     app.beat = 0.5;
     shot(&mut app, "37-volume-card");
     app.cfg.look = Look::White;

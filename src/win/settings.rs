@@ -806,7 +806,7 @@ impl Pen<'_> {
             let (w, h) = view::measure(self.g, st, cfg, mode, &[], words, t);
             let v = View {
                 st, cfg, mode, rows: &[], r: Rect::new(x.unwrap_or(r.x + (r.w - w) / 2.0), y, w, h), bubble: 0.0, pod: (0.0, 34.0, false), pal, content: 1.0, ghost: (0.0, Rect::default()), side: 0.0,
-                vol: 0.62, beat: f32::NAN, pointer: None, light: 0.0, swipe: None, scroll: 0.0, now: t, unix: unix(), clock: i.clock, date: i.date, fahrenheit: i.fahrenheit, battery: None,
+                vol: 0.62, beat: f32::NAN, bars: None, pointer: None, light: 0.0, swipe: None, scroll: 0.0, now: t, unix: unix(), clock: i.clock, date: i.date, fahrenheit: i.fahrenheit, battery: None,
             };
             let _ = view::draw(self.g, &v);
         };

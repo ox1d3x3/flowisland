@@ -1,5 +1,7 @@
 //! Sound devices, volumes and per-app levels.
+use super::listen::Listener;
 use super::{Msg, Ui};
+use crate::core::bands::COUNT;
 use crate::core::device::Class;
 use crate::core::audio::{short_name, AppSound, Audio, Channel, Endpoint, Level};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -17,13 +19,21 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::Variant::{VT_LPWSTR, VT_UI4};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Follow {
+    #[default]
+    Nothing,
+    Loudness,
+    Bars,
+}
+
 pub enum Cmd {
     /// Devices or volumes changed outside the app.
     Changed,
     /// The Sound page opened or closed. App levels are only read while it is open.
     Watch(bool),
-    /// Follow how loud the sound is right now.
-    Meter(bool),
+    /// Follow how loud the sound is right now, or each of its ranges.
+    Meter(Follow),
     Set(Channel, f32),
     Mute(Channel, bool),
     /// Relative change of the output, from the wheel.
@@ -88,7 +98,41 @@ struct Current {
     dev: IMMDevice,
     vol: IAudioEndpointVolume,
     meter: Option<IAudioMeterInformation>,
+    ears: Option<Listener>,
+    /// It couldn't be listened to. When to try again.
+    deaf: Option<Instant>,
     cb: IAudioEndpointVolumeCallback,
+}
+
+impl Current {
+    fn loud(&self) -> Option<f32> {
+        unsafe { self.meter.as_ref()?.GetPeakValue().ok() }
+    }
+
+    /// The bars, or None if they can't be told and loudness has to do.
+    unsafe fn bars(&mut self) -> Option<[f32; COUNT]> {
+        if self.ears.is_none() && self.deaf.is_none_or(|t| Instant::now() >= t) {
+            match Listener::open(&self.dev) {
+                Ok(l) => self.ears = Some(l),
+                Err(e) => {
+                    if self.deaf.is_none() {
+                        super::log(&format!("music bars follow the loudness only: {e}"));
+                    }
+                    self.deaf = Some(Instant::now() + Duration::from_secs(15));
+                }
+            }
+        }
+        match self.ears.as_mut()?.bars() {
+            // An app that has the device to itself is loud, and yet nothing is heard.
+            Ok(_) if self.ears.as_ref()?.silence() > 0.5 && self.loud().is_some_and(|l| l > 0.02) => None,
+            Ok(b) => Some(b),
+            Err(_) => {
+                // The device went away, or its format was changed.
+                (self.ears, self.deaf) = (None, Some(Instant::now() + Duration::from_secs(1)));
+                None
+            }
+        }
+    }
 }
 
 impl Drop for Current {
@@ -113,9 +157,11 @@ unsafe fn number(p: &PROPVARIANT) -> Option<u32> {
     (v.vt == VT_UI4).then(|| v.Anonymous.ulVal)
 }
 
-/// How loud the sound is, 0 to 1. NaN while that is unknown.
+/// How loud the sound is, 0 to 1, NaN while that is unknown. Beside it the four bars, a byte each.
 #[derive(Clone)]
-pub struct Peak(Arc<AtomicU32>);
+pub struct Peak(Arc<AtomicU32>, Arc<AtomicU32>);
+/// The bars are unknown. They never fill all four bytes completely.
+const NO_BARS: u32 = u32::MAX;
 impl Peak {
     pub fn get(&self) -> f32 {
         f32::from_bits(self.0.load(Relaxed))
@@ -123,10 +169,21 @@ impl Peak {
     fn set(&self, v: f32) {
         self.0.store(v.to_bits(), Relaxed);
     }
+    /// The same number means the same picture.
+    pub fn code(&self) -> u32 {
+        self.1.load(Relaxed)
+    }
+    pub fn bars(&self) -> Option<[f32; COUNT]> {
+        let c = self.code();
+        (c != NO_BARS).then(|| c.to_le_bytes().map(|b| b as f32 / 254.0))
+    }
+    fn set_bars(&self, v: Option<[f32; COUNT]>) {
+        self.1.store(v.map_or(NO_BARS, |v| u32::from_le_bytes(v.map(|b| (b * 254.0) as u8))), Relaxed);
+    }
 }
 impl Default for Peak {
     fn default() -> Self {
-        Self(Arc::new(AtomicU32::new(f32::NAN.to_bits())))
+        Self(Arc::new(AtomicU32::new(f32::NAN.to_bits())), Arc::new(AtomicU32::new(NO_BARS)))
     }
 }
 
@@ -163,7 +220,7 @@ pub fn start(ui: Ui) -> (Sender<Cmd>, Peak) {
         let _ = en.RegisterEndpointNotificationCallback(&watch);
         let mut m = Mixer { en, ui, out: None, mic: None, state: Audio::default(), sessions: vec![], names: Default::default() };
         let mut page = false;
-        let mut meter = false;
+        let mut meter = Follow::Nothing;
         let mut devices = true;
         loop {
             if std::mem::take(&mut devices) {
@@ -176,15 +233,20 @@ pub fn start(ui: Ui) -> (Sender<Cmd>, Peak) {
             // Apps come and go without telling, so look again while the page is open.
             let due = Instant::now() + Duration::from_secs(1);
             let first = loop {
-                let r = if meter {
-                    rx.recv_timeout(Duration::from_millis(33))
+                let r = if meter != Follow::Nothing {
+                    rx.recv_timeout(Duration::from_millis(if meter == Follow::Bars { 16 } else { 33 }))
                 } else if page {
                     rx.recv_timeout(due.saturating_duration_since(Instant::now()))
                 } else {
                     rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
                 };
-                if meter {
-                    level.set(m.out.as_ref().and_then(|c| c.meter.as_ref()?.GetPeakValue().ok()).unwrap_or(f32::NAN));
+                if meter != Follow::Nothing {
+                    let bars = m.out.as_mut().filter(|_| meter == Follow::Bars).and_then(|c| c.bars());
+                    level.set_bars(bars);
+                    // Asked for only where it is shown.
+                    if bars.is_none() {
+                        level.set(m.out.as_ref().and_then(|c| c.loud()).unwrap_or(f32::NAN));
+                    }
                 }
                 if !matches!(r, Err(RecvTimeoutError::Timeout)) || (page && Instant::now() >= due) {
                     break r;
@@ -201,7 +263,13 @@ pub fn start(ui: Ui) -> (Sender<Cmd>, Peak) {
                 match c {
                     Cmd::Changed => (devices, wait) = (true, 120),
                     Cmd::Watch(on) => page = on,
-                    Cmd::Meter(on) => meter = on,
+                    Cmd::Meter(to) => {
+                        meter = to;
+                        if let Some(c) = m.out.as_mut().filter(|_| to != Follow::Bars) {
+                            (c.ears, c.deaf) = (None, None);
+                            level.set_bars(None);
+                        }
+                    }
                     Cmd::Set(c, v) => m.set(c, v),
                     Cmd::Mute(c, v) => m.mute(c, v),
                     Cmd::Nudge(by) => {
@@ -351,7 +419,7 @@ unsafe fn open(en: &IMMDeviceEnumerator, id: &str, ui: &Ui, out: bool) -> Result
     let cb: IAudioEndpointVolumeCallback = OnVolume(ui.clone(), out).into();
     vol.RegisterControlChangeNotify(&cb)?;
     let meter = if out { dev.Activate(CLSCTX_ALL, None).ok() } else { None };
-    Ok(Current { id: id.into(), dev, vol, meter, cb })
+    Ok(Current { id: id.into(), dev, vol, meter, ears: None, deaf: None, cb })
 }
 
 /// The name an app gives itself, such as "Spotify", else its file name.

@@ -139,6 +139,8 @@ pub struct View<'a> {
     pub vol: f32,
     /// Loudness right now, or NaN.
     pub beat: f32,
+    /// How strong the sound is from bass to treble, where that is known.
+    pub bars: Option<[f32; 4]>,
     pub pointer: Option<(f32, f32)>,
     pub light: f32,
     pub swipe: Option<(u32, f32)>,
@@ -779,8 +781,10 @@ fn idle(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
 fn bars(g: &mut Gfx, x: f32, cy: f32, v: &View, playing: bool) {
     for i in 0..4 {
         let t = v.now as f32 * (5.1 + i as f32 * 1.7) + i as f32 * 1.9;
-        let h = if playing && !v.beat.is_nan() {
-            // The real sound, with each bar leaning a little its own way.
+        let h = if let Some(b) = v.bars.filter(|_| playing) {
+            3.0 + 13.0 * b[i]
+        } else if playing && !v.beat.is_nan() {
+            // Only the loudness is known, with each bar leaning a little its own way.
             3.0 + 12.0 * v.beat.clamp(0.0, 1.0).powf(0.7) * (0.62 + 0.38 * t.sin())
         } else if playing { 5.0 + 9.0 * (0.5 + 0.5 * t.sin() * (t * 0.37).cos()) } else { 3.0 };
         g.fill(Rect::new(x + i as f32 * 5.0, cy - h / 2.0, 3.0, h), 1.5, v.pal.accent, 1.0);
