@@ -2,11 +2,12 @@
 use super::gfx::{Gfx, Rect};
 use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{ask, audio, clock, devices, film, headset, media, notify, now, pages, sensors, settings, shell, stats, system, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
+use super::{ask, audio, clock, devices, downloads, film, headset, media, notify, now, pages, sensors, settings, shell, stats, system, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
 use crate::core::audio::{Audio, Channel, Level, Profile, MAX_PROFILES};
 use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
 use crate::core::device::{Class, Device, Event, Link};
+use crate::core::downloads::Done;
 use crate::core::history::History;
 use crate::core::headset::{Brand, Choice, Power, Powers, State, Status, Switch, Topic};
 use crate::core::keys::{Combo, Hotkey};
@@ -638,6 +639,15 @@ impl App {
                 self.clamp_scroll();
             }
             Msg::Stats(r) => self.st.stats.push(r),
+            Msg::Files(all) => {
+                let done = self.st.downloads.sync(if self.cfg.downloads { &all } else { &[] }, t);
+                if let Some(d) = done.into_iter().next_back() {
+                    self.st.show_hud(Hud::Downloaded(d), t);
+                }
+                if !self.st.downloads.list.is_empty() {
+                    self.active_at = t;
+                }
+            }
             Msg::Sensors(list) => {
                 self.in_use = list;
                 if !self.cfg.sensors {
@@ -1042,6 +1052,11 @@ impl App {
             }
             Act::Group(id) => self.st.open_group = Some(id),
             Act::FixAccess => shell::open("ms-settings:privacy-notifications".into()),
+            Act::Reveal(name) => {
+                if let Some(d) = downloads::folder() {
+                    if name.is_empty() { shell::open(d.to_string_lossy().into_owned()) } else { shell::reveal(d.join(name)) }
+                }
+            }
             Act::OpenDnd => shell::open("ms-settings:notifications".into()),
             Act::WelcomeDone => {
                 self.st.welcome = false;
@@ -1439,7 +1454,8 @@ impl App {
                 self.metering = bars;
                 self.sound(audio::Cmd::Meter(bars));
             }
-            self.bars_on = bars;
+            // The arrow of a download moves as well.
+            self.bars_on = bars || visible && matches!(mode, Mode::Activity | Mode::Expanded) && !self.st.downloads.active(t).is_empty();
             let mut next = if self.full { None } else { self.st.next_deadline(t) };
             if self.st.expanded && self.pointer.is_none() {
                 let c = self.left_at + secs(self.cfg.close_after);
@@ -1697,6 +1713,7 @@ impl App {
                     Flag::History => &mut c.battery_history,
                     Flag::Sensors => &mut c.sensors,
                     Flag::Load => &mut c.load,
+                    Flag::Downloads => &mut c.downloads,
                     Flag::AutoUpdate => &mut c.auto_update,
                     Flag::Schedule => &mut c.quiet.schedule,
                     Flag::QuietCalls => &mut c.quiet.calls,
@@ -2112,6 +2129,7 @@ pub fn run() -> Result<()> {
         let (sound, peak) = audio::start(ui.clone());
         (app.audio, app.peak) = (Some(sound), peak);
         sensors::start(ui.clone());
+        downloads::start(ui.clone());
         app.stats = Some(stats::start(ui.clone()));
         app.devices = Some(devices::start(ui.clone(), app.cfg.devices));
         app.weather = Some(weather::start(ui.clone(), app.cfg.weather, app.cfg.place.clone()));
@@ -2738,6 +2756,18 @@ fn snapshot(dir: &str) -> Result<()> {
     app.cfg.load = true;
     shot(&mut app, "88-load");
     app.cfg.load = false;
+    let t = now();
+    let file = |n: u64| [("FlowIsland setup.exe.crdownload".to_string(), n), ("Holiday photos.zip.crdownload".to_string(), 3 * n)];
+    app.st.downloads.sync(&[], t);
+    app.st.downloads.sync(&file(40_000_000), t + 1.0);
+    app.st.downloads.sync(&file(48_000_000), t + 2000.0);
+    shot(&mut app, "90-download");
+    app.st.expanded = true;
+    shot(&mut app, "91-panel-downloads");
+    app.st.expanded = false;
+    app.st.show_hud(Hud::Downloaded(Done { name: "Holiday photos.zip".into(), size: 214_000_000 }), now() + 60.0);
+    shot(&mut app, "92-downloaded");
+    app.st.downloads = Default::default();
     // Rules, quiet hours, profiles and shortcuts.
     let two = |id: &str, name: &str| Some((id.to_string(), name.to_string()));
     app.cfg.profiles = vec![

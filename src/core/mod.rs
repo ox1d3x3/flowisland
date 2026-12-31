@@ -3,6 +3,7 @@ pub mod battery;
 pub mod calendar;
 pub mod config;
 pub mod device;
+pub mod downloads;
 pub mod headset;
 pub mod history;
 pub mod keys;

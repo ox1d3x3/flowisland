@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.0
+
+### Added
+- **Downloads.** While a browser saves something to your Downloads folder, the island shows its name and how much is there; the open island adds the speed, for up to three files. When a file is complete the island says so, and a click shows it in its folder. Works with Chrome, Edge, Firefox, Opera and other browsers based on them.
+- **Settings › Alerts** can switch this off. FlowIsland looks only at names and sizes in that folder. Browsers don't tell other apps how large a file will be, so there is no percentage.
+
 ## 1.6.0
 
 ### Added

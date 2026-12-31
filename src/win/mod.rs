@@ -4,6 +4,7 @@ mod ask;
 mod audio;
 mod clock;
 mod devices;
+mod downloads;
 mod gfx;
 mod headset;
 mod hid;
@@ -55,6 +56,8 @@ pub enum Msg {
     Volume(Level),
     Mic(Level),
     Audio(Audio),
+    /// Everything in the Downloads folder, with sizes.
+    Files(Vec<(String, u64)>),
     /// How busy the PC is.
     Stats(Reading),
     /// Who uses the microphone and the camera.
