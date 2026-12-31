@@ -3,6 +3,8 @@
     python tools/sensors.py FlowIsland.exe SHOTS
 """
 import ctypes
+import os
+import pathlib
 import subprocess
 import sys
 import time
@@ -29,6 +31,9 @@ def dots():
 
 
 tell("LastUsedTimeStart", False), tell("LastUsedTimeStop", True)
+data = pathlib.Path(os.environ["LOCALAPPDATA"], "FlowIsland")
+data.mkdir(exist_ok=True)
+(data / "settings.json").write_text('{"welcomed": true}')
 p = subprocess.Popen([exe, "--seconds", "16"])
 time.sleep(5)
 before = dots()[1]
@@ -42,5 +47,7 @@ time.sleep(2)
 after = dots()[1]
 winreg.DeleteKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged\C:#Test#Recorder.exe")
 p.wait(30)
+(data / "settings.json").unlink()
+print(*(data / "log.txt").read_text(errors="replace").splitlines()[-6:], sep="\n")
 print("orange pixels before, during and after:", before, during, after)
 sys.exit(not (during >= 9 and before == after == 0))
