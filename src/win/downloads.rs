@@ -25,12 +25,18 @@ pub fn start(ui: Ui) {
     std::thread::spawn(move || {
         let Some(dir) = folder().filter(|d| d.is_dir()) else { return };
         let Ok(h) = (unsafe { FindFirstChangeNotificationW(&HSTRING::from(dir.as_os_str()), false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE) }) else { return };
+        let (mut last, mut still) = (0, 0);
         loop {
             let _ = unsafe { FindNextChangeNotification(h) };
             let all = files(&dir);
             // Sizes of open files are not reported until they are closed, so those are asked for.
             let busy = all.iter().any(|f| crate::core::downloads::unfinished(&f.0));
-            if !ui.send(Msg::Files(all)) || unsafe { WaitForSingleObject(h, if busy { 0 } else { INFINITE }) } == WAIT_FAILED {
+            // Unfinished files that nobody writes any more, left behind perhaps, get a look now and then.
+            let size = all.iter().map(|f| f.1).sum::<u64>();
+            still = if size == last { still + 1 } else { 0 };
+            last = size;
+            let wait = if !busy { INFINITE } else if still > 20 { 5000 } else { 0 };
+            if !ui.send(Msg::Files(all)) || unsafe { WaitForSingleObject(h, wait) } == WAIT_FAILED {
                 break;
             }
             std::thread::sleep(OFTEN);

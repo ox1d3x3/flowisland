@@ -72,7 +72,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 1. Download [`FlowIsland-app.zip`](https://github.com/ox1d3x3/flowisland/releases/latest/download/FlowIsland-app.zip) and unzip it to a folder you can write to, such as one in Documents.
 2. Open `FlowIsland.exe`. It is not code-signed, so Windows may show **Windows protected your PC**. Choose **More info**, then **Run anyway**.
 3. Allow access to notifications if Windows asks.
-4. Turn on **Do not disturb** when the island suggests it. This stops Windows' own pop-ups. Notifications still arrive in the island and in Notification Center.
+4. Press **Set it up** when the island offers it. This turns on **Do not disturb** in Windows, which stops its own pop-ups. Notifications still arrive in the island and in Notification Center. Apps on Windows' priority list may still pop up.
 
 | To | Do this |
 |---|---|
@@ -141,7 +141,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 - Timers of 5, 15, 25 and 45 minutes, shown beside music when both run.
 - Laptop battery and charging messages.
 - **File shelf**: drag files onto the island, and out again wherever you need them. They stay where they are on your PC.
-- **Downloads**: name, size so far and speed while a browser saves to your Downloads folder, and a message to click once a file is complete.
+- **Downloads**: while a browser saves to your Downloads folder, a bubble beside the island shows how much has arrived. Music and everything else stay on the island. Point at it for the name, and click it once the file is complete to find it in its folder.
 - **App and Windows updates**: a bubble pulls away from the island and shows how far they are, while the island carries on as usual. Microsoft Store apps and FlowIsland's own updates show a percentage. Windows and driver updates only show that they are under way, because Windows tells no more.
 - **How busy the PC is**: processor, graphics, memory and network over the last minute, room on the drive and time since the start. Any of these can stay on the closed island.
 - **Microphone and camera**: a message when an app begins to use one, and an orange or green dot for as long as it does. The open island names the app.
@@ -165,7 +165,8 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 | Swipe sideways, or press the cross | Dismiss it |
 | Press the moon beside **Notifications** | Hold pop-ups back, or let them come again |
 | Right-click a notification | Choose a rule for its app |
-| Right-click the island or tray icon | Settings, Sound, sound profiles, the switches you use most, and Quit |
+| Right-click the island, or press the sliders at its top right | Open Settings |
+| Click the icon beside the clock | A short menu: Settings, Sound, sound profiles, the switches you use most, and Quit |
 
 ### Keyboard shortcuts
 
@@ -263,7 +264,7 @@ The ways to read them come from [Battery Hub](https://github.com/battery-hub/bat
 
 **A notification didn't pop up.** Look for the moon on the island: it is quiet, and the notification waits in the list. Otherwise see whether its app is set to Silent or Block under **Settings › Apps**.
 
-**Everything pops up twice.** Turn on Do not disturb in Windows.
+**Everything pops up twice.** Press **Set it up** under **Settings › Alerts**. **Put it back** there undoes it; do that before you stop using FlowIsland, or Windows stays quiet.
 
 **A device is missing or shows no level.** Turn it on and use it for a moment, then wait a minute. Close the maker's own software if it is open, as it can hold the device. To see what FlowIsland finds, run `FlowIsland.exe --report` in the program's folder, then open `report.txt` in `%LOCALAPPDATA%\FlowIsland`. It lists product ids, device names, sound devices and whether GitHub and the weather service can be reached, but no addresses or serial numbers.
 

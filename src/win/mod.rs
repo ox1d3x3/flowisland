@@ -15,6 +15,7 @@ mod notify;
 mod pages;
 mod pnp;
 mod screen;
+mod quiet;
 mod sensors;
 mod settings;
 mod shelf;
@@ -74,6 +75,10 @@ pub enum Msg {
     Stats(Reading),
     /// What this source is installing, and which ended otherwise than well.
     Installs(Source, Vec<Job>, Vec<(String, End)>),
+    /// Whether an app covers the whole display.
+    Full(bool),
+    /// Windows' Do not disturb, or None if it can't be read. True if that was just asked for.
+    Quiet(Option<String>, bool),
     /// Who uses the microphone and the camera.
     Sensors(Vec<Use>),
     Devices(Vec<Device>),
@@ -104,7 +109,9 @@ impl Msg {
             Msg::Dropped(_) => "files dropped",
             Msg::Shelf(_) => "shelf",
             Msg::Files(_) => "downloads",
+            Msg::Full(_) => "full screen or not",
             Msg::Stats(_) => "load",
+            Msg::Quiet(..) => "Do not disturb",
             Msg::Installs(..) => "installing",
             Msg::Sensors(_) => "microphone or camera use",
             Msg::Devices(_) => "devices",

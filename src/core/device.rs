@@ -1,6 +1,6 @@
 //! Wireless devices: what is connected, how full it is, and when to say so.
 use super::headset::{Brand, Powers};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Class {
@@ -64,15 +64,23 @@ pub enum Event {
     Connected(Device),
     Disconnected(Device),
     Low(Device),
+    /// It won't last much longer.
+    Empty(Device),
 }
 
 /// A device must climb this far above the limit before it can be reported low again.
 const LOW_MARGIN: u8 = 5;
 
+/// When to warn once more. Many devices only tell their level in steps of 5 or 10.
+pub fn nearly_empty(low: u8) -> u8 {
+    if low >= 20 { 10 } else { low / 2 }
+}
+
 #[derive(Default)]
 pub struct Devices {
     pub list: Vec<Device>,
-    warned: BTreeSet<String>,
+    /// The level at which each was reported last.
+    warned: BTreeMap<String, u8>,
     synced: bool,
 }
 
@@ -102,15 +110,21 @@ impl Devices {
             let Some(b) = d.battery.filter(|_| d.link == Link::On) else { continue };
             if d.charging || b > low.saturating_add(LOW_MARGIN) {
                 self.warned.remove(&d.id);
-            } else if b <= low && self.warned.insert(d.id.clone()) {
-                out.push(Event::Low(d.clone()));
+            } else if b <= low {
+                let empty = nearly_empty(low);
+                match self.warned.get(&d.id) {
+                    Some(at) if *at <= empty || b > empty => continue,
+                    _ => {}
+                }
+                self.warned.insert(d.id.clone(), b);
+                out.push(if b <= empty { Event::Empty(d.clone()) } else { Event::Low(d.clone()) });
             }
         }
         list.sort_by(|a, b| (a.link == Link::Off, &a.name, &a.id).cmp(&(b.link == Link::Off, &b.name, &b.id)));
         self.list = list;
         if !std::mem::replace(&mut self.synced, true) {
             // Already connected before we started. A flat battery is still worth a word.
-            out.retain(|e| matches!(e, Event::Low(_)));
+            out.retain(|e| matches!(e, Event::Low(_) | Event::Empty(_)));
         }
         out
     }
@@ -199,6 +213,12 @@ mod tests {
     #[test]
     fn sleeping_is_not_disconnecting() {
         let mut d = Devices::default();
+        // Once when low, once when nearly empty, and from the start again after charging.
+        let mut e = Devices::default();
+        let mut say = |b, charging| e.sync(vec![Device { charging, ..dev("m", Link::On, Some(b)) }], 20).into_iter().map(|e| match e { Event::Low(_) => 'l', Event::Empty(_) => 'e', _ => '?' }).collect::<String>();
+        let all: String = [(50, false), (20, false), (15, false), (11, false), (10, false), (4, false), (12, false), (9, false), (60, true), (20, false), (3, false)].iter().map(|x| say(x.0, x.1)).collect();
+        assert_eq!(all, "lele");
+        assert_eq!((nearly_empty(20), nearly_empty(10), nearly_empty(0)), (10, 5, 0));
         d.sync(vec![dev("m", Link::On, Some(55))], 20);
         assert!(d.sync(vec![dev("m", Link::Asleep, None)], 20).is_empty());
         assert_eq!(d.list[0].battery, Some(55));

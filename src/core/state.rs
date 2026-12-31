@@ -2,7 +2,7 @@
 use super::audio::Audio;
 use super::calendar::Calendar;
 use super::device::{Device, Devices};
-use super::downloads::{Done, Downloads};
+use super::downloads::Downloads;
 use super::headset::Status;
 use super::history::History;
 use super::config::Config;
@@ -83,6 +83,7 @@ pub enum DeviceNews {
     Connected,
     Disconnected,
     Low,
+    Empty,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,7 +101,6 @@ pub enum Hud {
     Quiet(bool),
     /// An app began to use the microphone or the camera.
     Sensor(Use),
-    Downloaded(Done),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -351,7 +351,7 @@ impl Island {
             Mode::Peek(id)
         } else if self.hud.is_some() {
             Mode::Hud
-        } else if self.live_media(now) || self.timer_end.is_some() || !self.downloads.active(now).is_empty() {
+        } else if self.live_media(now) || self.timer_end.is_some() {
             Mode::Activity
         } else {
             Mode::Idle
@@ -394,10 +394,11 @@ impl Island {
             return;
         }
         let secs = match hud {
+            Hud::Device(DeviceNews::Low, _) => 6.0,
+            Hud::Device(DeviceNews::Empty, _) => 12.0,
             Hud::Device(..) => 4.0,
             Hud::Power { .. } => 3.0,
             Hud::Update(_) | Hud::Sensor(_) => 4.0,
-            Hud::Downloaded(_) => 6.0,
             Hud::Output(_) => 2.2,
             _ => 1.6,
         };

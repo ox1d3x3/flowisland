@@ -3,6 +3,8 @@
 /// Who is at work, which also says where a click leads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
+    /// A file a browser is saving.
+    Browser,
     FlowIsland,
     Store,
     Windows,
@@ -17,6 +19,8 @@ pub struct Job {
     pub source: Source,
     /// How much is done, 0 to 1, where that is known.
     pub part: Option<f32>,
+    /// Bytes so far, where nobody tells how many there will be.
+    pub got: Option<u64>,
 }
 
 /// How something ended that didn't simply get done.
@@ -29,6 +33,8 @@ pub enum End {
 
 /// Seconds the bubble stays to say that all is done.
 const THANKS: f64 = 2.6;
+/// Longer for a file, which can be clicked.
+const THANKS_FILE: f64 = 7.0;
 
 #[derive(Default)]
 pub struct Progress {
@@ -61,7 +67,8 @@ impl Progress {
         if !self.list.is_empty() {
             self.done = None;
         } else if let Some(last) = gone.iter().rfind(|j| end(j) != Some(End::Halted)) {
-            self.done = Some((!self.ill, last.clone(), t + THANKS));
+            let long = if last.source == Source::Browser { THANKS_FILE } else { THANKS };
+            self.done = Some((!self.ill, last.clone(), t + long));
         }
     }
 
@@ -81,6 +88,11 @@ impl Progress {
         !self.list.is_empty() || self.finished(t).is_some()
     }
 
+    /// The file that has just arrived, to be named and clicked.
+    pub fn arrived(&self) -> Option<&Job> {
+        self.done.as_ref().filter(|d| d.0 && d.1.source == Source::Browser).map(|d| &d.1)
+    }
+
     /// Whether it went well and the name of the last one, for a moment after everything ended.
     pub fn finished(&self, t: f64) -> Option<(bool, &Job)> {
         self.done.as_ref().filter(|d| t < d.2).map(|d| (d.0, &d.1))
@@ -94,6 +106,12 @@ impl Progress {
     pub fn part(&self) -> Option<f32> {
         let known: Vec<f32> = self.list.iter().filter_map(|j| j.part).collect();
         (!known.is_empty()).then(|| (known.iter().sum::<f32>() + self.behind as f32) / (known.len() + self.behind) as f32)
+    }
+
+    /// Bytes so far, for the time that nobody tells how far it is.
+    pub fn got(&self) -> Option<u64> {
+        let known: Vec<u64> = self.list.iter().filter_map(|j| j.got).collect();
+        (self.part().is_none() && !known.is_empty()).then(|| known.iter().sum())
     }
 
     /// The one to name, and how many others there are.
@@ -152,7 +170,7 @@ pub fn event(xml: &str) -> Option<Event> {
         // Virus definitions come several times a day and take seconds.
         43 | 44 if title.contains("KB2267602") => None,
         43 | 44 if title.is_empty() => Some(Event::Store),
-        43 | 44 => Some(Event::Started(Job { id, name: title, source: Source::Windows, part: None })),
+        43 | 44 => Some(Event::Started(Job { id, name: title, source: Source::Windows, part: None, got: None })),
         19 | 20 => Some(Event::Ended(id, number == 19)),
         _ => None,
     }
@@ -172,7 +190,7 @@ mod tests {
     use super::*;
 
     fn job(id: &str, source: Source, part: Option<f32>) -> Job {
-        Job { id: id.into(), name: id.to_uppercase(), source, part }
+        Job { id: id.into(), name: id.to_uppercase(), source, part, got: None }
     }
 
     #[test]
@@ -203,9 +221,26 @@ mod tests {
     }
 
     #[test]
+    fn counts_what_a_browser_saves() {
+        let mut p = Progress::default();
+        let file = |id: &str, got| Job { got: Some(got), ..job(id, Source::Browser, None) };
+        p.sync(Source::Browser, vec![file("a", 300), file("b", 50)], &[], 0.0);
+        assert!(p.got() == Some(350) && p.part().is_none() && p.arrived().is_none());
+        p.sync(Source::Store, vec![job("c", Source::Store, Some(0.5))], &[], 0.0);
+        assert!(p.got().is_none() && p.part() == Some(0.5)); // A percentage says more.
+        p.sync(Source::Store, vec![], &[], 1.0);
+        p.sync(Source::Browser, vec![file("a", 400)], &[], 1.0);
+        p.sync(Source::Browser, vec![], &[], 2.0);
+        assert!(p.arrived().unwrap().id == "a" && p.shown(8.0) && !p.shown(9.5));
+        p.sync(Source::Browser, vec![file("a", 1)], &[], 10.0);
+        p.sync(Source::Browser, vec![], &[("a".into(), End::Halted)], 11.0);
+        assert!(!p.shown(11.0) && p.arrived().is_none()); // Called off, or paused.
+    }
+
+    #[test]
     fn reads_windows_log() {
         let xml = |n: u32, title: &str| format!("<Event xmlns='x'><System><Provider Name='Microsoft-Windows-WindowsUpdateClient'/><EventID>{n}</EventID></System><EventData><Data Name='updateTitle'>{title}</Data><Data Name='updateGuid'>{{1-2}}</Data></EventData></Event>");
-        assert_eq!(event(&xml(43, "Intel &amp; Co - Display - 31.0")), Some(Event::Started(Job { id: "{1-2}".into(), name: "Intel & Co - Display - 31.0".into(), source: Source::Windows, part: None })));
+        assert_eq!(event(&xml(43, "Intel &amp; Co - Display - 31.0")), Some(Event::Started(Job { id: "{1-2}".into(), name: "Intel & Co - Display - 31.0".into(), source: Source::Windows, part: None, got: None })));
         assert_eq!(event(&xml(19, "Intel")), Some(Event::Ended("{1-2}".into(), true)));
         assert_eq!(event(&xml(20, "Intel")), Some(Event::Ended("{1-2}".into(), false)));
         assert_eq!(event(&xml(43, "9WZDNCRFHVN5-Microsoft.WindowsCalculator")), Some(Event::Store));

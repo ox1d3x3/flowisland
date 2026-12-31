@@ -76,9 +76,12 @@ pub fn open(target: String) {
 pub fn reveal(p: PathBuf) {
     // Explorer wants its own way of quoting. A file name can't hold a quotation mark.
     use std::os::windows::process::CommandExt;
-    if let Err(e) = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", p.display())).spawn() {
-        log(&format!("could not show a file: {e}"));
-    }
+    // Starting a program can take a tenth of a second, which the island has not got.
+    std::thread::spawn(move || {
+        if let Err(e) = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", p.display())).spawn() {
+            log(&format!("could not show a file: {e}"));
+        }
+    });
 }
 
 pub fn open_app(app_id: &str) {
@@ -184,7 +187,20 @@ pub fn tray(hwnd: HWND, msg: u32, add: bool) {
 }
 
 /// True when a full-screen app, game, video or presentation covers the island's display.
-pub fn fullscreen_on(me: HWND, monitor: HMONITOR) -> bool {
+/// Looks when asked, on a thread of its own: Windows asks Explorer, which can take its time to answer.
+pub fn fullscreen(ui: super::Ui) -> std::sync::mpsc::Sender<(isize, isize)> {
+    let (tx, rx) = std::sync::mpsc::channel::<(isize, isize)>();
+    std::thread::spawn(move || {
+        for (me, monitor) in rx {
+            if !ui.send(super::Msg::Full(fullscreen_on(HWND(me as _), HMONITOR(monitor as _)))) {
+                return;
+            }
+        }
+    });
+    tx
+}
+
+fn fullscreen_on(me: HWND, monitor: HMONITOR) -> bool {
     unsafe {
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !GetMonitorInfoW(monitor, &mut mi).as_bool() {

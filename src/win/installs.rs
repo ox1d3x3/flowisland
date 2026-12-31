@@ -142,7 +142,7 @@ impl Watch {
                 }
                 n => {
                     let name = self.names.entry(i.family.clone()).or_insert_with(|| app_name(&i.family)).clone();
-                    jobs.push(Job { id: i.product, name, source: Source::Store, part: Some(if n < 3 { 0.0 } else { (i.percent / 100.0).clamp(0.0, 1.0) as f32 }) });
+                    jobs.push(Job { id: i.product, name, source: Source::Store, part: Some(if n < 3 { 0.0 } else { (i.percent / 100.0).clamp(0.0, 1.0) as f32 }), got: None });
                 }
             }
         }

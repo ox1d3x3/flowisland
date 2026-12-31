@@ -34,7 +34,7 @@ settings(); r = Run(); print("idle:", r.part(30), "MB, handles, GDI, USER:", r.h
 settings(load=True, load_gpu=True, load_memory=True, load_net=True)
 r = Run(); print("idle with all four readings:", r.part(30), r.holds(), flush=True); r.end()
 settings(); r = Run("--demo", "--calm"); print("with music:", r.part(), r.holds(), flush=True)
-def menu(): u.SetCursorPos(w // 2, 24); time.sleep(0.2); u.mouse_event(8, 0, 0, 0, 0); u.mouse_event(16, 0, 0, 0, 0); time.sleep(0.4)
+def menu(): u.SetCursorPos(w // 2, 24); time.sleep(0.2); u.PostMessageW(wintypes.HANDLE(u.FindWindowW("FlowIslandWindow", None)), 0x8002, 0, 0x205); time.sleep(0.4)
 for n in (5, 10, 10):
     for i in range(n): menu(); key(0x1B); time.sleep(0.2)
     print("menu opened and closed, USER objects by kind:", r.holds(), flush=True)

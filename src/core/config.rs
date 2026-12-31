@@ -111,6 +111,8 @@ pub struct Config {
     pub sensors: bool,
     /// Show what a browser is downloading.
     pub downloads: bool,
+    /// What Windows' Do not disturb was before the island turned it on, or nothing if it didn't.
+    pub popups_before: Option<String>,
     /// Show apps and parts of Windows being installed or updated, in a bubble of their own.
     pub progress: bool,
     /// Whether files can be dropped on the island, and those that were.
@@ -257,6 +259,7 @@ impl Default for Config {
             battery_history: true,
             sensors: true,
             downloads: true,
+            popups_before: None,
             progress: true,
             shelf_on: true,
             shelf: vec![],

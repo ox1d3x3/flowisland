@@ -40,7 +40,7 @@ pub enum Act {
     /// Swallows a click, so that a near miss does not close the panel.
     Nothing,
     Toggle,
-    Menu,
+    Settings,
     Open(u32),
     Dismiss(Vec<u32>),
     Copy(String),
@@ -81,7 +81,8 @@ pub enum Act {
     ClearAll,
     Group(String),
     FixAccess,
-    OpenDnd,
+    /// Turns Windows' own pop-ups off.
+    SetUp,
     /// A file on the shelf: a click opens it, and it can be dragged away.
     File(String),
     /// Drags everything on the shelf away.
@@ -169,11 +170,9 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
             (idle_width(&items) + count + if items.is_empty() && count > 0.0 { 10.0 } else { 28.0 }, 30.0)
         }
         Mode::Activity if st.live_media(now) => (196.0 + tags, 34.0),
-        Mode::Activity if st.timer_end.is_some() => (112.0 + tags, 34.0),
-        Mode::Activity => (226.0 + tags, 34.0),
+        Mode::Activity => (112.0 + tags, 34.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Device(..))) => (292.0, 58.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Sensor(_))) => (260.0, 58.0),
-        Mode::Hud if matches!(st.hud(), Some(Hud::Downloaded(_))) => (300.0, 58.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Output(_))) => (252.0, 34.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Update(_))) => (252.0, 34.0),
         Mode::Hud => (212.0, 34.0),
@@ -399,16 +398,27 @@ pub fn pod_rect(r: Rect, notch: bool, bubble: f32, (out, w): (f32, f32)) -> (Rec
 /// Its width for what it says now.
 pub fn pod_width(g: &Gfx, st: &Island, h: f32, named: bool) -> f32 {
     let mut w = h.min(34.0);
+    if let Some(j) = st.progress.arrived() {
+        return w + g.text_width(&j.name, Font::Small).min(150.0) + 12.0;
+    }
     if st.progress.list.is_empty() {
         return w;
     }
-    if st.progress.part().is_some() {
-        w += g.text_width("100%", Font::Pill) + 6.0;
+    if let Some((_, most)) = pod_number(st) {
+        w += g.text_width(most, Font::Pill) + 6.0;
     }
     if let Some(n) = pod_name(st).filter(|_| named) {
         w += g.text_width(&n, Font::Small).min(130.0) + 9.0;
     }
     w
+}
+
+/// How far it is, and the widest that this gets, so that the bubble keeps its width while it counts.
+fn pod_number(st: &Island) -> Option<(String, &'static str)> {
+    match st.progress.part() {
+        Some(_) => Some((format!("{:.0}%", (st.progress.eased * 100.0).floor()), "100%")),
+        None => st.progress.got().map(|n| (bytes(n as f64), "888 MB")),
+    }
 }
 
 fn pod_name(st: &Island) -> Option<String> {
@@ -444,6 +454,13 @@ fn pod(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) -> Result<()> {
                     g.path(&[(x, y - 4.2), (x, y + 0.8)], 2.0, c, a);
                     g.dot(x, y + 4.2, 1.2, c, a);
                 }
+                if let Some(j) = p.arrived() {
+                    g.clipped(&s, |g| {
+                        let w = (b.x + b.w - 12.0 - (b.x + b.h)).max(0.0);
+                        let full = g.text_width(&j.name, Font::Small).min(150.0).max(1.0);
+                        g.text(&j.name, Font::Small, Rect::new(b.x + b.h - 1.0, b.y, full + 2.0, b.h), v.pal.fg, 0.9 * a * (w / full).clamp(0.0, 1.0).powi(2), Align::Left);
+                    });
+                }
             }
             None => {
                 if p.part().is_some() {
@@ -458,15 +475,15 @@ fn pod(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) -> Result<()> {
                 g.path(&[(x - 2.7, y + 0.9), (x, y + 3.6), (x + 2.7, y + 0.9)], 1.6, v.pal.fg, 0.9 * a);
                 g.clipped(&s, |g| {
                     let mut left = b.x + b.h - 1.0;
-                    if p.part().is_some() {
-                        let w = g.text_width("100%", Font::Pill);
-                        g.text(&format!("{:.0}%", (p.eased * 100.0).floor()), Font::Pill, Rect::new(left, b.y, w + 2.0, b.h), v.pal.fg, a, Align::Left);
+                    if let Some((n, most)) = pod_number(v.st) {
+                        let w = g.text_width(most, Font::Pill);
+                        g.text(&n, Font::Pill, Rect::new(left, b.y, w + 2.0, b.h), v.pal.fg, a, Align::Left);
                         left += w + 6.0;
                     }
                     let w = b.x + b.w - 11.0 - left;
                     if let Some(n) = pod_name(v.st).filter(|_| w > 8.0) {
                         // Comes in as the bubble widens.
-                        let full = g.text_width(&n, Font::Small).min(130.0);
+                        let full = g.text_width(&n, Font::Small).min(130.0).min(CANVAS_W - 14.0 - left).max(1.0);
                         g.text(&n, Font::Small, Rect::new(left, b.y, full.max(w), b.h), v.pal.fg, 0.7 * a * (w / full).clamp(0.0, 1.0).powi(2), Align::Left);
                     }
                 });
@@ -474,7 +491,11 @@ fn pod(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) -> Result<()> {
         }
     }
     if let Some(j) = p.first().map(|f| f.0).or(end.map(|e| e.1)) {
-        hits.push(Hit { r: b, act: Act::Updates(j.source), swipe: None });
+        let act = match (j.source, p.arrived()) {
+            (Source::Browser, file) => Act::Reveal(file.map_or(String::new(), |f| f.name.clone())),
+            (from, _) => Act::Updates(from),
+        };
+        hits.push(Hit { r: b, act, swipe: None });
     }
     Ok(())
 }
@@ -563,7 +584,7 @@ pub fn draw(g: &mut Gfx, v: &View) -> Result<Vec<Hit>> {
         match v.mode {
             Mode::Idle => idle(g, v, &mut hits),
             Mode::Activity => activity(g, v, &mut hits),
-            Mode::Hud => hud(g, v, &mut hits),
+            Mode::Hud => hud(g, v),
             Mode::Peek(id) => peek(g, v, id, &mut hits),
             Mode::Volume => volume(g, v, &mut hits),
             Mode::Welcome => welcome(g, v, &mut hits),
@@ -790,12 +811,6 @@ fn activity(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         g.ring(r.x + 19.0, cy, 8.0, 1.0, 2.4, v.pal.fg, 0.16);
         g.ring(r.x + 19.0, cy, 8.0, t, 2.4, v.pal.accent, 1.0);
         g.text(&hms((end - v.now).ceil()), Font::Pill, Rect::new(r.x + 34.0, r.y, r.w - 48.0, r.h), v.pal.fg, 0.95, Align::Right);
-    } else if let Some(d) = v.st.downloads.active(v.now).first() {
-        falling(g, v, r.x + 19.0, cy);
-        let got = bytes(d.got as f64);
-        let w = g.text_width(&got, Font::Small) + 4.0;
-        g.text(d.title(), Font::Pill, Rect::new(r.x + 35.0, r.y, r.w - 55.0 - w, r.h), v.pal.fg, 0.92, Align::Left);
-        g.text(&got, Font::Small, Rect::new(r.x + r.w - w - 14.0, r.y, w, r.h), v.pal.fg, 0.7, Align::Right);
     }
 }
 
@@ -808,7 +823,7 @@ fn falling(g: &Gfx, v: &View, x: f32, cy: f32) {
     g.path(&[(x - 6.5, cy + 3.5), (x - 6.5, cy + 7.0), (x + 6.5, cy + 7.0), (x + 6.5, cy + 3.5)], 1.7, v.pal.fg, 0.8);
 }
 
-fn hud(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
+fn hud(g: &mut Gfx, v: &View) {
     let (r, cy) = (v.r, v.r.y + v.r.h / 2.0);
     let label = |g: &mut Gfx, s: &str, c: Rgb| g.text(s, Font::Pill, Rect::new(r.x + 38.0, r.y, r.w - 76.0, r.h), c, 0.95, Align::Centre);
     match v.st.hud() {
@@ -840,6 +855,7 @@ fn hud(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
                 DeviceNews::Connected => ("Connected", v.pal.accent),
                 DeviceNews::Disconnected => ("Disconnected", v.pal.fg.mix(v.pal.bg, 0.4)),
                 DeviceNews::Low => ("Battery low", v.pal.fix(RED)),
+                DeviceNews::Empty => ("Charge it now, almost empty", v.pal.fix(RED)),
             };
             g.text(s, Font::Body, Rect { y: cy + 1.0, h: 17.0, ..t }, c, 0.95, Align::Left);
             if let Some(b) = d.battery {
@@ -883,14 +899,6 @@ fn hud(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
             let t = Rect::new(r.x + 46.0, r.y + 11.0, r.w - 62.0, 18.0);
             g.text(&u.app, Font::Title, t, v.pal.fg, 0.96, Align::Left);
             g.text(&format!("{} in use", u.what()), Font::Small, Rect { y: r.y + 30.0, h: 16.0, ..t }, v.pal.fg, 0.6, Align::Left);
-        }
-        Some(Hud::Downloaded(d)) => {
-            g.dot(r.x + 28.0, r.y + 29.0, 15.0, v.pal.fix(GREEN), 0.2);
-            g.line(&[(r.x + 22.0, r.y + 29.0), (r.x + 26.5, r.y + 33.5), (r.x + 34.5, r.y + 24.0)], 2.2, v.pal.fix(GREEN), 1.0);
-            let t = Rect::new(r.x + 52.0, r.y + 11.0, r.w - 68.0, 18.0);
-            g.text(&d.name, Font::Title, t, v.pal.fg, 0.96, Align::Left);
-            g.text(&format!("Downloaded, {}. Click to show it", bytes(d.size as f64)), Font::Small, Rect { y: r.y + 30.0, h: 16.0, ..t }, v.pal.fg, 0.6, Align::Left);
-            hits.push(Hit { r, act: Act::Reveal(d.name.clone()), swipe: None });
         }
         Some(Hud::Copied) => {
             let x = r.x + 19.0;
@@ -983,12 +991,12 @@ fn welcome(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     let x = r.x + PAD + 4.0;
     g.text("Let the island replace Windows pop-ups", Font::Title, Rect::new(x, r.y + 16.0, w, 20.0), v.pal.fg, 1.0, Align::Left);
     g.text_lines(
-        "Turn on Do not disturb in Windows. Pop-ups stop, notifications still arrive here and stay in Notification Center.",
+        "One press turns on Do not disturb in Windows. Its pop-ups stop, and notifications still arrive here and in Notification Center.",
         Font::Body, Rect::new(x, r.y + 41.0, w, 54.0), v.pal.fg, 0.7, Align::Left, true,
     );
     let y = r.y + r.h - 46.0;
-    button(g, v, Rect::new(x, y, 190.0, 32.0), "Open Windows settings", true, Act::OpenDnd, hits);
-    button(g, v, Rect::new(x + 200.0, y, 84.0, 32.0), "Done", false, Act::WelcomeDone, hits);
+    button(g, v, Rect::new(x, y, 110.0, 32.0), "Set it up", true, Act::SetUp, hits);
+    button(g, v, Rect::new(x + 120.0, y, 84.0, 32.0), "Not now", false, Act::WelcomeDone, hits);
 }
 
 fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
@@ -1040,10 +1048,8 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     if hot(v, m) {
         g.dot(m.centre().0, m.centre().1, 14.0, v.pal.fg, 0.14);
     }
-    for i in -1..=1 {
-        g.dot(m.centre().0 + i as f32 * 5.5, m.centre().1, 1.7, v.pal.fg, 0.85);
-    }
-    hits.push(Hit { r: m, act: Act::Menu, swipe: None });
+    sliders(g, m.centre().0, m.centre().1, v.pal.fg, 0.85);
+    hits.push(Hit { r: m, act: Act::Settings, swipe: None });
     let b = Rect::new(m.x - 32.0, m.y, 28.0, 28.0);
     if hot(v, b) {
         g.dot(b.centre().0, b.centre().1, 14.0, v.pal.fg, 0.14);
@@ -1675,6 +1681,16 @@ fn load_sign(g: &Gfx, l: Load, x: f32, y: f32, c: Rgb, a: f32) {
 }
 
 /// A processor, about 14 units wide at `k` 1.
+/// Two sliders, for the settings.
+fn sliders(g: &Gfx, x: f32, y: f32, c: Rgb, a: f32) {
+    for (y, k) in [(y - 3.6, 2.6), (y + 3.6, -2.6)] {
+        for (from, to) in [(-7.0, k - 2.9), (k + 2.9, 7.0)] {
+            g.line(&[(x + from, y), (x + to, y)], 1.6, c, a);
+        }
+        g.ring(x + k, y, 2.3, 1.0, 1.6, c, a);
+    }
+}
+
 fn chip(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
     g.frame_line(Rect::new(x - 4.5 * k, y - 4.5 * k, 9.0 * k, 9.0 * k), 2.2 * k, 1.4, c, a);
     for i in [-2.0, 2.0] {

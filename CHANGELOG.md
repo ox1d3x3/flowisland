@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.11.0
+
+### Added
+- **Set up notifications with one press.** The first card and **Settings › Alerts** now turn on Do not disturb in Windows for you, so that only the island shows notifications. **Put it back** restores what was there before. No administrator is needed. If Windows forgets it after a restart, FlowIsland sets it again, unless you turned it off yourself.
+- **A second battery warning.** When a wireless device is nearly empty, the island says so once more and for longer. The first warning stays longer too.
+
+### Better
+- **Downloads have the bubble beside the island.** They no longer take the island over, so music, timers and messages stay on it. The bubble pulls away when a download begins, counts what has arrived, names the file when you point at it, and takes you to it when it is done.
+- **The button at the top right of the open island opens Settings**, and so does the right mouse button. The short menu is now only on the icon beside the clock. A right-click on a notification still offers its app's rule.
+- Looking for full-screen apps, and showing a file in its folder, no longer hold the island up while Explorer is busy.
+- The preview in Settings is redrawn less often while the island moves, which leaves more time for the movement itself.
+- Unfinished files left behind in the Downloads folder are looked at every five seconds instead of twice a second.
+- The detailed log names what was slow.
+
+### Fixed
+- At the very first start, Windows' question about sharing your location no longer covers the island's first card. It comes after you have answered the card.
+
 ## 1.10.0
 
 ### Added
