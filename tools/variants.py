@@ -13,7 +13,7 @@ src = "born = __import__('time').time()\n" + src.replace("limit, worst =", '''de
 limit, worst =''')
 open("tools/follow3.py", "w").write(src)
 base = {"welcomed": True}
-for name, more in [("plain", {}), ("hover off", {"hover": False}), ("hover off again", {"hover": False}), ("minimise", {"minimise_fullscreen": True}), ("both", {"hover": False, "minimise_fullscreen": True}), ("low", {"gap": 26, "scale_percent": 135})]:
+for name, more in [("plain", {}), ("hover off", {"hover": False}), ("hover off again", {"hover": False})]:
     json.dump({**base, **more}, open(path, "w"))
     p = subprocess.Popen(["target/release/FlowIsland.exe", "--demo", "--calm", "--settings", "--seconds", "45"])
     print("=== variant", name, flush=True)

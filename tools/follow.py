@@ -22,13 +22,17 @@ class Eye:
         g.GetBitmapBits(s.bmp, len(s.buf), s.buf)
         return hash(s.buf.raw)
 
-path, moves = None, 0
+path, moves, idle = None, 0, threading.Event()
+def rest():
+    """Stops the hand, and waits until it has made its last move."""
+    global path
+    path = None; idle.clear(); idle.wait(1)
 def hand():
     """Moves the pointer as a fast mouse does, thousands of times a second."""
     global moves
     while True:
         p = path
-        if p is None: time.sleep(0.002); continue
+        if p is None: idle.set(); time.sleep(0.002); continue
         x, y, rx, ry = p
         a = time.perf_counter() * 7
         u.SetCursorPos(int(x + rx * math.cos(a)), int(y + ry * math.sin(a * 1.3))); moves += 1
@@ -58,7 +62,7 @@ k = r.right / 880
 # Settings: pages one after the other, with the pointer never at rest.
 title, late = Eye(o.x + 226 * k, o.y + 14 * k, 200 * k, 40 * k), []
 for i in range(14):
-    path = (o.x + 90 * k, o.y + 220 * k, 60 * k, 120 * k); time.sleep(0.35); path = None
+    path = (o.x + 90 * k, o.y + 220 * k, 60 * k, 120 * k); time.sleep(0.35); rest()
     before = title.look(); t = time.perf_counter()
     click(o.x + 90 * k, o.y + (80 + 40 * ((i * 3 + 1) % 7)) * k)
     path = (o.x + 90 * k, o.y + 220 * k, 60 * k, 120 * k)
@@ -76,7 +80,7 @@ while u.FindWindowW("FlowIslandSettings", None) and time.perf_counter() - t < 8:
 worst["closing Settings"] = time.perf_counter() - t
 
 # The island: the light under the pointer has to follow it.
-path = None; time.sleep(0.3)
+rest(); time.sleep(0.3)
 body = Eye(w / 2 - 150, 90, 300, 200); before = body.look(); t = time.perf_counter()
 path = (w / 2, 22, 6, 4)
 while body.look() == before and time.perf_counter() - t < 4: pass
@@ -86,7 +90,7 @@ path = (w / 2, 190, 140, 90)
 worst["the open island under the pointer"], b = still(body, 6)
 
 # Its menu must open, and not hold the island up.
-path = None; u.SetCursorPos(w // 2, 22); time.sleep(0.6)
+rest(); u.SetCursorPos(w // 2, 22); time.sleep(0.6)
 u.mouse_event(8, 0, 0, 0, 0); u.mouse_event(16, 0, 0, 0, 0)
 t = time.perf_counter()
 while not u.FindWindowW("#32768", None) and time.perf_counter() - t < 4: time.sleep(0.005)
