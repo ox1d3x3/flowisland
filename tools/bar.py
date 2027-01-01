@@ -63,7 +63,8 @@ def ask(wait=0.8):
 deep = lambda: (lambda b: (b[3] - b[1]) / s if b else 0)(box())
 def near(x, y, by): return abs(x - y) <= by
 
-pad = subprocess.Popen([sys.executable, "-c", "import tkinter as t; r = t.Tk(); r.geometry('150x90+0+120'); r.focus_force(); r.mainloop()"])
+# One plain colour behind everything, so that only the bar can make a difference.
+pad = subprocess.Popen([sys.executable, "-c", "import tkinter as t; r = t.Tk(); r.overrideredirect(1); r.configure(bg='#8090a0'); r.geometry('%dx%d+0+0' % (r.winfo_screenwidth(), r.winfo_screenheight() - 60)); r.update(); r.focus_force(); r.mainloop()"])
 time.sleep(3)
 p = subprocess.Popen([sys.argv[1], "--seconds", "75"])
 time.sleep(4)
