@@ -46,6 +46,8 @@ jobs:
       - name: Look at the real screen
         shell: pwsh
         run: |
+          # Text that runs through a window behind the island would count as a change of the island.
+          (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
           # This machine has animations switched off, unlike most PCs.
           python -c "import ctypes; ctypes.windll.user32.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 0)"
           $p = Start-Process target/release/FlowIsland.exe -ArgumentList '--demo --seconds 14' -PassThru
