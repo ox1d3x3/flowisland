@@ -101,6 +101,14 @@ pub fn speed(kmh: f32, miles: bool) -> String {
     if miles { format!("{} mph", (kmh * 0.6214).round()) } else { format!("{} km/h", kmh.round()) }
 }
 
+/// "15:00" or "3 PM", as the user's clock has it.
+pub fn hour(h: i64, twelve: bool) -> String {
+    match h {
+        h if !twelve => format!("{h:02}:00"),
+        h => format!("{} {}", (h + 11) % 12 + 1, if h < 12 { "AM" } else { "PM" }),
+    }
+}
+
 /// Coordinates are cut to about a kilometre: enough for the weather, too coarse for a street.
 pub fn forecast_url(lat: f64, lon: f64) -> String {
     format!(

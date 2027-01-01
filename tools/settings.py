@@ -1,6 +1,7 @@
 """Checks the settings window of a running island (with --demo --calm --settings): it is drawn, a click on a
 theme changes it, and Escape closes it."""
 import ctypes, sys, time
+from tabs import TABS
 from ctypes import wintypes
 from PIL import ImageChops, ImageGrab, ImageStat
 
@@ -24,11 +25,11 @@ def click(x, y):
     u.mouse_event(2, 0, 0, 0, 0)
     u.mouse_event(4, 0, 0, 0, 0)
     time.sleep(1.2)
-click(90, 120)  # Themes
+click(90, TABS["Themes"])
 first = look("a")
 click(456, 368)  # Sunset
 second = look("b")
-click(90, 240)  # Alerts
+click(90, TABS["Alerts"])
 look("c")
 changed = ImageStat.Stat(ImageChops.difference(first, second)).mean
 side = second.getpixel((int(100 * k), int(545 * k)))

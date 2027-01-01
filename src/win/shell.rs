@@ -2,7 +2,7 @@
 use crate::core::screen::{covered, Window};
 use std::io::Write;
 use std::path::PathBuf;
-use windows::core::{w, BOOL, HSTRING, PCWSTR};
+use windows::core::{w, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::*;
@@ -149,6 +149,34 @@ pub fn windows_is_light() -> bool {
 }
 
 /// Whether Windows is set to animate windows and controls.
+/// What Windows calls the user: the first name where it is known, or else the account's.
+pub fn user() -> String {
+    use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameDisplay};
+    use windows::Win32::System::WindowsProgramming::GetUserNameW;
+    let mut b = [0u16; 128];
+    let mut n = b.len() as u32;
+    unsafe {
+        if GetUserNameExW(NameDisplay, Some(PWSTR(b.as_mut_ptr())), &mut n) == 0 || n == 0 {
+            n = b.len() as u32;
+            // This one counts the zero at the end as well.
+            n = if GetUserNameW(Some(PWSTR(b.as_mut_ptr())), &mut n).is_ok() { n.saturating_sub(1) } else { 0 };
+        }
+    }
+    String::from_utf16_lossy(&b[..n as usize]).split_whitespace().next().unwrap_or("").into()
+}
+
+/// Seconds since the last key or movement of the mouse, in any app.
+pub fn idle() -> f64 {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut i = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe {
+        if !GetLastInputInfo(&mut i).as_bool() {
+            return 0.0;
+        }
+        windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(i.dwTime) as f64 / 1000.0
+    }
+}
+
 pub fn animations() -> bool {
     let mut on = BOOL(1);
     unsafe {

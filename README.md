@@ -87,6 +87,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 
 ### On the closed island
 - Time, date, weather and batteries, in that order. Choose which to show; the island grows and shrinks to fit.
+- **Greeting and news.** A minute after it starts, the island greets you by name with a short look at the weather. Later it shows one new thing now and then, such as rain on its way or a low battery. Never over music, downloads, full screen or quiet hours. Choose how often, or switch it off, under **Settings › Island**.
 - **Open on hover.** Rest the pointer on the island for a moment and it opens. Switch it off if you prefer to click.
 - From the open island, choose the date for a calendar with week numbers, the weather for the next hours and days, or a battery for every device with its level.
 
@@ -101,7 +102,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 
 ### Wireless devices
 - Battery levels for mice, keyboards, headsets and controllers, over Bluetooth and the USB receivers of more than 80 brands.
-- Up to four levels stay on the closed island, also while music plays. A laptop's own battery is one of them. Switch off any you don't want there under **Settings › Devices**, or show only those that are low or charging.
+- Up to four levels stay on the closed island, also while music plays. A laptop's own battery is one of them. Switch off any you don't want there under **Settings › Batteries**, or show only those that are low or charging.
 - **Battery history**: click a level on the Devices page for a chart of the last day, week or month, how much an hour of use takes and how long the battery still lasts. It is learned from your own use and stays on your PC.
 - Separate icons for mice, keyboards, headphones, earbuds, speakers, controllers, phones, watches, pens and laptops. A low battery moves to the front and turns red; a charging one is green with a bolt.
 - A message when a device connects or disconnects, and a warning at 20%. A mouse that falls asleep is dimmed, not reported as disconnected.
@@ -176,7 +177,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 | Press the moon beside **Notifications** | Hold pop-ups back, or let them come again |
 | Right-click a notification | Choose a rule for its app |
 | Right-click the island, or press the sliders at its top right | Open Settings |
-| Click the icon beside the clock | A short menu: Settings, Sound, sound profiles, the switches you use most, and Quit |
+| Click the icon beside the clock | The menu: the switches you use most, the island's pages, what it shows, Settings and Quit |
 
 ### Keyboard shortcuts
 
@@ -315,7 +316,7 @@ FlowIsland has no accounts or tracking. It connects to two places:
 
 For the music bars, FlowIsland follows what the PC plays while music plays and the bars are on the screen. It turns the sound into four numbers at once, and nothing is kept or sent. It never uses the microphone.
 
-Notifications are kept in memory only. The settings file holds your choices, the town you picked, the ids of devices you unticked, your sound profiles, where the files on the shelf are, the names you let through quiet hours, the apps that sent notifications with your rule for each, and a count per app of what you open and dismiss. **Settings › Alerts › Forget what it learned** clears those counts and every app without a rule. The detailed log, if you switch it on, notes kinds of events only, never titles, texts, files or people, and stays on your PC. A second file, `batteries.json`, holds thirty days of battery levels by device id; **Settings › Devices** deletes it.
+Notifications are kept in memory only. The settings file holds your choices, the town you picked, the ids of devices you unticked, your sound profiles, where the files on the shelf are, the names you let through quiet hours, the apps that sent notifications with your rule for each, and a count per app of what you open and dismiss. **Settings › Alerts › Forget what it learned** clears those counts and every app without a rule. The detailed log, if you switch it on, notes kinds of events only, never titles, texts, files or people, and stays on your PC. A second file, `batteries.json`, holds thirty days of battery levels by device id; **Settings › Batteries** deletes it.
 
 ## Ideas
 

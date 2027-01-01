@@ -14,6 +14,7 @@ mod installs;
 mod keep;
 mod listen;
 mod media;
+mod menu;
 mod notify;
 mod pages;
 mod pnp;
@@ -90,8 +91,6 @@ pub enum Msg {
     Headset(String, Status),
     /// What was typed in, or none.
     Typed(Ask, Option<String>),
-    /// What was chosen in the menu, or 0.
-    Menu(usize),
     /// Installing ended, or what went wrong.
     Installed(std::result::Result<(), install::Trouble>),
     /// The report for sending is written.
@@ -123,7 +122,6 @@ impl Msg {
             Msg::Devices(_) => "devices",
             Msg::Headset(..) => "headset",
             Msg::Typed(..) => "typed",
-            Msg::Menu(_) => "menu closed",
             Msg::Installed(_) => "installed",
             Msg::Reported => "report written",
             Msg::Update { .. } => "update",
@@ -136,6 +134,8 @@ impl Msg {
 pub enum Ask {
     Place,
     Person,
+    /// What to call the user.
+    Name,
     /// A new name for this sound profile.
     Profile(usize),
 }

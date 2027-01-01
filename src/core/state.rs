@@ -3,6 +3,7 @@ use super::audio::Audio;
 use super::calendar::Calendar;
 use super::device::{Device, Devices};
 use super::downloads::Downloads;
+use super::greet::Brief;
 use super::headset::Status;
 use super::history::History;
 use super::items::When;
@@ -112,6 +113,8 @@ pub enum Mode {
     Peek(u32),
     /// Volume and output, while the pointer is on the island.
     Volume,
+    /// A greeting or a bit of news, while nothing else goes on.
+    Brief,
     Welcome,
     Expanded,
 }
@@ -184,6 +187,7 @@ pub struct Island {
     pub weather: Option<Weather>,
     /// Why there is no weather, for its page.
     pub no_weather: Option<&'static str>,
+    pub brief: Option<Brief>,
     volume_until: Option<f64>,
     peek: Option<(u32, f64)>,
     queue: VecDeque<u32>,
@@ -312,6 +316,10 @@ impl Island {
                 self.volume_until = None;
             }
         }
+        // Anything else that wants the island ends it, and it doesn't come back.
+        if self.brief.as_mut().is_some_and(|b| !b.step(now)) || self.mode(now) != Mode::Brief {
+            self.brief = None;
+        }
         if self.hud.as_ref().is_some_and(|(_, until)| now >= *until) {
             self.hud = None;
         }
@@ -337,7 +345,7 @@ impl Island {
     /// When `tick` next needs to run, if ever.
     pub fn next_deadline(&self, now: f64) -> Option<f64> {
         let pause = self.paused_at.map(|p| p + PAUSED_LINGER).filter(|t| *t > now);
-        [self.peek.map(|p| p.1), self.volume_until, self.hud.as_ref().map(|h| h.1), self.timer_end, pause, self.progress.deadline(now)]
+        [self.peek.map(|p| p.1), self.volume_until, self.hud.as_ref().map(|h| h.1), self.brief.as_ref().map(|b| b.until()), self.timer_end, pause, self.progress.deadline(now)]
             .into_iter()
             .flatten()
             .min_by(f64::total_cmp)
@@ -356,6 +364,8 @@ impl Island {
             Mode::Hud
         } else if self.live_media(now) || self.timer_end.is_some() {
             Mode::Activity
+        } else if self.brief.is_some() {
+            Mode::Brief
         } else {
             Mode::Idle
         }

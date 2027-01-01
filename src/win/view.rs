@@ -4,6 +4,7 @@ use super::pages;
 use crate::core::audio::{same_device, Channel, Endpoint, Level, Line};
 use crate::core::config::Config;
 use crate::core::device::{Class, Device, Link};
+use crate::core::greet::{Line as Said, Part, Sign};
 use crate::core::headset::{self, Set, State, Status};
 use crate::core::items::{Thing, When};
 use crate::core::progress::Source;
@@ -134,6 +135,8 @@ pub struct View<'a> {
     pub pod: (f32, f32, bool),
     pub pal: Palette,
     pub content: f32,
+    /// Seconds since the line on show began. None without animations.
+    pub age: Option<f32>,
     /// Opacity of the picture before the last change, and the area it covered.
     pub ghost: (f32, Rect),
     /// Where a new page comes in from: -1 left, 1 right, 0 in place.
@@ -186,6 +189,10 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
             let n = st.notice(id);
             let lines = n.map_or(0, |n| body_lines(g, n));
             (384.0, 66.0 + 17.0 * lines as f32)
+        }
+        Mode::Brief => {
+            let w = st.brief.as_ref().map_or(0.0, |b| g.text_width(&b.line().title, Font::Lead).max(g.text_width(&b.line().about, Font::Small)));
+            ((w + 62.0 + 26.0).clamp(210.0, 460.0), 58.0)
         }
         Mode::Volume => {
             let n = st.audio.few_outputs(MAX_OUTPUTS).len();
@@ -303,6 +310,9 @@ fn items(g: &Gfx, st: &Island, cfg: &Config, (clock, date, f): (&str, &str, bool
 
 /// A number that is different when other things are shown, or in another order.
 pub fn lineup(g: &Gfx, st: &Island, cfg: &Config, words: (&str, &str, bool), mode: Mode, now: f64) -> u64 {
+    if mode == Mode::Brief {
+        return st.brief.as_ref().map_or(0, |b| b.at as u64 + 1);
+    }
     if !matches!(mode, Mode::Idle | Mode::Activity) {
         return 0;
     }
@@ -611,6 +621,12 @@ pub fn draw(g: &mut Gfx, v: &View) -> Result<Vec<Hit>> {
     let soft = (0.4 + 0.6 * (vivid * 2.0).min(1.0)) * v.cfg.light as f32 / 100.0;
     let pool = if live { (0.10 + 0.12 * big) * soft } else { 0.0 };
     g.glow(&shape, (r.x + r.w / 2.0, r.y + r.h), r.w * 0.62, 26.0 + 34.0 * big, v.pal.second, pool)?;
+    // A light runs along under something new to read.
+    if let (Mode::Brief, Some(t)) = (v.mode, v.age.filter(|t| *t < 1.9)) {
+        let p = t / 1.9;
+        let x = r.x + r.w * (1.25 * p * p * (3.0 - 2.0 * p) - 0.12);
+        g.glow(&shape, (x, r.y + r.h), 90.0, 46.0, v.pal.accent, 0.55 * soft * (p * std::f32::consts::PI).sin())?;
+    }
     if let Some(p) = v.pointer {
         g.glow(&shape, p, 110.0, 90.0, v.pal.accent, 0.20 * v.light * soft)?;
     }
@@ -635,6 +651,7 @@ pub fn draw(g: &mut Gfx, v: &View) -> Result<Vec<Hit>> {
             Mode::Idle => idle(g, v, &mut hits),
             Mode::Activity => activity(g, v, &mut hits),
             Mode::Hud => hud(g, v),
+            Mode::Brief => brief(g, v, &mut hits),
             Mode::Peek(id) => peek(g, v, id, &mut hits),
             Mode::Volume => volume(g, v, &mut hits),
             Mode::Welcome => welcome(g, v, &mut hits),
@@ -682,7 +699,7 @@ fn bolt(g: &Gfx, x: f32, y: f32, c: Rgb, a: f32) {
 }
 
 /// `k` 1 fits a 22 unit square.
-fn device_icon(g: &Gfx, class: Class, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
+pub fn device_icon(g: &Gfx, class: Class, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
     let w = 1.7 * k.max(0.8);
     let at = |dx: f32, dy: f32| (x + dx * k, y + dy * k);
     let area = |dx: f32, dy: f32, w: f32, h: f32| Rect::new(x + dx * k, y + dy * k, w * k, h * k);
@@ -977,6 +994,81 @@ fn hud(g: &mut Gfx, v: &View) {
             label(g, "Code copied", v.pal.fg);
         }
         None => {}
+    }
+}
+
+/// 0 to 1 within `long` seconds from `from` on, a little past its end and back.
+fn pop(t: f32, from: f32, long: f32) -> f32 {
+    let x = ((t - from) / long).clamp(0.0, 1.0) - 1.0;
+    1.0 + 2.4 * x * x * x + 1.4 * x * x
+}
+
+/// A greeting or a bit of news: its words rise one after the other beside a living sign.
+fn brief(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
+    let Some(b) = &v.st.brief else { return };
+    let (r, l) = (v.r, b.line());
+    let t = v.age.unwrap_or(1e3);
+    sign(g, v, l, r.x + 32.0, r.y + r.h / 2.0, t);
+    let x = r.x + 62.0;
+    let words = Rect::new(x, r.y + 10.0, r.w - 62.0 - 14.0, 21.0);
+    if t > 1.2 || g.text_width(&l.title, Font::Lead) > words.w {
+        g.text(&l.title, Font::Lead, words, v.pal.fg, 1.0, Align::Left);
+    } else {
+        let mut end = 0;
+        for (i, w) in l.title.split_inclusive(' ').enumerate() {
+            end += w.len();
+            let w = w.trim_end();
+            let wide = g.text_width(w, Font::Lead);
+            // Where it stands in the whole line.
+            let at = g.text_width(l.title[..end].trim_end(), Font::Lead) - wide;
+            let p = pop(t, 0.10 + 0.07 * i as f32, 0.42);
+            g.text(w, Font::Lead, Rect::new(x + at, words.y + (1.0 - p) * 13.0, wide + 6.0, words.h), v.pal.fg, p.clamp(0.0, 1.0), Align::Left);
+        }
+    }
+    let p = ((t - 0.34) / 0.4).clamp(0.0, 1.0);
+    g.text(&l.about, Font::Small, Rect::new(x + (1.0 - p) * (1.0 - p) * 10.0, r.y + 31.0, words.w, 16.0), v.pal.fg, 0.66 * p, Align::Left);
+    let page = match l.sign {
+        Sign::Part(_) => Page::Calendar,
+        Sign::Sky(..) => Page::Weather,
+        Sign::Battery(_) => Page::Devices,
+        Sign::Bell => Page::Home,
+    };
+    hits.push(Hit { r, act: Act::Show(page), swipe: None });
+}
+
+fn sign(g: &mut Gfx, v: &View, l: &Said, x: f32, y: f32, t: f32) {
+    let p = pop(t, 0.0, 0.55);
+    // Far along it stands still, for those without animations.
+    let run = if t > 900.0 { 0.0 } else { t };
+    let sun = v.pal.fix(ORANGE.mix(Rgb(1.0, 0.85, 0.3), 0.7));
+    match l.sign {
+        Sign::Part(Part::Morning) => {
+            // It comes up behind the horizon.
+            let edge = y + 9.0;
+            g.clip_rect(Rect::new(x - 20.0, y - 24.0, 40.0, edge - 1.5 - y + 24.0), |g| pages::shining(g, x, edge + 9.0 - 11.0 * p, 1.45, sun, 1.0, run * 0.35));
+            g.line(&[(x - 14.0 * p.min(1.0), edge), (x + 14.0 * p.min(1.0), edge)], 2.0, v.pal.fg, 0.85);
+        }
+        Sign::Part(Part::Afternoon) => pages::shining(g, x, y, 1.55 * p, sun, p.clamp(0.0, 1.0), run * 0.5 - (1.0 - p) * 1.6),
+        Sign::Part(Part::Evening) => {
+            pages::moon(g, x - 1.0, y + 1.0 + (1.0 - p) * 14.0, 1.5, sun, p.clamp(0.0, 1.0));
+            for (i, (dx, dy, k)) in [(9.0, -9.0, 1.5), (12.0, 0.0, 1.0), (3.0, -12.5, 1.0)].into_iter().enumerate() {
+                let glint = if run > 0.0 { 0.65 + 0.35 * (run * 2.6 + i as f32 * 2.1).sin() } else { 0.9 };
+                g.dot(x + dx, y + dy, k, v.pal.fg, glint * pop(t, 0.3 + 0.12 * i as f32, 0.4).clamp(0.0, 1.0));
+            }
+        }
+        Sign::Sky(code, day) => pages::alive(g, v, code, day, (x, y, 1.6 * p.max(0.05), p.clamp(0.0, 1.0)), run),
+        Sign::Battery(b) => {
+            let c = if b <= 20 { v.pal.fix(RED) } else { v.pal.fg };
+            battery(g, x - 13.0, y, (b as f32 * p.clamp(0.0, 1.0)) as u8, c);
+        }
+        Sign::Bell => {
+            // Rings, and comes to rest.
+            let (s, c) = (if run > 0.0 { 0.42 * (run * 13.0).sin() * (-run * 1.8).exp() } else { 0.0 }).sin_cos();
+            let q = |dx: f32, dy: f32| (x + 1.5 * (dx * c - (dy + 7.0) * s), y - 10.0 + 1.5 * (dx * s + (dy + 7.0) * c));
+            let bell = [(-7.0, 4.0), (-4.8, 1.0), (-4.8, -2.0), (-2.6, -5.6), (0.0, -6.6), (2.6, -5.6), (4.8, -2.0), (4.8, 1.0), (7.0, 4.0), (-7.0, 4.0)].map(|d| q(d.0, d.1));
+            g.path(&bell, 2.2, v.pal.fg, p.clamp(0.0, 1.0));
+            g.line(&[q(-1.6, 6.8), q(1.6, 6.8)], 2.2, v.pal.fg, p.clamp(0.0, 1.0));
+        }
     }
 }
 
@@ -1771,7 +1863,7 @@ fn sliders(g: &Gfx, x: f32, y: f32, c: Rgb, a: f32) {
     }
 }
 
-fn chip(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
+pub fn chip(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
     g.frame_line(Rect::new(x - 4.5 * k, y - 4.5 * k, 9.0 * k, 9.0 * k), 2.2 * k, 1.4, c, a);
     for i in [-2.0, 2.0] {
         for s in [-1.0, 1.0] {

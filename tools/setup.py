@@ -1,6 +1,7 @@
 """Presses "Set it up" on the first start and "Put it back" in the settings, and asks Windows whether
 its pop-ups really stop and come back: python setup.py FlowIsland.exe"""
 import ctypes, json, os, pathlib, subprocess, sys, time
+from tabs import TABS
 from ctypes import wintypes
 
 u, n = ctypes.windll.user32, ctypes.windll.ntdll
@@ -45,7 +46,7 @@ p = subprocess.Popen([sys.argv[1], "--settings", "--seconds", "24"])
 time.sleep(5)
 wnd, r, o = u.FindWindowW("FlowIslandSettings", None), wintypes.RECT(), wintypes.POINT(0, 0)
 u.GetClientRect(wnd, ctypes.byref(r)); u.ClientToScreen(wnd, ctypes.byref(o)); k = r.right / 880
-click(o.x + 78 * k, o.y + 241 * k)  # Alerts
+click(o.x + 78 * k, o.y + TABS["Alerts"] * k)
 click(o.x + 795 * k, o.y + 126 * k)
 check(f"another press brings them back: {now()}", becomes(0))
 click(o.x + 795 * k, o.y + 126 * k)

@@ -7,6 +7,7 @@ is refused, and that a version which stops at once (BROKEN) is undone.
 Set RUNNER to a prefix such as `wine` to run it elsewhere.
 """
 import hashlib
+from tabs import TABS
 import http.server
 import json
 import os
@@ -128,7 +129,7 @@ def from_settings():
     h = wintypes.HWND(windows()[0][2])
     r, o = wintypes.RECT(), wintypes.POINT(0, 0)
     u.GetClientRect(h, ctypes.byref(r)), u.ClientToScreen(h, ctypes.byref(o))
-    for x, y in ((90, 520), (776, 91)):
+    for x, y in ((90, TABS["Updates"]), (776, 91)):
         u.SetCursorPos(int(o.x + x * r.right / 880), int(o.y + y * r.right / 880))
         time.sleep(0.3)
         u.mouse_event(2, 0, 0, 0, 0), u.mouse_event(4, 0, 0, 0, 0)
