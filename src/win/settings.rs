@@ -10,6 +10,7 @@ use crate::core::audio::{Profile, KINDS, MAX_PROFILES};
 use crate::core::items::{Item, Set, Thing, When};
 use crate::core::games::Gaming;
 use crate::core::lyrics::Show;
+use crate::core::search::Engine;
 use crate::core::keys::{Combo, Hotkey};
 use crate::core::rules::{clock, Rule, MAX_PEOPLE};
 use crate::core::spring::Spring;
@@ -71,7 +72,7 @@ const TABS: [(Tab, &str, &str); 13] = [
     (Tab::Quiet, "Quiet hours", ""),
     (Tab::Sound, "Sound", "Devices"),
     (Tab::Devices, "Batteries", ""),
-    (Tab::Keys, "Shortcuts", ""),
+    (Tab::Keys, "Search and keys", ""),
     (Tab::Advanced, "Advanced", "FlowIsland"),
     (Tab::About, "Updates", ""),
 ];
@@ -115,6 +116,7 @@ pub enum Flag {
     QuietCodes,
     QuietAlarms,
     Keys,
+    Search,
 }
 
 /// The three colours of a combination.
@@ -167,6 +169,7 @@ pub enum Do {
     Items(Set),
     Music(When),
     Lyrics(Show),
+    Engine(Engine),
     Fahrenheit(bool),
     Display(String),
     Device(String),
@@ -243,6 +246,8 @@ thread_local! {
 
 /// A shortcut is being typed, so keys with Alt are not for the window's menu.
 static RECORDING: AtomicBool = AtomicBool::new(false);
+/// The letter that comes with a recorded Alt + Space would open the window's own menu.
+static HUSH: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let xy = || ((lp.0 & 0xffff) as i16 as f32, (lp.0 >> 16 & 0xffff) as i16 as f32);
@@ -294,8 +299,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             Ev::LostCapture
         }
         WM_MOUSEWHEEL => Ev::Wheel((wp.0 >> 16 & 0xffff) as i16 as f32 / 120.0),
-        WM_SYSCHAR if wp.0 != 32 => return LRESULT(0),
+        WM_SYSCHAR if HUSH.swap(false, Relaxed) || wp.0 != 32 => return LRESULT(0),
         _ if m == WM_KEYDOWN || m == WM_SYSKEYDOWN && RECORDING.load(Relaxed) => {
+            HUSH.store(m == WM_SYSKEYDOWN, Relaxed);
             let held = |k: VIRTUAL_KEY| GetKeyState(k.0 as i32) < 0;
             Ev::Key(VIRTUAL_KEY(wp.0 as u16), [held(VK_CONTROL), held(VK_MENU), held(VK_SHIFT), held(VK_LWIN) || held(VK_RWIN)])
         }
@@ -943,7 +949,7 @@ impl Pen<'_> {
             let (w, h) = view::measure(self.g, st, &cfg, mode, &[], words, t);
             let v = View {
                 st, cfg: &cfg, mode, rows: &[], r: Rect::new(r.x + (r.w - w) / 2.0, r.y + y, w, h), bubble: 0.0, pod: (0.0, 34.0, false), pal, content: 1.0, age: None, ghost: (0.0, Rect::default()), side: 0.0,
-                vol: 0.62, beat: f32::NAN, bars: Some([0.9, 0.6, 0.75, 0.4]), pointer: None, light: 0.0, swipe: None, scroll: 0.0, now: t, unix: unix(), clock: i.clock, date: i.date, fahrenheit: i.fahrenheit, battery: None,
+                vol: 0.62, beat: f32::NAN, bars: Some([0.9, 0.6, 0.75, 0.4]), pointer: None, light: 0.0, swipe: None, scroll: 0.0, pick: 0.0, still: true, now: t, unix: unix(), clock: i.clock, date: i.date, fahrenheit: i.fahrenheit, battery: None,
             };
             let _ = view::draw(self.g, &v);
         }
@@ -1016,7 +1022,7 @@ impl Pen<'_> {
             let (w, h) = view::measure(self.g, st, cfg, mode, &[], words, t);
             let v = View {
                 st, cfg, mode, rows: &[], r: Rect::new(x.unwrap_or(r.x + (r.w - w) / 2.0), y, w, h), bubble: 0.0, pod: (0.0, 34.0, false), pal, content: 1.0, age: None, ghost: (0.0, Rect::default()), side: 0.0,
-                vol: 0.62, beat: f32::NAN, bars: None, pointer: None, light: 0.0, swipe: None, scroll: 0.0, now: t, unix: unix(), clock: i.clock, date: i.date, fahrenheit: i.fahrenheit, battery: None,
+                vol: 0.62, beat: f32::NAN, bars: None, pointer: None, light: 0.0, swipe: None, scroll: 0.0, pick: 0.0, still: true, now: t, unix: unix(), clock: i.clock, date: i.date, fahrenheit: i.fahrenheit, battery: None,
             };
             let _ = view::draw(self.g, &v);
         };
@@ -1247,9 +1253,27 @@ impl Pen<'_> {
                 }
             }
             Tab::Keys => {
+                let now = c.keys.map.get(&Hotkey::Search).copied();
+                let here = self.s.recording == Some(Hotkey::Search);
+                let usual = [Combo::ALT_SPACE, Combo::CTRL_SPACE];
+                let mut keys: Vec<(String, bool, Do)> = usual.iter().map(|k| (k.to_string(), now == Some(*k) && !here, Do::Combo(Hotkey::Search, Some(*k)))).collect();
+                let own = now.filter(|k| !usual.contains(k));
+                keys.push((if here { "Press the keys…".into() } else { own.map_or("Other…".into(), |k| k.to_string()) }, own.is_some() || here, Do::Record(Hotkey::Search)));
+                let about = match now {
+                    _ if here => "Escape keeps the old ones",
+                    _ if i.taken.contains(&Hotkey::Search) => "Another app already uses these keys",
+                    Some(Combo::ALT_SPACE) => "If PowerToys Run has the same keys, change them there",
+                    _ => "Click the last one to choose any keys",
+                };
+                self.card(y, vec![
+                    row("Search from anywhere", "Apps, files, windows, settings, sums and the web", flag(c.keys.search, Flag::Search)),
+                    Row { on: c.keys.search, ..row("Opens with", about, Ctl::Pick(keys)) },
+                    row("Search the web with", "In your browser, and only once you press Enter", Ctl::Pick(Engine::ALL.iter().map(|e| (e.name().into(), *e == c.engine, Do::Engine(*e))).collect())),
+                ]);
+                self.head(y, "More shortcuts");
                 self.card(y, vec![row("Keyboard shortcuts", "They work in every app", flag(c.keys.on, Flag::Keys))]);
                 self.head(y, "Click one to change it");
-                let v = Hotkey::ALL.into_iter().map(|h| {
+                let v = Hotkey::ALL.into_iter().filter(|h| *h != Hotkey::Search).map(|h| {
                     let here = self.s.recording == Some(h);
                     let s = if here { "Press the new keys…".into() } else { c.keys.map.get(&h).map_or("Not set".into(), |k| k.to_string()) };
                     let about = match h {
@@ -1258,7 +1282,6 @@ impl Pen<'_> {
                         Hotkey::Open => "Copies the code, if it has one",
                         Hotkey::Clipboard => "One click copies something again",
                         Hotkey::Brighter | Hotkey::Darker => "In steps of ten",
-                        Hotkey::Search => "Opens apps, works out sums, starts timers",
                         _ => "",
                     };
                     Row { on: c.keys.on, ..row(h.name(), about, Ctl::Buttons(vec![(s, Do::Record(h))])) }

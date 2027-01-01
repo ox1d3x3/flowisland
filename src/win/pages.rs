@@ -4,7 +4,7 @@ use super::view::{age, button, calendar_sign, chip, glass, microphone, sliders, 
 use crate::core::calendar::{days_in, week, Date};
 use crate::core::clips::{Kind, What};
 use crate::core::device::{Device, Link};
-use crate::core::search::{spell, Hit as Match, Todo};
+use crate::core::search::{pane, spell, Hit as Match, Only, Todo};
 use crate::core::lyrics::{Found, Show};
 use crate::core::history::{span, Point, DAY};
 use crate::core::state::{Island, Page};
@@ -14,6 +14,8 @@ use crate::core::weather::{degrees, hour, hour_there, sky, speed, words, Sky, SO
 
 const SUN: Rgb = Rgb(1.0, 0.78, 0.25);
 const CHARGE: Rgb = Rgb(0.30, 0.85, 0.45);
+const ALARM: Rgb = Rgb(1.0, 0.33, 0.30);
+const FOLDER: Rgb = Rgb(1.0, 0.80, 0.36);
 const WATER: Rgb = Rgb(0.38, 0.70, 1.0);
 
 const DAY_H: f32 = 32.0;
@@ -28,7 +30,12 @@ const FILE_H: f32 = 48.0;
 const CLIP_H: f32 = 46.0;
 /// Lyrics in view at once.
 const WORDS_H: f32 = 330.0;
-const HIT_H: f32 = 44.0;
+pub const HIT_H: f32 = 46.0;
+/// Results in view. The half one tells that there are more.
+pub const IN_VIEW: usize = 7;
+pub const SEARCH_W: f32 = 600.0;
+const SEARCH_TOP: f32 = 96.0;
+const SEARCH_FOOT: f32 = 40.0;
 
 /// Height under a page's title.
 pub fn height(st: &Island) -> f32 {
@@ -39,7 +46,6 @@ pub fn height(st: &Island) -> f32 {
             None => 112.0,
         },
         Page::Clips => clips_height(st).1 + if st.clips.list.is_empty() { 0.0 } else { 40.0 },
-        Page::Search => 6.0 + st.search.hits.len().max(1) as f32 * HIT_H + 26.0,
         Page::Lyrics => if st.words.lines() == 0 { 150.0 } else { WORDS_H + 30.0 },
         Page::Shelf => shelf_height(st).1 + if st.shelf.is_empty() { 0.0 } else { 40.0 },
         Page::Pc => 2.0 * (TILE_H + 8.0) + 48.0 + 26.0,
@@ -233,6 +239,16 @@ pub fn clips(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     hits.push(Hit { r: b, act: Act::ClearClips, swipe: None });
 }
 
+/// Full and visible height of what was found.
+pub fn found_height(st: &Island) -> (f32, f32) {
+    let all = st.search.hits.len().max(1) as f32 * HIT_H;
+    (all, all.min((IN_VIEW as f32 + 0.5) * HIT_H))
+}
+
+pub fn search_height(st: &Island) -> f32 {
+    SEARCH_TOP + found_height(st).1 + SEARCH_FOOT
+}
+
 /// Something to type, and what was found for it.
 pub fn search(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     let (r, s, fg) = (v.r, &v.st.search, v.pal.fg);
@@ -241,96 +257,266 @@ pub fn search(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     glass(g, x + 8.0, r.y + 27.0, 1.25, v.pal.accent, 1.0);
     let field = Rect::new(x + 30.0, r.y + 10.0, w - 30.0, 34.0);
     if s.text.is_empty() {
-        g.text("An app, a sum or a timer", Font::Clock, Rect { x: field.x + 4.0, ..field }, fg, 0.32, Align::Left);
+        g.text("Apps, files, windows, settings, sums…", Font::Clock, Rect { x: field.x + 4.0, ..field }, fg, 0.32, Align::Left);
     }
-    // The end of a long text stays in view. A space at the end has no width of its own.
-    let tail = s.text.len() - s.text.trim_end().len();
-    let tw = g.text_width(s.text.trim_end(), Font::Clock) + tail as f32 * 5.6;
-    let over = (tw + 6.0 - field.w).max(0.0);
+    // Spaces at the end of a text have no width of their own.
+    let wide = |t: &str| g.text_width(t.trim_end(), Font::Clock) + (t.len() - t.trim_end().len()) as f32 * 5.6;
+    let (tw, cw) = (wide(&s.text), wide(&s.text.chars().take(s.caret).collect::<String>()));
+    let ghost = s.rest();
+    // The caret stays in view.
+    let over = (cw + 24.0 - field.w).max(0.0);
     g.clip_rect(field, |g| {
+        if s.marked {
+            g.fill(Rect::new(field.x - over - 2.0, field.y + 4.0, tw + 4.0, 26.0), 5.0, v.pal.accent, 0.35);
+        }
         g.text(&s.text, Font::Clock, Rect { x: field.x - over, w: tw + 12.0, ..field }, fg, 1.0, Align::Left);
-        if (v.now - s.since).rem_euclid(1.0) < 0.55 {
-            g.fill(Rect::new(field.x - over + tw + 1.5, field.y + 6.0, 2.0, 22.0), 1.0, v.pal.accent, 1.0);
+        if let Some(t) = &ghost {
+            let lead = t.len() - t.trim_start().len();
+            g.text(t.trim_start(), Font::Clock, Rect { x: field.x - over + tw + 0.5 + lead as f32 * 5.6, ..field }, fg, 0.3, Align::Left);
+        }
+        if !s.marked && (v.now - s.since).rem_euclid(1.0) < 0.55 {
+            g.fill(Rect::new(field.x - over + cw + 0.5, field.y + 6.0, 2.0, 22.0), 1.0, v.pal.accent, 1.0);
         }
     });
-    let y = r.y + 54.0;
-    g.fill(Rect::new(x, y - 5.0, w, 1.0), 0.0, fg, 0.1);
-    for (i, h) in s.hits.iter().enumerate() {
-        let b = Rect::new(x - 8.0, y + i as f32 * HIT_H + 1.0, w + 16.0, HIT_H - 2.0);
-        let (at, over) = (i == s.at, hot(v, b));
-        if at || over {
-            g.fill(b, 13.0, if at { v.pal.accent } else { fg }, if at { 0.2 } else { 0.07 });
+
+    // One kind only.
+    let mut cx = x - 2.0;
+    for (o, name) in Only::ALL {
+        let b = Rect::new(cx, r.y + 52.0, g.text_width(name, Font::Pill) + 22.0, 26.0);
+        let (on, over) = (o == s.only, hot(v, b));
+        g.fill(b, 13.0, if on { v.pal.accent } else { fg }, if on { 0.24 } else if over { 0.12 } else { 0.06 });
+        g.text(name, Font::Pill, b, fg, if on { 1.0 } else { 0.66 }, Align::Centre);
+        hits.push(Hit { r: b, act: Act::Only(o), swipe: None });
+        cx += b.w + 6.0;
+    }
+    let (full, seen) = found_height(v.st);
+    let y = r.y + SEARCH_TOP - 8.0;
+    if s.slow(v.now) {
+        // A small light that goes to and fro while files are looked for.
+        let at = if v.still { 0.5 } else { 0.5 - 0.5 * (v.now as f32 * 3.0).cos() };
+        g.fill(Rect::new(x + at * (w - 60.0), y - 2.5, 60.0, 2.0), 1.0, v.pal.accent, 0.8);
+    } else {
+        g.fill(Rect::new(x, y - 2.0, w, 1.0), 0.0, fg, 0.1);
+    }
+
+    let port = Rect::new(r.x, y + 2.0, r.w, seen);
+    let mut mine = vec![];
+    g.clip_rect(port, |g| {
+        let row = |at: f32| Rect::new(x - 8.0, port.y - v.scroll + at * HIT_H + 1.0, w + 16.0, HIT_H - 2.0);
+        if !s.hits.is_empty() {
+            let b = row(v.pick.clamp(-0.1, s.hits.len() as f32 - 0.9));
+            let grave = s.sure;
+            g.fill(b, 13.0, if grave { ALARM } else { v.pal.accent }, 0.2);
+            g.fill(Rect::new(b.x + 3.0, b.y + 13.0, 3.0, b.h - 26.0), 1.5, if grave { ALARM } else { v.pal.accent }, 1.0);
         }
-        let (sx, cy) = (x + 15.0, b.centre().1);
-        let pic = Rect::new(sx - 14.0, cy - 14.0, 28.0, 28.0);
-        let (name, about) = match h {
-            Match::App(a) => {
-                match s.icons.get(&a.id).and_then(|i| i.as_ref()) {
-                    Some(i) => g.image(i, pic, 5.0),
-                    None => {
-                        g.fill(pic, 8.0, fg, 0.1);
-                        g.text(&a.name.chars().next().map_or(String::new(), |c| c.to_uppercase().to_string()), Font::Title, pic, fg, 0.7, Align::Centre);
+        let fade = g.fade;
+        for (i, h) in s.hits.iter().enumerate() {
+            let (k, at) = if v.still { (1.0, i as f32) } else { s.ways.get(i).map_or((1.0, i as f32), |w| w.at(i, v.now)) };
+            let b = row(at);
+            if b.y + b.h < port.y || b.y > port.y + port.h {
+                continue;
+            }
+            g.fade = fade * k;
+            if i != s.at && hot(v, b) && v.pointer.is_some_and(|p| port.has(p)) {
+                g.fill(b, 13.0, fg, 0.07);
+            }
+            found(g, v, h, Rect { x: b.x + (1.0 - k) * 10.0, ..b }, i == s.at);
+            mine.push(Hit { r: row(i as f32), act: Act::Take(i), swipe: None });
+        }
+        g.fade = fade;
+        if s.hits.is_empty() {
+            let t = match (s.only, s.text.trim()) {
+                (Only::All, "") => "Try an app, a file, 15% of 80, 10 km in miles or 10 min",
+                (Only::Files, "") => "Type a part of a file's name, or a path such as C:\\",
+                (Only::Web, "") => "Type what to look for on the web",
+                (Only::Clips, "") => "Nothing copied yet",
+                (_, "") => "Nothing here",
+                (_, ">") => "Type a command, as in Windows' Run",
+                (_, "?") => "Type what to look for on the web",
+                _ if s.busy => "Looking…",
+                _ => "Nothing by that name",
+            };
+            g.text(t, Font::Body, Rect::new(x, port.y, w, HIT_H), fg, 0.55, Align::Left);
+        }
+    });
+    hits.extend(in_view(mine, port));
+    scrollbar(g, v, port, full);
+
+    // What can be done with the chosen one.
+    let foot = Rect::new(x, r.y + r.h - 31.0, w, 20.0);
+    let mut fx = x - 4.0;
+    if let Some(h) = s.hits.get(s.at) {
+        let mut all = vec![("Enter", if s.sure { "Yes, do it" } else { h.does() }, Act::Take(s.at))];
+        all.extend(h.also().map(|a| ("Ctrl + Enter", a, Act::TakeAlso(s.at))));
+        all.extend(h.copies().filter(|_| matches!(h, Match::File(_) | Match::Link(_))).map(|_| ("Ctrl + C", "Copy", Act::CopyHit)));
+        for (key, what, act) in all {
+            let (kw, tw) = (g.text_width(key, Font::Small) + 12.0, g.text_width(what, Font::Small));
+            let b = Rect::new(fx, foot.y, kw + tw + 16.0, 20.0);
+            let over = hot(v, b);
+            g.fill(Rect::new(b.x + 2.0, b.y + 1.0, kw, 18.0), 5.0, fg, if over { 0.16 } else { 0.09 });
+            g.text(key, Font::Small, Rect::new(b.x + 2.0, b.y + 1.0, kw, 18.0), fg, 0.75, Align::Centre);
+            g.text(what, Font::Small, Rect::new(b.x + kw + 8.0, b.y, tw + 4.0, 20.0), fg, if over { 1.0 } else { 0.6 }, Align::Left);
+            hits.push(Hit { r: b, act, swipe: None });
+            fx += b.w + 6.0;
+        }
+    }
+    let (t, c, a) = match v.cfg.keys.for_search() {
+        Some(c) => (c.to_string(), fg, 0.42),
+        None => ("Choose a shortcut".into(), v.pal.accent, 1.0),
+    };
+    let tw = g.text_width(&t, Font::Small) + 4.0;
+    let b = Rect { x: x + w - tw, w: tw, ..foot };
+    if b.x > fx {
+        g.text(&t, Font::Small, b, if hot(v, b) { fg } else { c }, if hot(v, b) { 0.9 } else { a }, Align::Right);
+        hits.push(Hit { r: b, act: Act::Keys, swipe: None });
+    }
+}
+
+/// One thing that was found: its picture, its name and what it is.
+fn found(g: &mut Gfx, v: &View, h: &Match, b: Rect, at: bool) {
+    let (s, fg, c) = (&v.st.search, v.pal.fg, v.pal.accent);
+    let (sx, cy) = (b.x + 27.0, b.centre().1);
+    let pic = Rect::new(sx - 14.0, cy - 14.0, 28.0, 28.0);
+    let letter = |g: &mut Gfx, name: &str| {
+        g.fill(pic, 8.0, fg, 0.1);
+        g.text(&name.chars().next().map_or(String::new(), |c| c.to_uppercase().to_string()), Font::Title, pic, fg, 0.7, Align::Centre);
+    };
+    let known = |id: &str| s.icons.get(id).and_then(|i| i.as_ref());
+    // Its name, more about it, and what kind of thing it is.
+    let (name, about, kind) = match h {
+        Match::App(a) => {
+            match known(&a.id) {
+                Some(i) => g.image(i, pic, 5.0),
+                None => letter(g, &a.name),
+            }
+            (a.name.clone(), String::new(), "App")
+        }
+        Match::File(f) => {
+            let (name, dir) = f.parts();
+            match known(&f.path) {
+                Some(i) => g.image(i, pic, 4.0),
+                None if f.folder => {
+                    g.fill(Rect::new(sx - 9.0, cy - 7.5, 8.0, 5.0), 2.0, FOLDER, 1.0);
+                    g.fill(Rect::new(sx - 9.0, cy - 5.0, 18.0, 13.0), 3.0, FOLDER, 1.0);
+                }
+                None => {
+                    g.frame_line(Rect::new(sx - 6.5, cy - 8.5, 13.0, 17.0), 2.6, 1.5, fg, 0.6);
+                    for dy in [-3.0, 0.5, 4.0] {
+                        g.line(&[(sx - 3.2, cy + dy), (sx + 3.2, cy + dy)], 1.3, fg, 0.45);
                     }
                 }
-                (a.name.clone(), "Open")
             }
-            Match::Sum(s, _) => {
-                g.fill(pic, 8.0, v.pal.accent, 0.2);
-                g.text("=", Font::Clock, Rect { y: pic.y - 1.5, ..pic }, v.pal.accent, 1.0, Align::Centre);
-                (s.clone(), "Copy")
-            }
-            Match::Timer(t) => {
-                g.ring(sx, cy, 9.0, 1.0, 2.2, v.pal.accent, 1.0);
-                g.line(&[(sx, cy - 4.5), (sx, cy), (sx + 3.4, cy + 2.0)], 1.8, v.pal.accent, 1.0);
-                (spell(*t), "Start timer")
-            }
-            Match::Do(d) => {
-                let c = v.pal.accent;
-                match d {
-                    Todo::Settings => sliders(g, sx, cy, c, 1.0),
-                    Todo::Clipboard => clip_sign(g, sx, cy, 1.1, c, 1.0),
-                    Todo::Calendar => calendar_sign(g, sx, cy, 1.1, c, 1.0),
-                    Todo::Weather => puff(g, sx, cy, 1.1, c, 1.0),
-                    Todo::Shelf => tray(g, sx, cy, 1.1, c, 1.0),
-                    Todo::Pc => chip(g, sx, cy, 1.15, c, 1.0),
-                    Todo::Lyrics => lyrics_sign(g, sx, cy, 1.1, c, 1.0),
-                    Todo::Quiet => moon(g, sx, cy, 1.15, c, 1.0),
-                    Todo::Mic => microphone(g, v, sx, cy, false),
-                    Todo::StopTimer => {
-                        g.ring(sx, cy, 9.0, 1.0, 2.2, c, 1.0);
-                        g.line(&[(sx - 3.2, cy - 3.2), (sx + 3.2, cy + 3.2)], 1.8, c, 1.0);
-                        g.line(&[(sx - 3.2, cy + 3.2), (sx + 3.2, cy - 3.2)], 1.8, c, 1.0);
-                    }
-                    Todo::Lock => {
-                        g.fill(Rect::new(sx - 6.5, cy - 1.5, 13.0, 9.5), 2.6, c, 1.0);
-                        g.path(&[(sx - 4.0, cy - 1.5), (sx - 4.0, cy - 4.8), (sx - 2.2, cy - 7.4), (sx + 2.2, cy - 7.4), (sx + 4.0, cy - 4.8), (sx + 4.0, cy - 1.5)], 1.8, c, 1.0);
-                    }
-                }
-                (d.name().into(), "FlowIsland")
-            }
-        };
-        let big = matches!(h, Match::Sum(..));
-        g.text(&name, if big { Font::Clock } else { Font::Title }, Rect::new(x + 42.0, b.y, w - 42.0 - 84.0, b.h), fg, 0.96, Align::Left);
-        // Windows may have an app by the same name.
-        if at || matches!(h, Match::Do(_)) {
-            g.text(about, Font::Small, Rect::new(x + w - 84.0, b.y, 82.0, b.h), fg, 0.6, Align::Right);
+            (name.into(), dir.replace('\\', " › "), if f.folder { "Folder" } else { "File" })
         }
-        hits.push(Hit { r: b, act: Act::Take(i), swipe: None });
-    }
-    if s.hits.is_empty() {
-        let t = if s.text.trim().is_empty() { "Try note, 15% of 80 or 10 min" } else { "Nothing by that name" };
-        g.text(t, Font::Body, Rect::new(x, y, w, HIT_H), fg, 0.55, Align::Left);
-    }
-    let foot = Rect::new(x, r.y + r.h - 32.0, w, 20.0);
-    match v.cfg.keys.map.get(&crate::core::keys::Hotkey::Search).filter(|_| v.cfg.keys.on) {
-        Some(c) => g.text(&format!("{c} opens this from anywhere"), Font::Small, foot, fg, 0.42, Align::Left),
-        None => {
-            let t = "Choose a shortcut for this";
-            let b = Rect { w: g.text_width(t, Font::Small) + 4.0, ..foot };
-            g.text(t, Font::Small, b, if hot(v, b) { fg } else { v.pal.accent }, 1.0, Align::Left);
-            hits.push(Hit { r: b, act: Act::Keys, swipe: None });
+        Match::Window(w) => {
+            match known(&w.icon) {
+                Some(i) => g.image(i, pic, 5.0),
+                None => letter(g, if w.app.is_empty() { &w.title } else { &w.app }),
+            }
+            (w.title.clone(), w.app.clone(), "Open window")
         }
+        Match::Pane(i) => {
+            sliders(g, sx, cy, c, 1.0);
+            (pane(*i).1.into(), String::new(), "Windows settings")
+        }
+        Match::Clip(_, s) => {
+            clip_sign(g, sx, cy, 1.1, c, 1.0);
+            (s.clone(), String::new(), "Copied")
+        }
+        Match::Sum(s, _) => {
+            g.fill(pic, 8.0, c, 0.2);
+            g.text("=", Font::Clock, Rect { y: pic.y - 1.5, ..pic }, c, 1.0, Align::Centre);
+            (s.clone(), String::new(), "")
+        }
+        Match::Timer(t) => {
+            g.ring(sx, cy, 9.0, 1.0, 2.2, c, 1.0);
+            g.line(&[(sx, cy - 4.5), (sx, cy), (sx + 3.4, cy + 2.0)], 1.8, c, 1.0);
+            (spell(*t), String::new(), "Timer")
+        }
+        Match::Link(s) => {
+            globe(g, sx, cy, c);
+            (s.split_once("://").map_or(s.as_str(), |x| x.1).trim_end_matches('/').into(), String::new(), "Open the page")
+        }
+        Match::Web(q) => {
+            glass(g, sx, cy, 1.1, c, 1.0);
+            (q.clone(), format!("Search with {}", v.cfg.engine.name()), "Web")
+        }
+        Match::Run(q) => {
+            g.fill(pic, 8.0, c, 0.2);
+            g.path(&[(sx - 6.0, cy - 4.0), (sx - 2.0, cy), (sx - 6.0, cy + 4.0)], 1.8, c, 1.0);
+            g.line(&[(sx + 0.5, cy + 4.0), (sx + 6.0, cy + 4.0)], 1.8, c, 1.0);
+            (q.clone(), String::new(), "Command")
+        }
+        Match::Do(d) => {
+            todo_sign(g, v, *d, sx, cy);
+            let ours = matches!(d, Todo::Settings | Todo::Clipboard | Todo::Calendar | Todo::Weather | Todo::Shelf | Todo::Pc | Todo::Lyrics | Todo::Quiet | Todo::Mic | Todo::StopTimer | Todo::Displays | Todo::Brighter | Todo::Darker | Todo::NightLight);
+            (d.name().into(), if at && s.sure { "Press Enter once more. Unsaved work may be lost".into() } else { String::new() }, if ours { "FlowIsland" } else { "This PC" })
+        }
+    };
+    let kw = g.text_width(kind, Font::Small) + 8.0;
+    let t = Rect::new(b.x + 50.0, b.y, b.w - 50.0 - kw - 22.0, b.h);
+    let big = matches!(h, Match::Sum(..));
+    if about.is_empty() {
+        g.text(&name, if big { Font::Clock } else { Font::Title }, t, fg, 0.96, Align::Left);
+    } else {
+        g.text(&name, Font::Title, Rect { y: cy - 17.5, h: 19.0, ..t }, fg, 0.96, Align::Left);
+        g.text(&about, Font::Small, Rect { y: cy + 1.0, h: 16.0, ..t }, fg, 0.55, Align::Left);
     }
+    g.text(kind, Font::Small, Rect::new(b.x + b.w - kw - 12.0, b.y, kw, b.h), fg, 0.42, Align::Right);
+}
+
+fn globe(g: &Gfx, x: f32, y: f32, c: Rgb) {
+    g.ring(x, y, 8.5, 1.0, 1.6, c, 1.0);
+    g.frame_line(Rect::new(x - 4.0, y - 8.5, 8.0, 17.0), 4.0, 1.4, c, 0.9);
+    g.line(&[(x - 8.0, y), (x + 8.0, y)], 1.4, c, 0.9);
+}
+
+/// The sign of something the island or the PC can do.
+fn todo_sign(g: &mut Gfx, v: &View, d: Todo, sx: f32, cy: f32) {
+    let c = v.pal.accent;
+        match d {
+            Todo::Settings => sliders(g, sx, cy, c, 1.0),
+            Todo::Clipboard => clip_sign(g, sx, cy, 1.1, c, 1.0),
+            Todo::Calendar => calendar_sign(g, sx, cy, 1.1, c, 1.0),
+            Todo::Weather => puff(g, sx, cy, 1.1, c, 1.0),
+            Todo::Shelf => tray(g, sx, cy, 1.1, c, 1.0),
+            Todo::Pc => chip(g, sx, cy, 1.15, c, 1.0),
+            Todo::Lyrics => lyrics_sign(g, sx, cy, 1.1, c, 1.0),
+            Todo::Quiet => moon(g, sx, cy, 1.15, c, 1.0),
+            Todo::Mic => microphone(g, v, sx, cy, false),
+            Todo::StopTimer => {
+                g.ring(sx, cy, 9.0, 1.0, 2.2, c, 1.0);
+                g.line(&[(sx - 3.2, cy - 3.2), (sx + 3.2, cy + 3.2)], 1.8, c, 1.0);
+                g.line(&[(sx - 3.2, cy + 3.2), (sx + 3.2, cy - 3.2)], 1.8, c, 1.0);
+            }
+            Todo::Lock => {
+                g.fill(Rect::new(sx - 6.5, cy - 1.5, 13.0, 9.5), 2.6, c, 1.0);
+                g.path(&[(sx - 4.0, cy - 1.5), (sx - 4.0, cy - 4.8), (sx - 2.2, cy - 7.4), (sx + 2.2, cy - 7.4), (sx + 4.0, cy - 4.8), (sx + 4.0, cy - 1.5)], 1.8, c, 1.0);
+            }
+            Todo::Displays => super::screens::sign(g, sx, cy, 1.1, c, 1.0),
+            Todo::Brighter => super::screens::sun(g, sx, cy, 1.1, 1.0, c, 1.0),
+            Todo::Darker => super::screens::sun(g, sx, cy, 1.1, 0.2, c, 1.0),
+            Todo::NightLight => super::screens::bulb(g, sx, cy, c, 1.0),
+            Todo::Sleep => moon(g, sx, cy, 1.15, c, 1.0),
+            Todo::Restart => {
+                g.ring(sx, cy, 7.5, 0.8, 2.2, c, 1.0);
+                g.path(&[(sx - 6.6, cy - 8.4), (sx - 6.2, cy - 4.0), (sx - 2.0, cy - 4.4)], 2.0, c, 1.0);
+            }
+            Todo::ShutDown => {
+                g.ring(sx, cy, 7.5, 1.0, 2.2, c, 1.0);
+                g.line(&[(sx, cy - 9.5), (sx, cy - 1.0)], 2.2, c, 1.0);
+            }
+            Todo::SignOut => {
+                g.path(&[(sx + 1.0, cy - 7.0), (sx - 6.5, cy - 7.0), (sx - 6.5, cy + 7.0), (sx + 1.0, cy + 7.0)], 1.8, c, 1.0);
+                g.line(&[(sx - 1.5, cy), (sx + 7.5, cy)], 1.8, c, 1.0);
+                g.path(&[(sx + 4.4, cy - 3.2), (sx + 7.6, cy), (sx + 4.4, cy + 3.2)], 1.8, c, 1.0);
+            }
+            Todo::EmptyBin => {
+                g.line(&[(sx - 7.5, cy - 5.5), (sx + 7.5, cy - 5.5)], 1.8, c, 1.0);
+                g.line(&[(sx - 2.5, cy - 8.0), (sx + 2.5, cy - 8.0)], 1.8, c, 1.0);
+                g.path(&[(sx - 5.5, cy - 5.0), (sx - 4.6, cy + 7.5), (sx + 4.6, cy + 7.5), (sx + 5.5, cy - 5.0)], 1.8, c, 1.0);
+            }
+        }
 }
 
 /// How far the lyrics can scroll. Those with times have the line that is sung in the middle.

@@ -45,7 +45,7 @@ check("quiet off", not saved()["quiet"]["now"])
 p.wait(40)
 check("ends well", p.returncode == 0)
 
-p = subprocess.Popen([sys.argv[1], "--demo", "--settings", "--seconds", "30"])
+p = subprocess.Popen([sys.argv[1], "--demo", "--settings", "--seconds", "42"])
 time.sleep(3)
 look("rules")  # The code is blocked and Teams is silent, so the reminder comes first.
 time.sleep(2)
@@ -56,17 +56,26 @@ k = r.right / 880
 def click(x, y):
     u.SetCursorPos(int(o.x + x * k), int(o.y + y * k)); time.sleep(0.2)
     u.mouse_event(2, 0, 0, 0, 0); u.mouse_event(4, 0, 0, 0, 0); time.sleep(0.8)
-click(90, TABS["Shortcuts"])
-click(780, 192)  # The first one
+click(90, TABS["Search and keys"])
+click(780, 404)  # The first one
 press(CTRL, ALT, ord("Q"))  # In use for something else until now.
 s = saved()["keys"]["map"]
 check(f"new keys are taken over: {s}", s.get("Island", {}).get("key") == ord("Q") and s["Island"]["alt"] and "Quiet" not in s)
-click(780, 192)
+click(780, 404)
 press(SHIFT, ord("A"))
 time.sleep(0.3)
 ImageGrab.grab((o.x, o.y, o.x + r.right, o.y + r.bottom)).save(f"{sys.argv[2]}/screen-keys-settings.png")
 press(0x08)
 check("Backspace removes them", "Island" not in saved()["keys"]["map"])
+click(570, 152)
+got = saved()["keys"]["map"].get("Search", {})
+check("one click takes Alt + Space for the search", got.get("alt") and not got.get("ctrl") and got.get("key") == 32)
+click(660, 152)
+click(770, 152)
+press(ALT, 0x20)
+got = saved()["keys"]["map"].get("Search", {})
+check(f"Alt + Space can be pressed in, too: {got}", got.get("alt") and not got.get("ctrl") and got.get("key") == 32)
+check("and the window's own menu stays closed", not u.FindWindowW("#32768", None))
 click(90, TABS["Quiet hours"])
 click(810, 97)
 check("quiet by the switch", saved()["quiet"]["now"])

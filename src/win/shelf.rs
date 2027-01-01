@@ -136,8 +136,18 @@ pub fn look(ui: Ui, items: Vec<Item>) {
 
 /// A thumbnail, or the icon of its kind.
 pub unsafe fn picture(path: &str) -> Option<Image> {
+    drawn(path, SIIGBF_RESIZETOFIT)
+}
+
+/// Its thumbnail if Windows has one at hand, and otherwise only the sign of its kind: making one
+/// takes long, and may even fetch the file from the cloud.
+pub unsafe fn small(path: &str) -> Option<Image> {
+    drawn(path, SIIGBF_RESIZETOFIT | SIIGBF_INCACHEONLY | SIIGBF_THUMBNAILONLY).or_else(|| drawn(path, SIIGBF_RESIZETOFIT | SIIGBF_ICONONLY))
+}
+
+unsafe fn drawn(path: &str, how: SIIGBF) -> Option<Image> {
     let f: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
-    let b = f.GetImage(SIZE { cx: 64, cy: 64 }, SIIGBF_RESIZETOFIT).ok()?;
+    let b = f.GetImage(SIZE { cx: 64, cy: 64 }, how).ok()?;
     let mut info = BITMAP::default();
     GetObjectW(HGDIOBJ(b.0), size_of::<BITMAP>() as i32, Some(&mut info as *mut _ as _));
     let (w, h) = (info.bmWidth, info.bmHeight.abs());
