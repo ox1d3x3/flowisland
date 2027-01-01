@@ -13,7 +13,19 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 /// Opens a file, an app or an address, with what comes after the program's name.
 pub fn run(target: String, rest: String, admin: bool) {
-    std::thread::spawn(move || unsafe {
+    std::thread::spawn(move || go(target, rest, admin));
+}
+
+/// Runs a command as it was typed. Looking whether it is a file can take long on another PC.
+pub fn command(c: String, admin: bool) {
+    std::thread::spawn(move || {
+        let (target, rest) = split(&c);
+        go(target, rest, admin);
+    });
+}
+
+fn go(target: String, rest: String, admin: bool) {
+    unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let (t, r) = (HSTRING::from(target.as_str()), HSTRING::from(rest.as_str()));
         let home = HSTRING::from(std::env::var("USERPROFILE").unwrap_or_default());
@@ -31,11 +43,11 @@ pub fn run(target: String, rest: String, admin: bool) {
         if let Err(e) = ShellExecuteExW(&mut i) {
             log(&format!("could not run that: {e}")); // What was typed stays out of the log.
         }
-    });
+    }
 }
 
 /// The program in a command, and what follows it.
-pub fn split(c: &str) -> (String, String) {
+fn split(c: &str) -> (String, String) {
     let c = c.trim();
     let (a, b) = match c.strip_prefix('"').and_then(|r| r.split_once('"')) {
         Some(x) => x,

@@ -29,6 +29,7 @@ pub fn start(ui: Ui) -> Sender<Cmd> {
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let mut told: Option<Instant> = None;
         while let Ok(c) = rx.recv() {
+            let _work = super::watch::work("apps");
             let news = match c {
                 Cmd::List if told.is_some_and(|t| t.elapsed() < OLD) => continue,
                 Cmd::List => {

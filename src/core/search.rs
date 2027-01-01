@@ -17,6 +17,8 @@ const LONGEST: usize = 200;
 /// How long a result takes to come in or to move, and by how much each is behind the one above.
 const COME: f64 = 0.16;
 const BEHIND: f64 = 0.018;
+/// Nobody reads a question faster.
+const PAUSE: f64 = 0.5;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct App {
@@ -262,6 +264,7 @@ pub struct Search {
     pub at: usize,
     /// Enter was pressed once on something grave.
     pub sure: bool,
+    asked: f64,
     /// When the last key was typed: the caret blinks from there.
     pub since: f64,
     pub apps: Vec<App>,
@@ -377,6 +380,15 @@ impl Search {
         }
     }
 
+    /// Whether something grave may be done: asked for twice, and not by a double click.
+    pub fn agree(&mut self, i: usize, now: f64) -> bool {
+        if self.sure && i == self.at {
+            return now - self.asked > PAUSE;
+        }
+        (self.at, self.sure, self.asked) = (i, true, now);
+        false
+    }
+
     /// The next kind of result, or the one before.
     pub fn turn(&mut self, by: isize) {
         let all = Only::ALL;
@@ -430,7 +442,7 @@ impl Search {
 
     /// Files take a while, which is worth a sign.
     pub fn slow(&self, now: f64) -> bool {
-        self.busy && now - self.since > 0.2
+        self.busy && (0.2..20.0).contains(&(now - self.since))
     }
 
     /// Something is on its way in, or to another place.
@@ -445,7 +457,9 @@ impl Search {
         let chosen = old.get(self.at).filter(|_| !typed).cloned();
         self.sure &= !typed;
         self.hits = self.find(used);
-        self.at = chosen.and_then(|c| self.hits.iter().position(|h| h.same(&c))).unwrap_or(0);
+        let still = chosen.and_then(|c| self.hits.iter().position(|h| h.same(&c)));
+        self.sure &= still.is_some(); // The answer was meant for that one only.
+        self.at = still.unwrap_or(0);
         let before = std::mem::take(&mut self.ways);
         let mut new = 0;
         self.ways = self.hits.iter().enumerate().map(|(i, h)| match old.iter().position(|o| o.same(h)).and_then(|j| Some((j, before.get(j)?))) {
@@ -895,6 +909,19 @@ pub fn spell(s: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asks_twice_before_something_grave() {
+        let mut s = Search { hits: vec![Hit::Do(Todo::Sleep), Hit::Do(Todo::Restart)], ..Default::default() };
+        assert!(!s.agree(1, 10.0));
+        assert!(!s.agree(1, 10.2), "a double click");
+        assert!(s.agree(1, 11.0));
+        s.step(1);
+        assert!(!s.agree(1, 12.0), "asked again after another was chosen");
+        // The list changes and it is gone.
+        s.look(&BTreeMap::new(), false, 13.0);
+        assert!(!s.sure);
+    }
 
     #[test]
     fn works_out_sums() {

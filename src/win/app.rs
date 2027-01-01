@@ -146,6 +146,8 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_RBUTTONUP => push(Ev::Right),
         WM_MOUSEWHEEL => push(Ev::Wheel((wp.0 >> 16 & 0xffff) as i16 as f32 / 120.0, wp.0 & 4 != 0)),
         WM_MBUTTONUP => push(Ev::Middle),
+        // Held down, Enter would also answer whether the PC may really restart.
+        WM_KEYDOWN if wp.0 as u16 == VK_RETURN.0 && lp.0 >> 30 & 1 == 1 => {}
         WM_KEYDOWN => push(Ev::Key(VIRTUAL_KEY(wp.0 as u16), unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0)),
         WM_CHAR => push(Ev::Char(char::from_u32(wp.0 as u32).unwrap_or('\0'))),
         // Alt and F4 close the search, not the program.
@@ -818,6 +820,9 @@ impl App {
                     self.scroll.target -= d * if self.st.page == Page::Search { 92.0 } else { 58.0 };
                     self.read_at = now();
                     self.clamp_scroll();
+                    if self.st.page == Page::Search {
+                        self.pictures();
+                    }
                     self.wake_up();
                 }
             }
@@ -831,7 +836,7 @@ impl App {
             Ev::Tick => self.tick(),
             Ev::Deadline => self.dirty = true,
             Ev::Display => self.display(),
-            Ev::Monitors => self.tell_screens(display::Cmd::Look(true)),
+            Ev::Monitors => self.tell_screens(display::Cmd::Look(display::Why::Changed)),
             Ev::Colour => {
                 self.system_accent = system_accent();
                 self.dirty = true;
@@ -870,7 +875,7 @@ impl App {
             }
             Ev::Woke => {
                 self.look_for_devices();
-                self.tell_screens(display::Cmd::Look(true));
+                self.tell_screens(display::Cmd::Look(display::Why::Changed));
                 self.ask_weather(weather::Cmd::Fresh);
                 self.ask_agenda(agenda::Cmd::Fresh);
             }
@@ -1812,12 +1817,12 @@ impl App {
     }
 
     /// Looks at the displays again, as their own buttons and Windows' settings change them too.
-    fn look_at_screens(&mut self) {
+    fn look_at_screens(&mut self, why: display::Why) {
         let t = now();
         self.tell_screens(display::Cmd::NightLook);
-        if t - self.screens_at > 10.0 {
+        if t - self.screens_at > 30.0 {
             self.screens_at = t;
-            self.tell_screens(display::Cmd::Look(false));
+            self.tell_screens(display::Cmd::Look(why));
         }
     }
 
@@ -1827,7 +1832,7 @@ impl App {
         // The clock starts with the program, so nothing was touched long before zero.
         self.st.screens = crate::core::display::Displays { touched: f64::MIN, ..Default::default() };
         self.screens_at = f64::MIN;
-        self.look_at_screens();
+        self.look_at_screens(display::Why::Started);
     }
 
     fn screen_news(&mut self, n: display::News, t: f64) {
@@ -1863,7 +1868,7 @@ impl App {
                     }
                 }
                 s.trouble = Some("Windows didn't accept that refresh rate");
-                self.tell_screens(display::Cmd::Look(false));
+                self.tell_screens(display::Cmd::Look(display::Why::Opened));
             }
         }
         self.clamp_scroll();
@@ -1995,7 +2000,7 @@ impl App {
         self.st.page = p;
         if matches!(p, Page::Home | Page::Screens) {
             self.st.screens.trouble = None;
-            self.look_at_screens();
+            self.look_at_screens(display::Why::Opened);
         }
         if p == Page::Shelf && !self.st.shelf.is_empty() {
             self.shelf();
@@ -2080,6 +2085,13 @@ impl App {
             }
         }
         self.st.search.look(&self.cfg.used, typed, t);
+        self.pictures();
+        self.pick.target = self.st.search.at as f32;
+        self.wake_up();
+    }
+
+    /// Asks for the pictures of the results in view.
+    fn pictures(&mut self) {
         let s = &mut self.st.search;
         let mut others = vec![];
         let top = (self.scroll.target / pages::HIT_H) as usize;
@@ -2098,8 +2110,6 @@ impl App {
         if let (Some(t), false) = (&self.finder, others.is_empty()) {
             let _ = t.send(find::Cmd::Icons(others));
         }
-        self.pick.target = self.st.search.at as f32;
-        self.wake_up();
     }
 
     fn key(&mut self, k: VIRTUAL_KEY, ctrl: bool) {
@@ -2200,8 +2210,7 @@ impl App {
             }
             search::Hit::Run(c) => {
                 leave(self);
-                let (a, b) = orders::split(&c);
-                orders::run(a, b, also);
+                orders::command(c, also);
             }
             search::Hit::Clip(id, _) => {
                 self.st.expanded = false;
@@ -2212,10 +2221,7 @@ impl App {
                 (self.st.timer_len, self.st.timer_end) = (s, Some(t + s));
                 self.st.expanded = false;
             }
-            search::Hit::Do(d) if d.grave() && !(self.st.search.sure && i == self.st.search.at) => {
-                (self.st.search.at, self.st.search.sure) = (i, true);
-                self.pick.target = i as f32;
-            }
+            search::Hit::Do(d) if d.grave() && !self.st.search.agree(i, t) => self.pick.target = i as f32,
             search::Hit::Do(d) => match d {
                 Todo::Settings => {
                     leave(self);

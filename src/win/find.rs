@@ -39,6 +39,8 @@ const KEEP: Duration = Duration::from_secs(60);
 const WALK: usize = 60_000;
 const WALK_FOR: Duration = Duration::from_secs(5);
 const ROWS: usize = 200;
+/// For a folder to open.
+const PATIENCE: Duration = Duration::from_secs(4);
 
 pub fn start(ui: Ui) -> Sender<Cmd> {
     let (tx, rx) = channel();
@@ -82,6 +84,7 @@ fn run(ui: Ui, rx: Receiver<Cmd>) {
             }
             continue;
         }
+        let _work = super::watch::work("the search");
         let news = if std::mem::take(&mut windows) {
             News::Windows(all_windows(&mut names))
         } else if let Some(q) = query.take() {
@@ -101,7 +104,11 @@ fn run(ui: Ui, rx: Receiver<Cmd>) {
 
 fn files(source: &mut Source, q: &str) -> Vec<File> {
     if is_path(q) {
-        return inside(q);
+        // A PC that is switched off must not hold up the rest.
+        let (tx, rx) = channel();
+        let q = q.to_string();
+        std::thread::spawn(move || { let _ = tx.send(inside(&q)); });
+        return rx.recv_timeout(PATIENCE).unwrap_or_default();
     }
     if matches!(source, Source::Unknown) {
         *source = match Index::open() {

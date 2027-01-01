@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.29.1
+
+### Fixed
+- **Holding Enter, or a double click, could restart the PC from the search** without waiting for an answer. Restarting, shutting down, signing out and emptying the Recycle Bin now need Enter pressed a second time, at least half a second after the first.
+- Results reached with the mouse wheel in the search had no pictures.
+- A folder on a PC that is switched off no longer holds up the whole search, and a command with such a path no longer stops the island.
+
+### Better
+- Monitors are asked for their brightness only once the island has finished opening, and less often. Some are slow to answer.
+- PCs without a built-in screen are no longer asked for one each time.
+- The log now also tells when the search or a monitor doesn't answer.
+
 ## 1.29.0
 
 ### Added
