@@ -165,7 +165,8 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 - **App and Windows updates**: a bubble pulls away from the island and shows how far they are, while the island carries on as usual. Microsoft Store apps and FlowIsland's own updates show a percentage. Windows and driver updates only show that they are under way, because Windows tells no more.
 - **How busy the PC is**: processor, graphics, memory and network over the last minute, room on the drive and time since the start. Each can stay on the closed island, or come up only when it is busy.
 - **Microphone and camera**: a message when an app begins to use one, and an orange or green dot for as long as it does. The open island names the app.
-- Can slip away while a game, video or presentation is full screen.
+- **Small view in games**: the load of processor and graphics, the battery of a wireless mouse and headset, and the microphone. Clicks go through it, and pop-ups wait. It can't show over games in exclusive full screen, so choose borderless there. A shortcut still opens the whole island.
+- Can slip away while a video or presentation is full screen.
 
 ## Controls
 
@@ -229,6 +230,8 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 | **Behaviour** | Open on hover | On or off, after 0.04 to 1 second | On, 0.08 seconds |
 | | Close after the pointer leaves | 0.2 to 3 seconds | 0.7 seconds |
 | | When idle | Stays bright, Dims, Hides; after 5 to 120 seconds; how bright | Dims to 42% after 20 seconds |
+| | Small view | In games, In any full screen, Off | In games |
+| | Hold pop-ups back in games | On or off | On |
 | | Minimise in full screen | On or off | Off |
 | **Alerts** | Notification sound, volume changes, apps using the microphone or camera, downloads, app and Windows updates, devices connecting | On or off | On |
 | | Warn when a battery is below | Never, or 5% to 50% | 20% |

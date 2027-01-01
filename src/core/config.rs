@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::{BTreeMap, BTreeSet}, io, path::Path};
 
+use super::games::Gaming;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IdleMode {
     Bright,
@@ -90,6 +92,10 @@ pub struct Config {
     /// Get out of the way of full-screen apps. Up to 1.0.1 this was `hide_fullscreen`, which was on
     /// for everyone, so its saved value says nothing about what the user wants.
     pub minimise_fullscreen: bool,
+    /// None until it is chosen, see `gaming()`.
+    pub gaming: Option<Gaming>,
+    /// Hold pop-ups back while playing.
+    pub game_quiet: bool,
     /// Light around the played part of the media bar.
     pub glow: bool,
     /// Read the batteries of wireless devices.
@@ -229,6 +235,11 @@ impl Dial {
 }
 
 impl Config {
+    /// Whoever had the island out of the way in full screen keeps it so.
+    pub fn gaming(&self) -> Gaming {
+        self.gaming.unwrap_or(if self.minimise_fullscreen { Gaming::Off } else { Gaming::Games })
+    }
+
     pub fn weather(&self) -> bool {
         self.items.shows(Thing::Weather)
     }
@@ -255,6 +266,8 @@ impl Default for Config {
             sound: true,
             volume: true,
             minimise_fullscreen: false,
+            gaming: None,
+            game_quiet: true,
             glow: true,
             devices: true,
             hidden_devices: BTreeSet::new(),

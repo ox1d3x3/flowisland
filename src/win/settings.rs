@@ -8,6 +8,7 @@ use crate::core::config::{Config, Dial, IdleMode, Look, Motion, Source, MAX_MIXE
 use crate::core::device::{Class, Device, Link};
 use crate::core::audio::{Profile, KINDS, MAX_PROFILES};
 use crate::core::items::{Item, Set, Thing, When};
+use crate::core::games::Gaming;
 use crate::core::lyrics::Show;
 use crate::core::keys::{Combo, Hotkey};
 use crate::core::rules::{clock, Rule, MAX_PEOPLE};
@@ -88,6 +89,7 @@ fn tab_y(t: Tab) -> f32 {
 pub enum Flag {
     Hover,
     Fullscreen,
+    GameQuiet,
     Startup,
     PixelShift,
     Glow,
@@ -155,6 +157,7 @@ pub enum Do {
     Source(Source),
     Solid(bool),
     Idle(IdleMode),
+    Gaming(Gaming),
     Motion(Motion),
     /// When this shows on the closed island, and where in the row.
     When(Thing, When),
@@ -1109,9 +1112,13 @@ impl Pen<'_> {
                 let mut light = row("Brightness when dimmed", "", Ctl::Dial(Dial::IdleLight));
                 (after.on, light.on) = (c.idle != IdleMode::Bright, c.idle != IdleMode::Bright);
                 self.card(y, vec![row("The island", "", pick(&c.idle, &[("Stays bright", IdleMode::Bright), ("Dims", IdleMode::Dim), ("Hides", IdleMode::Hide)], Do::Idle)), after, light]);
-                self.head(y, "Full screen");
+                self.head(y, "Games and full screen");
+                let mut hold = row("Hold pop-ups back in games", "Only what may interrupt quiet hours comes through", flag(c.game_quiet, Flag::GameQuiet));
+                hold.on = c.gaming() != Gaming::Off;
                 self.card(y, vec![
-                    row("Minimise in full screen", "Out of the way of games, videos and presentations", flag(c.minimise_fullscreen, Flag::Fullscreen)),
+                    row("Small view", "Load, mouse battery and microphone", pick(&c.gaming(), &[("In games", Gaming::Games), ("In any full screen", Gaming::Any), ("Off", Gaming::Off)], Do::Gaming)),
+                    hold,
+                    row("Minimise in full screen", "Out of the way of videos and presentations, and of games without the small view", flag(c.minimise_fullscreen, Flag::Fullscreen)),
                 ]);
             }
             Tab::Alerts => {

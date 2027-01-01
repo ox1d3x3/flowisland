@@ -44,6 +44,7 @@ pub use shell::log;
 
 use crate::core::audio::{Audio, Level};
 use crate::core::device::Device;
+use crate::core::games::Cover;
 use crate::core::headset::Status;
 use crate::core::lyrics::{Found, Song};
 use crate::core::progress::{End, Job, Source};
@@ -93,7 +94,7 @@ pub enum Msg {
     /// What this source is installing, and which ended otherwise than well.
     Installs(Source, Vec<Job>, Vec<(String, End)>),
     /// Whether an app covers the whole display.
-    Full(bool),
+    Full(Cover),
     /// Windows' Do not disturb, or None if it can't be read. True if that was just asked for.
     Quiet(Option<String>, bool),
     /// Who uses the microphone and the camera.
