@@ -28,6 +28,14 @@ pub struct Calendar {
     pub names: Vec<String>,
     /// The weekday that weeks begin with.
     pub first: u32,
+    /// A day of this month that was clicked.
+    pub picked: Option<u32>,
+    /// A bit for each day of this month with something on it.
+    pub busy: u32,
+    /// What there is on that day, or comes next.
+    pub list: Vec<super::agenda::Entry>,
+    /// Those that the list has no room for.
+    pub more: usize,
 }
 
 pub fn days_in(year: i32, month: u32) -> u32 {

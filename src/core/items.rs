@@ -9,6 +9,7 @@ pub enum Thing {
     Date,
     Weather,
     Batteries,
+    Meeting,
     Processor,
     Graphics,
     Memory,
@@ -41,7 +42,7 @@ const LATELY: f64 = 10.0;
 
 impl Thing {
     /// Everything, in the order it has at first.
-    pub const ALL: [Thing; 10] = [Thing::Time, Thing::Date, Thing::Weather, Thing::Batteries, Thing::Processor, Thing::Graphics, Thing::Memory, Thing::Network, Thing::Disk, Thing::Volume];
+    pub const ALL: [Thing; 11] = [Thing::Time, Thing::Date, Thing::Weather, Thing::Batteries, Thing::Meeting, Thing::Processor, Thing::Graphics, Thing::Memory, Thing::Network, Thing::Disk, Thing::Volume];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -55,6 +56,7 @@ impl Thing {
             Thing::Network => "Network",
             Thing::Disk => "Free disk space",
             Thing::Volume => "Volume",
+            Thing::Meeting => "Next meeting",
         }
     }
 
@@ -67,6 +69,7 @@ impl Thing {
             Thing::Network => "Needed above 1 MB a second",
             Thing::Disk => "Needed when the disk is almost full",
             Thing::Volume => "Needed while the sound is off",
+            Thing::Meeting => "Needed from half an hour before it begins",
         }
     }
 
@@ -100,7 +103,7 @@ impl Thing {
 
     fn at_first(self) -> When {
         match self {
-            Thing::Time | Thing::Date | Thing::Weather => When::Needed,
+            Thing::Time | Thing::Date | Thing::Weather | Thing::Meeting => When::Needed,
             Thing::Batteries => When::Always,
             _ => When::Off,
         }
@@ -196,7 +199,9 @@ impl Items {
         }
         for what in Thing::ALL {
             if all.iter().all(|a| a.what != what) {
-                all.push(Item { what, when: what.at_first() });
+                // Not at the end, where the first thing to go is when room is short.
+                let beside = all.iter().position(|a| what == Thing::Meeting && a.what == Thing::Batteries);
+                all.insert(beside.map_or(all.len(), |b| b + 1), Item { what, when: what.at_first() });
             }
         }
         Self(all)
@@ -222,9 +227,9 @@ mod tests {
         a.set(Thing::Memory, When::Needed);
         let b: Items = serde_json::from_value(serde_json::to_value(&a).unwrap()).unwrap();
         assert_eq!(a, b);
-        assert_eq!((b.0[0].what, b.0[9].what, b.when(Thing::Memory)), (Thing::Volume, Thing::Time, When::Needed));
+        assert_eq!((b.0[0].what, b.0[10].what, b.when(Thing::Memory)), (Thing::Volume, Thing::Time, When::Needed));
         let c: Items = serde_json::from_value(json!([{"what": "Date", "when": "Always"}, {"what": "Moon"}, {"what": "Date", "when": "Off"}, {"what": "Disk", "when": "Never"}, 4])).unwrap();
-        assert_eq!((c.0.len(), c.0[0].what, c.0[1].what, c.when(Thing::Date), c.when(Thing::Disk)), (10, Thing::Date, Thing::Disk, When::Always, When::Off));
+        assert_eq!((c.0.len(), c.0[0].what, c.0[1].what, c.when(Thing::Date), c.when(Thing::Disk)), (11, Thing::Date, Thing::Disk, When::Always, When::Off));
         assert_eq!(serde_json::from_value::<Items>(json!("broken")).unwrap(), Items::default());
     }
 

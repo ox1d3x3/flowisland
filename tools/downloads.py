@@ -37,6 +37,9 @@ def wide(a, b):
 
 
 part, whole = folder / "FlowIsland test.bin.crdownload", folder / "FlowIsland test.bin"
+# The clock must not move on between the pictures: another digit can make the whole island narrower.
+if time.time() % 60 > 36:
+    time.sleep(61 - time.time() % 60)
 p = subprocess.Popen([exe, "--seconds", "24"])
 time.sleep(5)
 idle = look()

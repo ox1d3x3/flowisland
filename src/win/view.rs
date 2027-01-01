@@ -1,6 +1,7 @@
 //! What each state of the island looks like, and where it can be clicked.
 use super::gfx::{Align, Font, Gfx, Rect};
 use super::pages;
+use crate::core::agenda::{until, Meeting};
 use crate::core::audio::{same_device, Channel, Endpoint, Level, Line};
 use crate::core::config::Config;
 use crate::core::device::{Class, Device, Link};
@@ -67,6 +68,12 @@ pub enum Act {
     /// Moves the calendar by months. 0 goes back to this one.
     Month(i32),
     ChoosePlace,
+    /// Shows what there is on this day of the month, or what comes next again.
+    Day(u32),
+    /// Joins a meeting by its link.
+    Join(String),
+    /// Opens the settings of the calendars.
+    Calendars,
     Link(&'static str),
     /// Keeps a device on the closed island, or takes it off.
     OnIsland(String),
@@ -181,6 +188,7 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
             (if st.live_media(now) { 196.0 } else { 112.0 } + if items > 0.0 { items + 12.0 } else { 0.0 }, 34.0)
         }
         Mode::Hud if matches!(st.hud(), Some(Hud::Device(..))) => (292.0, 58.0),
+        Mode::Hud if matches!(st.hud(), Some(Hud::Meeting(..))) => (372.0, 62.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Sensor(_))) => (260.0, 58.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Output(_))) => (252.0, 34.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Update(_))) => (252.0, 34.0),
@@ -209,7 +217,7 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
         Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices | Page::Battery | Page::Pc | Page::Shelf) => (WIDE, 50.0 + pages::height(st) + 14.0),
         Mode::Expanded if st.page == Page::Headset => (WIDE, 52.0 + headset_height(st).1 + 14.0),
         Mode::Expanded => {
-            let mut h = 52.0 + sensors_height(st) + st.downloads.active(now).len().min(3) as f32 * SENSOR_H + if st.shelf.is_empty() { 0.0 } else { SENSOR_H };
+            let mut h = 52.0 + sensors_height(st) + st.downloads.active(now).len().min(3) as f32 * SENSOR_H + if meeting(st).is_some() { SENSOR_H } else { 0.0 } + if st.shelf.is_empty() { 0.0 } else { SENSOR_H };
             if st.media.is_some() {
                 h += MEDIA_H;
             }
@@ -229,6 +237,22 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
 
 const SENSOR_H: f32 = 30.0;
 
+/// The next meeting, once it is near.
+fn meeting(st: &Island) -> Option<&Meeting> {
+    st.meeting.as_ref().filter(|m| m.close)
+}
+
+/// A page of a calendar. `k` 1 is 14 units wide.
+pub fn calendar_sign(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
+    let w = 1.5 * k.max(0.9);
+    g.frame_line(Rect::new(x - 7.0 * k, y - 5.6 * k, 14.0 * k, 12.4 * k), 3.0 * k, w, c, a);
+    g.line(&[(x - 6.4 * k, y - 1.8 * k), (x + 6.4 * k, y - 1.8 * k)], w * 0.8, c, a);
+    for dx in [-3.2, 3.2] {
+        g.line(&[(x + dx * k, y - 7.6 * k), (x + dx * k, y - 4.6 * k)], w, c, a);
+    }
+    g.dot(x + 2.8 * k, y + 2.8 * k, 1.5 * k, c, a);
+}
+
 fn sensors_height(st: &Island) -> f32 {
     st.sensors.list.len().min(3) as f32 * SENSOR_H
 }
@@ -236,6 +260,8 @@ fn sensors_height(st: &Island) -> f32 {
 /// Room for the number of waiting notifications.
 const COUNT_W: f32 = 26.0;
 const GAP: f32 = 11.0;
+/// The most of a meeting's title on the closed island.
+const TITLE_W: f32 = 110.0;
 
 /// What the closed island can show.
 #[derive(Clone, Copy, PartialEq)]
@@ -250,7 +276,7 @@ enum Item {
 impl Item {
     fn page(self) -> Page {
         match self {
-            Item::Of(Thing::Time | Thing::Date) => Page::Calendar,
+            Item::Of(Thing::Time | Thing::Date | Thing::Meeting) => Page::Calendar,
             Item::Of(Thing::Weather) => Page::Weather,
             Item::Of(Thing::Batteries) => Page::Devices,
             Item::Of(Thing::Volume) => Page::Sound,
@@ -279,6 +305,7 @@ fn items(g: &Gfx, st: &Island, cfg: &Config, (clock, date, f): (&str, &str, bool
             When::Off => false,
             When::Needed => match i.what {
                 Thing::Time | Thing::Date | Thing::Weather => !beside,
+                Thing::Meeting => meeting(st).is_some(),
                 Thing::Batteries => true, // `tags` leaves out those that are fine.
                 Thing::Volume => st.audio.out.is_some_and(|o| o.muted || o.at < 0.005),
                 t => t.pressing(&st.stats, now),
@@ -298,6 +325,11 @@ fn items(g: &Gfx, st: &Island, cfg: &Config, (clock, date, f): (&str, &str, bool
             Thing::Batteries => match tags(st, cfg).iter().map(|d| tag_width(g, d)).sum::<f32>() {
                 w if w > 0.0 => w - 4.0, // Each has a gap before it.
                 _ => continue,
+            },
+            Thing::Meeting => match &st.meeting {
+                // Beside music only how long there is left.
+                Some(m) => 20.0 + g.text_width(&m.left, Font::Pill).max(g.text_width("59 min", Font::Pill)) + if beside { 0.0 } else { g.text_width(&m.title, Font::Small).min(TITLE_W) + 6.0 },
+                None => continue,
             },
             Thing::Volume if st.audio.out.is_none() => continue,
             Thing::Volume => 22.0 + g.text_width("100%", Font::Small),
@@ -323,17 +355,17 @@ pub fn lineup(g: &Gfx, st: &Island, cfg: &Config, words: (&str, &str, bool), mod
         return 0;
     }
     items(g, st, cfg, words, mode == Mode::Activity, now).iter().fold(1, |n, i| {
-        n * 13 + match i.0 {
+        n.wrapping_mul(31).wrapping_add(match i.0 {
             Item::Of(t) => t as u64 + 1,
-            Item::Quiet => 11,
-            Item::Sensors => 12,
-        }
+            Item::Quiet => 21,
+            Item::Sensors => 22,
+        })
     })
 }
 
 /// Whether something is there that should stay in sight.
 pub fn pinned(st: &Island, cfg: &Config) -> bool {
-    !st.sensors.list.is_empty() || cfg.items.iter().any(|i| i.when == When::Always && (i.what != Thing::Batteries || !tags(st, cfg).is_empty()))
+    !st.sensors.list.is_empty() || cfg.items.iter().any(|i| i.when == When::Always && (i.what != Thing::Batteries || !tags(st, cfg).is_empty()) && (i.what != Thing::Meeting || st.meeting.is_some())) || cfg.items.shows(Thing::Meeting) && meeting(st).is_some()
 }
 
 /// Room for the dots of the camera and the microphone, with a gap.
@@ -660,7 +692,7 @@ pub fn draw(g: &mut Gfx, v: &View) -> Result<Vec<Hit>> {
         match v.mode {
             Mode::Idle => idle(g, v, &mut hits),
             Mode::Activity => activity(g, v, &mut hits),
-            Mode::Hud => hud(g, v),
+            Mode::Hud => hud(g, v, &mut hits),
             Mode::Brief => brief(g, v, &mut hits),
             Mode::Peek(id) => peek(g, v, id, &mut hits),
             Mode::Volume => volume(g, v, &mut hits),
@@ -833,6 +865,17 @@ fn draw_items(g: &mut Gfx, v: &View, items: Vec<(Item, f32)>, mut x: f32, hits: 
                     g.text(&degrees(k.temp, v.fahrenheit), Font::Pill, Rect { x: x + 20.0, w: w - 18.0, ..text }, v.pal.fg, 0.9, Align::Left);
                 }
             }
+            Item::Of(Thing::Meeting) => {
+                if let Some(m) = &v.st.meeting {
+                    let c = if m.close { v.pal.accent } else { v.pal.fg };
+                    calendar_sign(g, x + 7.0, cy + 0.4, 0.86, c, 0.95);
+                    let lw = g.text_width(&m.left, Font::Pill) + 2.0;
+                    g.text(&m.title, Font::Small, Rect { x: x + 20.0, y: r.y + 0.5, w: (w - 20.0 - lw - 4.0).clamp(0.0, TITLE_W), ..text }, v.pal.fg, 0.8, Align::Left);
+                    if w > 20.0 + lw + 30.0 || v.mode == Mode::Activity {
+                        g.text(&m.left, Font::Pill, Rect { x: x + w - lw, w: lw + 2.0, ..text }, c, 0.95, Align::Right);
+                    }
+                }
+            }
             Item::Of(Thing::Batteries) => { device_tags(g, v, x + w); }
             Item::Of(Thing::Volume) => {
                 if let Some(o) = v.st.audio.out {
@@ -922,7 +965,7 @@ fn falling(g: &Gfx, v: &View, x: f32, cy: f32) {
     g.path(&[(x - 6.5, cy + 3.5), (x - 6.5, cy + 7.0), (x + 6.5, cy + 7.0), (x + 6.5, cy + 3.5)], 1.7, v.pal.fg, 0.8);
 }
 
-fn hud(g: &mut Gfx, v: &View) {
+fn hud(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     let (r, cy) = (v.r, v.r.y + v.r.h / 2.0);
     let label = |g: &mut Gfx, s: &str, c: Rgb| g.text(s, Font::Pill, Rect::new(r.x + 38.0, r.y, r.w - 76.0, r.h), c, 0.95, Align::Centre);
     match v.st.hud() {
@@ -989,6 +1032,29 @@ fn hud(g: &mut Gfx, v: &View) {
             moon(g, r.x + 20.0, cy, 7.0, v.pal.accent, if *on { 1.0 } else { 0.4 });
             label(g, if *on { "Quiet" } else { "Quiet is off" }, v.pal.fg);
         }
+        Some(Hud::Meeting(e, _)) => {
+            hits.push(Hit { r, act: Act::Show(Page::Calendar), swipe: None });
+            let left = (e.start - v.unix) as f32;
+            // Empties over the last ten minutes, and beats once it is time.
+            let (x, full) = (r.x + 33.0, (left / 600.0).clamp(0.0, 1.0));
+            g.ring(x, cy, 18.0, 1.0, 2.6, v.pal.fg, 0.14);
+            g.ring(x, cy, 18.0, if left <= 0.0 { 1.0 } else { full }, 2.6, v.pal.accent, 1.0);
+            calendar_sign(g, x, cy + 0.4, 1.05, v.pal.fg, 0.95);
+            let room = if e.link.is_some() { 80.0 } else { 0.0 };
+            let t = Rect::new(r.x + 64.0, cy - 19.0, r.w - 64.0 - room - PAD, 19.0);
+            g.text(&e.title, Font::Title, t, v.pal.fg, 1.0, Align::Left);
+            let when = match until(e.start, v.unix) {
+                s if s == "now" => "Starts now".to_string(),
+                s if left > 0.0 => format!("Starts {s}"),
+                s => format!("Going on {s}"),
+            };
+            // Many places are the link once more.
+            let place = Some(e.place.lines().next().unwrap_or("")).filter(|p| !p.is_empty() && !p.contains("://")).map_or(String::new(), |p| format!(" · {p}"));
+            g.text(&format!("{when}{place}"), Font::Body, Rect { y: cy + 1.0, h: 17.0, ..t }, if left <= 60.0 { v.pal.accent } else { v.pal.fg }, if left <= 60.0 { 1.0 } else { 0.68 }, Align::Left);
+            if let Some(u) = &e.link {
+                button(g, v, Rect::new(r.x + r.w - PAD - 66.0, cy - 16.0, 66.0, 32.0), "Join", true, Act::Join(u.clone()), hits);
+            }
+        }
         Some(Hud::Sensor(u)) => {
             if u.camera {
                 camera(g, r.x + 21.0, r.y + 29.0, v.pal.fix(GREEN));
@@ -1008,7 +1074,6 @@ fn hud(g: &mut Gfx, v: &View) {
     }
 }
 
-/// 0 to 1 within `long` seconds from `from` on, a little past its end and back.
 /// Where the light is that runs through the island as it comes in, `ago` seconds before now.
 fn drop_at(v: &View, ago: f32) -> (f32, f32) {
     let t = (v.now - v.st.opening.unwrap_or(v.now)) as f32 - ago;
@@ -1034,6 +1099,7 @@ fn opening(g: &mut Gfx, v: &View) {
     }
 }
 
+/// 0 to 1 within `long` seconds from `from` on, a little past its end and back.
 fn pop(t: f32, from: f32, long: f32) -> f32 {
     let x = ((t - from) / long).clamp(0.0, 1.0) - 1.0;
     1.0 + 2.4 * x * x * x + 1.4 * x * x
@@ -1071,6 +1137,7 @@ fn brief(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         Sign::Part(_) => Page::Calendar,
         Sign::Sky(..) => Page::Weather,
         Sign::Battery(_) => Page::Devices,
+        Sign::Calendar => Page::Calendar,
         Sign::Bell => Page::Home,
     };
     hits.push(Hit { r, act: Act::Show(page), swipe: None });
@@ -1101,6 +1168,7 @@ fn sign(g: &mut Gfx, v: &View, l: &Said, x: f32, y: f32, t: f32) {
             let c = if b <= 20 { v.pal.fix(RED) } else { v.pal.fg };
             battery(g, x - 13.0, y, (b as f32 * p.clamp(0.0, 1.0)) as u8, c);
         }
+        Sign::Calendar => calendar_sign(g, x, y, 1.5, v.pal.accent, p.clamp(0.0, 1.0)),
         Sign::Bell => {
             // Rings, and comes to rest.
             let (s, c) = (if run > 0.0 { 0.42 * (run * 13.0).sin() * (-run * 1.8).exp() } else { 0.0 }).sin_cos();
@@ -1283,6 +1351,23 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         g.text(&u.app, Font::Pill, Rect::new(x + 30.0, row.y, w - 40.0 - ww, row.h), v.pal.fg, 0.95, Align::Left);
         g.text(u.what(), Font::Small, Rect::new(right - ww - 2.0, row.y, ww, row.h), v.pal.fg, 0.6, Align::Right);
         hits.push(Hit { r: row, act: Act::Link(if u.camera { "ms-settings:privacy-webcam" } else { "ms-settings:privacy-microphone" }), swipe: None });
+        y += SENSOR_H;
+    }
+
+    if let Some(m) = meeting(v.st) {
+        let row = Rect::new(x - 8.0, y - 2.0, w + 16.0, SENSOR_H - 4.0);
+        g.fill(row, 11.0, v.pal.fg, if hot(v, row) { 0.13 } else { 0.06 });
+        hits.push(Hit { r: row, act: Act::Page(Page::Calendar), swipe: None });
+        calendar_sign(g, x + 10.0, row.centre().1 + 0.4, 0.9, v.pal.accent, 0.95);
+        let mut end = right - 2.0;
+        if let Some(u) = &m.link {
+            end -= 50.0;
+            button(g, v, Rect::new(end, row.y + 2.0, 52.0, row.h - 4.0), "Join", true, Act::Join(u.clone()), hits);
+            end -= 8.0;
+        }
+        let lw = g.text_width(&m.left, Font::Small) + 4.0;
+        g.text(&m.title, Font::Pill, Rect::new(x + 30.0, row.y, end - lw - x - 38.0, row.h), v.pal.fg, 0.95, Align::Left);
+        g.text(&m.left, Font::Small, Rect::new(end - lw, row.y, lw, row.h), v.pal.fg, 0.7, Align::Right);
         y += SENSOR_H;
     }
 

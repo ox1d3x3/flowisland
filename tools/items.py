@@ -37,4 +37,4 @@ got = [(i["what"], i["when"]) for i in json.loads(file.read_text())["items"]]
 print(got)
 file.unlink()
 want = [("Date", "Needed"), ("Weather", "Off"), ("Batteries", "Always"), ("Time", "Always")]
-sys.exit(not (got[:4] == want and ("Network", "Always") in got and len(got) == 10))
+sys.exit(not (got[:4] == want and ("Network", "Always") in got and len(got) == 11))

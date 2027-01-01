@@ -28,7 +28,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const W: f32 = 880.0;
-const H: f32 = 610.0;
+const H: f32 = 644.0;
 const SIDE: f32 = 200.0;
 /// Left edge and width of what is beside the list of pages.
 const X: f32 = SIDE + 26.0;
@@ -47,6 +47,7 @@ pub enum Tab {
     Island,
     Behaviour,
     Alerts,
+    Calendar,
     Apps,
     Quiet,
     Sound,
@@ -57,12 +58,13 @@ pub enum Tab {
 }
 
 /// Each page, and the heading above it where a new group begins.
-const TABS: [(Tab, &str, &str); 12] = [
+const TABS: [(Tab, &str, &str); 13] = [
     (Tab::General, "General", ""),
     (Tab::Themes, "Themes", "Look and feel"),
     (Tab::Island, "Island", ""),
     (Tab::Behaviour, "Behaviour", ""),
     (Tab::Alerts, "Alerts", "Notifications"),
+    (Tab::Calendar, "Calendar", ""),
     (Tab::Apps, "Apps", ""),
     (Tab::Quiet, "Quiet hours", ""),
     (Tab::Sound, "Sound", "Devices"),
@@ -100,6 +102,7 @@ pub enum Flag {
     AutoUpdate,
     Detailed,
     Greet,
+    Meetings,
     QuietNow,
     Schedule,
     QuietCalls,
@@ -165,6 +168,8 @@ pub enum Do {
     Rule(String, String, Rule),
     Day(usize),
     AddPerson,
+    AddCalendar,
+    DropCalendar(usize),
     /// Asks what to call the user.
     Name,
     /// Shows the greeting now.
@@ -1132,6 +1137,34 @@ impl Pen<'_> {
                     row("Warn when a battery is below", "", Ctl::Dial(Dial::LowBattery)),
                 ]);
             }
+            Tab::Calendar => {
+                self.words(y, "Shows your next meeting with the time left and a Join button, and your days on the calendar page.");
+                self.head(y, "Your calendars");
+                let all = &i.st.calendars;
+                let mut v = vec![row("Add a calendar", "Paste its link in iCal format, or the place of an .ics file", Ctl::Buttons(vec![("Add…".into(), Do::AddCalendar)]))];
+                v.extend(all.iter().enumerate().map(|(n, k)| {
+                    let about = match k.state {
+                        Ok(0) => "Nothing coming up".to_string(),
+                        Ok(1) => "1 coming up".into(),
+                        Ok(n) => format!("{n} coming up"),
+                        Err(e) => e.into(),
+                    };
+                    row(k.name.clone(), about, Ctl::Buttons(vec![("Remove".into(), Do::DropCalendar(n))]))
+                }));
+                self.card(y, v);
+                self.head(y, "Reminders");
+                let mut ahead = row("Before it begins", "And once more when it does", Ctl::Dial(Dial::MeetingAhead));
+                ahead.on = c.meetings;
+                self.card(y, vec![row("Say when a meeting comes up", "Not in quiet hours", flag(c.meetings, Flag::Meetings)), ahead]);
+                self.head(y, "Where to find the link");
+                self.card(y, vec![
+                    row("Google Calendar", "Settings of your calendar, \"Secret address in iCal format\"", Ctl::Buttons(vec![("Open".into(), Do::Link("https://calendar.google.com/calendar/r/settings"))])),
+                    row("Outlook.com", "Shared calendars, \"Publish a calendar\", the ICS link", Ctl::Buttons(vec![("Open".into(), Do::Link("https://outlook.live.com/calendar/0/options/calendar/SharedCalendars"))])),
+                    row("Microsoft 365 at work", "The same place, if your company allows it", Ctl::Buttons(vec![("Open".into(), Do::Link("https://outlook.office.com/calendar/options/calendar/SharedCalendars"))])),
+                    row("Apple iCloud", "Share the calendar as a public calendar and copy its link", Ctl::Buttons(vec![("Open".into(), Do::Link("https://www.icloud.com/calendar"))])),
+                ]);
+                self.words(y, "Whoever has such a link can read the calendar. FlowIsland keeps it encrypted on this PC, and asks only the calendar's own server, every 15 minutes.");
+            }
             Tab::Apps => {
                 let v: Vec<Row> = c.apps.list().into_iter().map(|(id, a)| row(a.name.clone(), "", pick(&a.rule, &Rule::ALL, |r| Do::Rule(id.clone(), a.name.clone(), r)))).collect();
                 self.words(y, "Smart sorts for you and keeps to quiet hours. Always show pops up even then. Silent only joins the list. Block keeps an app out of the island; Windows still lists it.");
@@ -1643,6 +1676,7 @@ pub fn sign(g: &Gfx, t: Tab, x: f32, y: f32, c: Rgb, a: f32) {
             g.path(&[(x - 7.0, y + 4.0), (x - 4.8, y + 1.0), (x - 4.8, y - 2.0), (x - 2.6, y - 5.6), (x, y - 6.6), (x + 2.6, y - 5.6), (x + 4.8, y - 2.0), (x + 4.8, y + 1.0), (x + 7.0, y + 4.0), (x - 7.0, y + 4.0)], w, c, a);
             g.line(&[(x - 1.6, y + 6.8), (x + 1.6, y + 6.8)], w, c, a);
         }
+        Tab::Calendar => view::calendar_sign(g, x, y, 1.0, c, a),
         Tab::Apps => {
             for (dx, dy) in [(-7.0, -7.0), (1.2, -7.0), (-7.0, 1.2), (1.2, 1.2)] {
                 g.frame_line(Rect::new(x + dx, y + dy, 5.8, 5.8), 1.8, w, c, a);
