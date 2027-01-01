@@ -1788,7 +1788,8 @@ impl App {
     /// Starts or ends the thread that talks to them.
     fn start_screens(&mut self) {
         self.screens = self.ui.clone().filter(|_| self.cfg.screens && !self.demo).map(display::start);
-        self.st.screens = Default::default();
+        // The clock starts with the program, so nothing was touched long before zero.
+        self.st.screens = crate::core::display::Displays { touched: f64::MIN, ..Default::default() };
         self.screens_at = f64::MIN;
         self.look_at_screens();
     }
