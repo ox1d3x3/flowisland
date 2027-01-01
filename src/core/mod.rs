@@ -9,6 +9,7 @@ pub mod device;
 pub mod downloads;
 pub mod files;
 pub mod gear;
+pub mod games;
 pub mod greet;
 pub mod guard;
 pub mod headset;

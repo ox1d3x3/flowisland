@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.27.0
+
+### Added
+- **A small view while you play.** Over a full-screen game the island shrinks to the load of processor and graphics, the battery of a wireless mouse and headset, and the microphone, crossed out while it is muted. Clicks go through it to the game.
+- Pop-ups are held back while you play, except for what may interrupt quiet hours: calls, codes, alarms and people you named.
+- Choose under **Settings › Behaviour** whether it comes in games, in everything that is full screen, or not at all. It is on for games, unless you had **Minimise in full screen** on.
+
+### Good to know
+- It shows over borderless games and most others. A game that takes the display for itself alone (exclusive full screen) hides every other window, this one too.
+- FlowIsland looks at which program covers the display, and never into the game itself.
+
 ## 1.26.0
 
 ### Added

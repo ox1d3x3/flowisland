@@ -1,4 +1,5 @@
 //! Small Windows helpers: tray icon, clipboard, launching, start-up, log.
+use crate::core::games::{is_game, Cover};
 use crate::core::screen::{covered, Window};
 use std::io::Write;
 use std::path::PathBuf;
@@ -339,8 +340,9 @@ pub fn tray(hwnd: HWND, msg: u32, add: bool) {
 pub fn fullscreen(ui: super::Ui) -> std::sync::mpsc::Sender<(isize, isize)> {
     let (tx, rx) = std::sync::mpsc::channel::<(isize, isize)>();
     std::thread::spawn(move || {
+        let mut last = (String::new(), false);
         for (me, monitor) in rx {
-            if !ui.send(super::Msg::Full(fullscreen_on(HWND(me as _), HMONITOR(monitor as _)))) {
+            if !ui.send(super::Msg::Full(fullscreen_on(HWND(me as _), HMONITOR(monitor as _), &mut last))) {
                 return;
             }
         }
@@ -348,24 +350,46 @@ pub fn fullscreen(ui: super::Ui) -> std::sync::mpsc::Sender<(isize, isize)> {
     tx
 }
 
-fn fullscreen_on(me: HWND, monitor: HMONITOR) -> bool {
+/// `last` is the program that was asked about before, and whether it is a game.
+fn fullscreen_on(me: HWND, monitor: HMONITOR, last: &mut (String, bool)) -> Cover {
     unsafe {
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !GetMonitorInfoW(monitor, &mut mi).as_bool() {
-            return false;
+            return Cover::Nothing;
         }
-        if SHQueryUserNotificationState().is_ok_and(|s| s == QUNS_PRESENTATION_MODE) {
-            return true;
+        let state = SHQueryUserNotificationState().ok();
+        if state == Some(QUNS_PRESENTATION_MODE) {
+            return Cover::App;
         }
-        let mut found: (HWND, HMONITOR, RECT, Vec<Window>) = (me, monitor, mi.rcMonitor, Vec::new());
+        let mut found: (HWND, HMONITOR, RECT, Vec<Window>, Vec<HWND>) = (me, monitor, mi.rcMonitor, Vec::new(), Vec::new());
         let _ = EnumWindows(Some(add_window), LPARAM(&mut found as *mut _ as isize));
-        covered(found.3)
+        let Some(w) = covered(found.3).and_then(|i| found.4.get(i)) else { return Cover::Nothing };
+        let mut pid = 0;
+        GetWindowThreadProcessId(*w, Some(&mut pid));
+        let path = super::audio::program_path(pid).unwrap_or_default();
+        if path != last.0 || path.is_empty() {
+            *last = (path.clone(), is_game(&path, &known_games()));
+            super::trace::note(|| format!("full screen: {}", if last.1 { "a game" } else { "an app" }));
+        }
+        // Only games take the display for themselves, and Windows may not say whose window it is.
+        if last.1 || state == Some(QUNS_RUNNING_D3D_FULL_SCREEN) { Cover::Game } else { Cover::App }
     }
+}
+
+/// What Windows' own Game Bar has recognised as games on this PC.
+fn known_games() -> Vec<String> {
+    const STORE: &str = "System\\GameConfigStore\\Children";
+    let path = |k: String| unsafe {
+        let mut b = [0u16; 1024];
+        let mut n = std::mem::size_of_val(&b) as u32;
+        RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(format!("{STORE}\\{k}")), w!("MatchedExeFullPath"), RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as _), Some(&mut n)).is_ok().then(|| String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)]))
+    };
+    unsafe { super::sensors::keys(HKEY_CURRENT_USER, STORE) }.into_iter().take(1000).filter_map(path).collect()
 }
 
 /// Called for every window from the top down.
 unsafe extern "system" fn add_window(h: HWND, p: LPARAM) -> BOOL {
-    let (me, monitor, screen, out) = &mut *(p.0 as *mut (HWND, HMONITOR, RECT, Vec<Window>));
+    let (me, monitor, screen, out, all) = &mut *(p.0 as *mut (HWND, HMONITOR, RECT, Vec<Window>, Vec<HWND>));
     // A maximised window sticks out a little onto the next display, so ask Windows where it belongs.
     if h == *me || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || MonitorFromWindow(h, MONITOR_DEFAULTTONULL) != *monitor {
         return BOOL(1);
@@ -397,5 +421,6 @@ unsafe extern "system" fn add_window(h: HWND, p: LPARAM) -> BOOL {
         desktop,
     };
     out.push(w);
+    all.push(h);
     BOOL(!(desktop || w.covers || !w.topmost) as i32) // The answer is known, so look no further.
 }

@@ -123,6 +123,8 @@ pub enum Mode {
     Volume,
     /// A greeting or a bit of news, while nothing else goes on.
     Brief,
+    /// Small and quiet, over a game.
+    Gaming,
     /// The island comes in, right after the start.
     Opening,
     Welcome,
@@ -198,6 +200,8 @@ pub struct Island {
     pub clips: Clips,
     pub words: Words,
     pub search: Search,
+    /// A game covers the display.
+    pub gaming: bool,
     /// Files are being held over the island.
     pub dragged: bool,
     pub history: History,
@@ -397,6 +401,8 @@ impl Island {
             Mode::Peek(id)
         } else if self.hud.is_some() {
             Mode::Hud
+        } else if self.gaming {
+            Mode::Gaming
         } else if self.live_media(now) || self.timer_end.is_some() {
             Mode::Activity
         } else if self.brief.is_some() {

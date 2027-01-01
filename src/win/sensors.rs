@@ -54,7 +54,8 @@ unsafe fn in_use(store: HKEY, sensor: &str) -> Vec<String> {
     v
 }
 
-unsafe fn keys(at: HKEY, path: &str) -> Vec<String> {
+/// The names of the keys in this one.
+pub unsafe fn keys(at: HKEY, path: &str) -> Vec<String> {
     let mut v = Vec::new();
     let mut k = HKEY::default();
     if RegOpenKeyExW(at, &HSTRING::from(path), None, KEY_READ, &mut k) != ERROR_SUCCESS {

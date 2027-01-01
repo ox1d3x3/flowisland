@@ -202,6 +202,7 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
             let items = idle_width(&items(g, st, cfg, words, true, now));
             (if st.live_media(now) { if on_island(st, cfg) { (st.words.wide + 78.0).clamp(196.0, 372.0) } else { 196.0 } } else { 112.0 } + if items > 0.0 { items + 12.0 } else { 0.0 }, 34.0)
         }
+        Mode::Gaming => (gaming_parts(g, st, cfg).iter().map(|p| p.1).sum::<f32>() + 20.0, 26.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Device(..))) => (292.0, 58.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Meeting(..))) => (372.0, 62.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Sensor(_))) => (260.0, 58.0),
@@ -365,6 +366,9 @@ fn items(g: &Gfx, st: &Island, cfg: &Config, (clock, date, f): (&str, &str, bool
 pub fn lineup(g: &Gfx, st: &Island, cfg: &Config, words: (&str, &str, bool), mode: Mode, now: f64) -> u64 {
     if mode == Mode::Brief {
         return st.brief.as_ref().map_or(0, |b| b.at as u64 + 1);
+    }
+    if mode == Mode::Gaming {
+        return gaming_parts(g, st, cfg).len() as u64;
     }
     if !matches!(mode, Mode::Idle | Mode::Activity) {
         return 0;
@@ -666,7 +670,7 @@ pub fn draw(g: &mut Gfx, v: &View) -> Result<Vec<Hit>> {
     }
     // A hairline keeps the white theme visible on white windows.
     g.fade_down(&shape, r, v.pal.fg, &[(0.0, 0.16 * v.pal.tone), (1.0, 0.22 * v.pal.tone)], Some(1.2))?;
-    let live = !matches!(v.mode, Mode::Idle);
+    let live = !matches!(v.mode, Mode::Idle | Mode::Gaming);
     // Light pooled along the lower edge, then light under the pointer.
     let c = v.pal.accent;
     let vivid = c.0.max(c.1).max(c.2) - c.0.min(c.1).min(c.2);
@@ -708,6 +712,7 @@ pub fn draw(g: &mut Gfx, v: &View) -> Result<Vec<Hit>> {
             Mode::Idle => idle(g, v, &mut hits),
             Mode::Activity => activity(g, v, &mut hits),
             Mode::Hud => hud(g, v, &mut hits),
+            Mode::Gaming => gaming(g, v),
             Mode::Brief => brief(g, v, &mut hits),
             Mode::Peek(id) => peek(g, v, id, &mut hits),
             Mode::Volume => volume(g, v, &mut hits),
@@ -1026,6 +1031,60 @@ fn falling(g: &Gfx, v: &View, x: f32, cy: f32) {
     g.line(&[(x, y - 4.0), (x, y + 3.0)], 1.9, v.pal.accent, a);
     g.path(&[(x - 3.4, y - 0.2), (x, y + 3.4), (x + 3.4, y - 0.2)], 1.9, v.pal.accent, a);
     g.path(&[(x - 6.5, cy + 3.5), (x - 6.5, cy + 7.0), (x + 6.5, cy + 7.0), (x + 6.5, cy + 3.5)], 1.7, v.pal.fg, 0.8);
+}
+
+/// What shows over a game.
+enum Played<'a> {
+    Load(Load, Option<f32>),
+    Device(&'a Device),
+    Mic(bool),
+}
+
+/// With the width of each. Numbers keep their room, so that nothing moves while they change.
+fn gaming_parts<'a>(g: &Gfx, st: &'a Island, cfg: &Config) -> Vec<(Played<'a>, f32)> {
+    let mut v = vec![];
+    let n = st.stats.now();
+    let w = 24.0 + g.text_width("00%", Font::Small) + 8.0;
+    v.push((Played::Load(Load::Cpu, n.map(|n| n.cpu)), w));
+    if let Some(u) = n.and_then(|n| n.gpu) {
+        v.push((Played::Load(Load::Gpu, Some(u)), w));
+    }
+    if cfg.devices {
+        for class in [Class::Mouse, Class::Headset] {
+            // Only one of each: there is little room.
+            if let Some(d) = st.devices.present().find(|d| d.battery.is_some() && (d.class == class || class == Class::Headset && d.class == Class::Earbuds)) {
+                v.push((Played::Device(d), tag_width(g, d) + 6.0));
+            }
+        }
+    }
+    if let Some(m) = st.audio.mic {
+        v.push((Played::Mic(m.muted), 20.0));
+    }
+    v
+}
+
+fn gaming(g: &mut Gfx, v: &View) {
+    let (r, cy) = (v.r, v.r.y + v.r.h / 2.0);
+    let mut x = r.x + 10.0;
+    for (p, w) in gaming_parts(g, v.st, v.cfg) {
+        match p {
+            Played::Load(l, n) => {
+                load_sign(g, l, x + 9.0, cy, v.pal.fg, 0.75);
+                let s = n.map_or("–".into(), |n| if n >= 0.995 { "100".into() } else { format!("{:.0}%", n * 100.0) });
+                let c = if n.is_some_and(|n| n > 0.94) { v.pal.fix(RED) } else { v.pal.fg };
+                g.text(&s, Font::Small, Rect::new(x + 21.0, r.y, w - 21.0, r.h), c, 0.95, Align::Left);
+            }
+            Played::Device(d) => {
+                device_icon(g, d.class, x + 9.0, cy, 0.64, v.pal.fg, 0.8);
+                g.text(&d.battery.unwrap_or(0).to_string(), Font::Small, Rect::new(x + 20.0, r.y, w - 20.0, r.h), level_colour(v, d), 0.95, Align::Left);
+                if d.charging {
+                    bolt(g, x + w - 12.0, cy, level_colour(v, d), 0.95);
+                }
+            }
+            Played::Mic(muted) => microphone(g, v, x + 10.0, cy, muted),
+        }
+        x += w;
+    }
 }
 
 fn hud(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {

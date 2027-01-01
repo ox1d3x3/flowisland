@@ -426,16 +426,18 @@ unsafe fn open(en: &IMMDeviceEnumerator, id: &str, ui: &Ui, out: bool) -> Result
 
 /// The name an app gives itself, such as "Spotify", else its file name.
 fn app_name(pid: u32) -> String {
+    program_path(pid).and_then(|p| program_name(&p)).unwrap_or_else(|| format!("App {pid}"))
+}
+
+pub fn program_path(pid: u32) -> Option<String> {
     unsafe {
-        let path = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).and_then(|h| {
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).and_then(|h| {
             let mut b = [0u16; 1024];
             let mut n = b.len() as u32;
             let r = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n);
             let _ = CloseHandle(h);
             r.map(|_| String::from_utf16_lossy(&b[..n as usize]))
-        });
-        let Ok(path) = path else { return format!("App {pid}") };
-        program_name(&path).unwrap_or_else(|| format!("App {pid}"))
+        }).ok()
     }
 }
 

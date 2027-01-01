@@ -15,19 +15,20 @@ pub struct Window {
 
 /// `windows` from the top of the pile down. Small windows that float above everything don't count,
 /// so a video stays full screen under them, and also while you work on another display.
-pub fn covered(windows: impl IntoIterator<Item = Window>) -> bool {
-    for w in windows {
+/// Which one of them it is, if any.
+pub fn covered(windows: impl IntoIterator<Item = Window>) -> Option<usize> {
+    for (i, w) in windows.into_iter().enumerate() {
         if w.desktop {
-            return false;
+            return None;
         }
         if w.covers {
-            return !w.framed;
+            return (!w.framed).then_some(i);
         }
         if !w.topmost {
-            return false; // An ordinary window is in front of whatever is below.
+            return None; // An ordinary window is in front of whatever is below.
         }
     }
-    false
+    None
 }
 
 #[cfg(test)]
@@ -40,11 +41,11 @@ mod tests {
 
     #[test]
     fn full_screen_or_not() {
-        assert!(covered([GAME, SMALL, DESKTOP]));
-        assert!(covered([Window { topmost: true, ..GAME }, DESKTOP]));
-        assert!(covered([Window { topmost: true, ..SMALL }, GAME])); // Picture-in-picture above a film.
-        assert!(!covered([SMALL, GAME])); // Working in front of a paused game.
-        assert!(!covered([Window { framed: true, ..GAME }, GAME]));
-        assert!(!covered([DESKTOP, GAME]) && !covered([]));
+        assert_eq!(covered([GAME, SMALL, DESKTOP]), Some(0));
+        assert_eq!(covered([Window { topmost: true, ..GAME }, DESKTOP]), Some(0));
+        assert_eq!(covered([Window { topmost: true, ..SMALL }, GAME]), Some(1)); // Picture-in-picture above a film.
+        assert!(covered([SMALL, GAME]).is_none()); // Working in front of a paused game.
+        assert!(covered([Window { framed: true, ..GAME }, GAME]).is_none());
+        assert!(covered([DESKTOP, GAME]).is_none() && covered([]).is_none());
     }
 }

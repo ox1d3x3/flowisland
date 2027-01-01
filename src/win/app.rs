@@ -6,6 +6,7 @@ use super::menu::{self, item, Entry, Menu, Sign as Sgn};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
 use super::{agenda, apps, ask, audio, clips, clock, devices, downloads, film, gear, guard, headset, installs, keep, lyrics, media, notify, now, pages, quiet, screen, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
 use crate::core::agenda::Entry as Planned;
+use crate::core::games::{Cover, Gaming};
 use crate::core::search::{self, Todo};
 use crate::core::lyrics::{Found, Show, Song, Words};
 use crate::core::audio::{Audio, Channel, Level, Profile, KINDS, MAX_PROFILES};
@@ -258,6 +259,9 @@ struct App {
     apps: Option<Sender<apps::Cmd>>,
     /// While the quick search has the keyboard: who had it before.
     typing: Option<HWND>,
+    /// Clicks go through the island to the game below.
+    through: bool,
+    covers_at: f64,
     /// Since when the lyrics were scrolled by hand. They follow the song again a little later.
     read_at: f64,
     /// The newest version, once found, and what can be done about it.
@@ -509,7 +513,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, menu_gone: -1.0, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, agenda: None, clipboard: None, lyrics: None, apps: None, typing: None, read_at: f64::MIN, update: None, check: settings::Check::Not, coming: None, even: (0, 0), held: None, greeter: Greeter::new(greet::FIRST), came: false, met: false, user: shell::user(), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, menu_gone: -1.0, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, agenda: None, clipboard: None, lyrics: None, apps: None, typing: None, through: false, covers_at: f64::MIN, read_at: f64::MIN, update: None, check: settings::Check::Not, coming: None, even: (0, 0), held: None, greeter: Greeter::new(greet::FIRST), came: false, met: false, user: shell::user(), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), pod: Spring::new(0.0, 0.8, 0.3), pod_w: Spring::new(34.0, 0.4, 0.1), hangs: true, aside: false, sample: None, installs: None, covers: None, covers_asked: false, quieter: None, quiet: None, quiet_at: f64::MIN, quiet_look: 0.0, content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -840,10 +844,10 @@ impl App {
     fn msg(&mut self, m: Msg) {
         let t = now();
         // Whether an app covers the display is asked every second.
-        trace::note(|| if matches!(m, Msg::Full(f) if f == self.full) { String::new() } else { format!("news: {}", m.name()) });
+        trace::note(|| if matches!(m, Msg::Full(_)) { String::new() } else { format!("news: {}", m.name()) });
         // The same answer as before is nothing to draw.
         match &m {
-            Msg::Full(f) if (*f && self.cfg.minimise_fullscreen) == self.full => return self.covers_asked = false,
+            Msg::Full(c) if self.place(*c) == (self.full, self.st.gaming) => return self.covers_asked = false,
             Msg::Devices(l) if self.cfg.devices && *l == self.told_devices => return,
             _ => {}
         }
@@ -980,7 +984,7 @@ impl App {
             }
             Msg::Full(full) => {
                 self.covers_asked = false;
-                self.covered(full && self.cfg.minimise_fullscreen);
+                self.covered(self.place(full));
             }
             Msg::Installs(from, list, ends) => {
                 trace::note(|| format!("installing: {from:?}, {} under way, {} ended otherwise", list.len(), ends.len()));
@@ -1245,7 +1249,7 @@ impl App {
     /// Finds out whether it is time to be quiet.
     fn hush(&mut self) {
         let (day, minute) = weekday();
-        let q = self.cfg.quiet.at(day, minute);
+        let q = self.cfg.quiet.at(day, minute) || self.st.gaming && self.cfg.game_quiet;
         if std::mem::replace(&mut self.st.quiet, q) != q {
             self.dirty = true;
             if let Some(p) = &mut self.panel {
@@ -1885,11 +1889,38 @@ impl App {
     }
 
     /// An app covers the whole display, or no longer does.
-    fn covered(&mut self, full: bool) {
-        if full != self.full {
-            self.full = full;
-            self.st.expanded &= !full;
+    fn covered(&mut self, (full, gaming): (bool, bool)) {
+        if (full, gaming) != (self.full, self.st.gaming) {
+            (self.full, self.st.gaming) = (full, gaming);
+            trace::note(|| format!("full screen: out of the way {full}, small view {gaming}"));
+            self.st.expanded &= !full && !gaming;
+            self.hush();
             self.wake_up();
+        }
+    }
+
+    /// Whether to get out of the way of what covers the display, or to show the small view over it.
+    fn place(&self, c: Cover) -> (bool, bool) {
+        let plays = c.plays(self.cfg.gaming());
+        (c != Cover::Nothing && self.cfg.minimise_fullscreen && !plays, plays)
+    }
+
+    /// Lets clicks through to the game while there is nothing to click.
+    fn pass(&mut self, on: bool) {
+        if std::mem::replace(&mut self.through, on) == on {
+            return;
+        }
+        unsafe {
+            // Windows passes clicks on only for windows of this kind. One that draws through memory already is.
+            let kind = WS_EX_TRANSPARENT.0 | if self.g.direct() { WS_EX_LAYERED.0 } else { 0 };
+            let old = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32;
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, (if on { old | kind } else { old & !kind }) as isize);
+            if on && self.g.direct() {
+                let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), 255, LWA_ALPHA);
+            }
+        }
+        if on {
+            (self.pointer, self.rests, self.aside) = (None, None, false);
         }
     }
 
@@ -1915,13 +1946,15 @@ impl App {
                 self.dirty = true;
             }
         }
-        if !self.cfg.minimise_fullscreen {
-            self.covered(false);
-        } else if let Some(c) = self.covers.as_ref().filter(|_| !self.covers_asked && self.lit) {
-            self.covers_asked = c.send((self.hwnd.0 as isize, self.monitor.0 as isize)).is_ok();
-        }
         // Another topmost window may have covered the island.
         let f = unsafe { GetForegroundWindow() }.0 as isize;
+        if !self.cfg.minimise_fullscreen && self.cfg.gaming() == Gaming::Off {
+            self.covered((false, false));
+        } else if let Some(c) = self.covers.as_ref().filter(|_| !self.covers_asked && self.lit && (self.cfg.minimise_fullscreen || self.st.gaming || f != self.foreground || t - self.covers_at > 4.0)) {
+            // For games alone it is enough to look now and then, and when another window comes to the front.
+            self.covers_at = t;
+            self.covers_asked = c.send((self.hwnd.0 as isize, self.monitor.0 as isize)).is_ok();
+        }
         if f != self.foreground {
             self.foreground = f;
             self.left_at = self.left_at.min(t); // Opened by key, and now something else is in use.
@@ -2192,6 +2225,7 @@ impl App {
         // Nobody looking, nothing to read.
         let want = match self.st.page {
             _ if self.full || !self.lit => stats::Want::NOTHING,
+            _ if self.st.gaming && !self.st.expanded => stats::Want::every(2, true),
             Page::Pc if self.st.expanded => stats::Want::every(1, true),
             // So that the page has something to show at once.
             _ if self.st.expanded => stats::Want::every(1, self.cfg.items.shows(Thing::Graphics)),
@@ -2249,6 +2283,7 @@ impl App {
             trace::note(|| format!("now {mode:?}, page {:?}", self.page));
             self.mode = mode;
         }
+        self.pass(self.st.gaming && matches!(mode, Mode::Gaming | Mode::Hud));
         self.content.target = 1.0;
         let (mut w, h) = view::measure(&self.g, &self.st, &self.cfg, mode, &self.rows, (&self.clock, &self.date, self.fahrenheit()), t);
         if self.pointer.is_some() && !self.aside && matches!(mode, Mode::Idle | Mode::Activity | Mode::Hud | Mode::Brief) {
@@ -2273,7 +2308,7 @@ impl App {
         self.w.target = w;
         self.h.target = h;
         self.bubble.target = (mode == Mode::Activity && self.st.live_media(t) && self.st.timer_end.is_some()) as u8 as f32;
-        self.pod.target = (self.st.progress.busy() && !self.full && !matches!(mode, Mode::Welcome | Mode::Opening)) as u8 as f32;
+        self.pod.target = (self.st.progress.busy() && !self.full && !self.st.gaming && !matches!(mode, Mode::Welcome | Mode::Opening)) as u8 as f32;
         if self.pod.target > 0.0 {
             let room = CANVAS_W - 11.0 - (CANVAS_W + w) / 2.0 - self.bubble.target * 40.0;
             let least = view::pod_width(&self.g, &self.st, h, false);
@@ -2290,6 +2325,7 @@ impl App {
         let pinned = view::pinned(&self.st, &self.cfg);
         self.alpha.target = match self.cfg.idle {
             _ if self.full || mode == Mode::Opening && !self.came => 0.0,
+            _ if mode == Mode::Gaming => 0.85,
             IdleMode::Dim if idle => dim,
             // Not quite zero, so the pointer can still find it.
             IdleMode::Hide if idle && !pinned => 0.012,
@@ -2782,6 +2818,7 @@ impl App {
                 let on = match f {
                     Flag::Hover => &mut c.hover,
                     Flag::Fullscreen => &mut c.minimise_fullscreen,
+                    Flag::GameQuiet => &mut c.game_quiet,
                     Flag::PixelShift => &mut c.pixel_shift,
                     Flag::Glow => &mut c.glow,
                     Flag::Sound => &mut c.sound,
@@ -2831,6 +2868,7 @@ impl App {
             Do::Source(s) => c.take_from(s),
             Do::Solid(on) => c.true_black = on,
             Do::Idle(i) => c.idle = i,
+            Do::Gaming(g) => c.gaming = Some(g),
             Do::Motion(m) => c.motion = m,
             Do::When(t, w) => c.items.set(t, w),
             Do::Move(t, to) => c.items.place(t, to),
@@ -4235,6 +4273,16 @@ fn snapshot(dir: &str) -> Result<()> {
             shot(&mut app, n);
         }
         app.cfg.used.clear();
+        app.st.expanded = false;
+        app.st.gaming = true;
+        app.st.audio.mic = Some(Level { at: 0.7, muted: false });
+        sample_stats().for_each(|r| app.st.stats.push(r.1, r.0));
+        shot(&mut app, "950-gaming");
+        app.st.audio.mic = Some(Level { at: 0.7, muted: true });
+        app.cfg.notch = true;
+        shot(&mut app, "951-gaming-notch");
+        (app.cfg.notch, app.st.gaming, app.st.expanded) = (false, false, true);
+        app.st.audio.mic = None;
         app.st.expanded = true;
         app.st.page = Page::Shelf;
     }
