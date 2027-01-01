@@ -18,7 +18,8 @@ folder = pathlib.Path.home() / "Downloads"
 folder.mkdir(exist_ok=True)
 data = pathlib.Path(os.environ["LOCALAPPDATA"], "FlowIsland")
 data.mkdir(exist_ok=True)
-(data / "settings.json").write_text('{"welcomed": true, "weather": false}')
+# The last picture comes about when an unused island would dim.
+(data / "settings.json").write_text('{"welcomed": true, "weather": false, "idle": "Bright"}')
 
 
 def look(name=None):
@@ -50,7 +51,7 @@ time.sleep(1.6)
 done = look("downloaded")
 green = sum(abs(r - 77) < 9 and abs(g - 217) < 9 and abs(b - 115) < 9 for r, g, b in done.getdata())
 time.sleep(9)
-after = look()
+after = look("download-over")
 whole.unlink()
 p.wait(30)
 (data / "settings.json").unlink()
