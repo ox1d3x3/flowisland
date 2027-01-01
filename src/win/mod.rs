@@ -3,6 +3,7 @@ mod airpods;
 pub mod app;
 mod ask;
 mod audio;
+mod clips;
 mod clock;
 mod devices;
 mod downloads;
@@ -69,6 +70,7 @@ pub enum Msg {
     Media(Option<Media>),
     Weather(weather::News),
     Agenda(agenda::News),
+    Clip(clips::News),
     /// The output changed, by us or anyone else.
     Volume(Level),
     Mic(Level),
@@ -114,6 +116,7 @@ impl Msg {
             Msg::Media(_) => "media",
             Msg::Weather(_) => "weather",
             Msg::Agenda(_) => "calendars",
+            Msg::Clip(_) => "clipboard",
             Msg::Volume(_) => "volume",
             Msg::Mic(_) => "microphone level",
             Msg::Audio(_) => "sound",

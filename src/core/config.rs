@@ -113,6 +113,8 @@ pub struct Config {
     pub shelf_on: bool,
     #[serde(deserialize_with = "or_usual")]
     pub shelf: Vec<String>,
+    /// Remember what was copied, while the program runs.
+    pub clips: bool,
     /// Percentage for the low battery warning. 0 is off.
     pub low_battery: u8,
     /// Fetch and install new versions. Off: only when asked.
@@ -261,6 +263,7 @@ impl Default for Config {
             progress: true,
             shelf_on: true,
             shelf: vec![],
+            clips: true,
             auto_update: true,
             detailed_log: false,
             failed_update: String::new(),
@@ -302,6 +305,7 @@ impl Config {
             let v = c.dial(d);
             c.turn(d, v);
         }
+        c.keys.grow();
         c.mixes.truncate(MAX_MIXES);
         c.profiles.truncate(MAX_PROFILES);
         c.quiet.people.truncate(MAX_PEOPLE);

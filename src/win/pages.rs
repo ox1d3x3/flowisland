@@ -1,7 +1,8 @@
 //! The calendar, weather and devices pages, and the weather's icons.
 use super::gfx::{Align, Font, Gfx, Rect};
-use super::view::{button, device_ring, heading, hot, in_view, level_colour, scrollbar, tray, stage, switch, Act, Hit, View, PAD, SOUND_H};
+use super::view::{age, button, clip_sign, device_ring, heading, hot, in_view, level_colour, scrollbar, tray, stage, switch, Act, Hit, View, PAD, SOUND_H};
 use crate::core::calendar::{days_in, week, Date};
+use crate::core::clips::{Kind, What};
 use crate::core::device::{Device, Link};
 use crate::core::history::{span, Point, DAY};
 use crate::core::state::{Island, Page};
@@ -22,6 +23,7 @@ const DEVICE_H: f32 = 52.0;
 const CHART_H: f32 = 112.0;
 const TILE_H: f32 = 96.0;
 const FILE_H: f32 = 48.0;
+const CLIP_H: f32 = 46.0;
 
 /// Height under a page's title.
 pub fn height(st: &Island) -> f32 {
@@ -31,6 +33,7 @@ pub fn height(st: &Island) -> f32 {
             Some(w) => 86.0 + 86.0 + w.days.len().min(6) as f32 * FORECAST_H + 38.0,
             None => 112.0,
         },
+        Page::Clips => clips_height(st).1 + if st.clips.list.is_empty() { 0.0 } else { 40.0 },
         Page::Shelf => shelf_height(st).1 + if st.shelf.is_empty() { 0.0 } else { 40.0 },
         Page::Pc => 2.0 * (TILE_H + 8.0) + 48.0 + 26.0,
         Page::Battery => 64.0 + 44.0 + CHART_H + 26.0 + 20.0,
@@ -135,6 +138,92 @@ pub fn shelf(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     let b = Rect::new(x + w - 60.0, y, 60.0, 28.0);
     g.text("Clear", Font::Small, b, if hot(v, b) { v.pal.fg } else { v.pal.accent }, 1.0, Align::Right);
     hits.push(Hit { r: b, act: Act::ClearShelf, swipe: None });
+}
+
+/// Full and visible height of what was copied.
+pub fn clips_height(st: &Island) -> (f32, f32) {
+    let all = if st.clips.list.is_empty() { 116.0 } else { st.clips.list.len() as f32 * CLIP_H };
+    (all, all.min(SOUND_H))
+}
+
+/// What was copied, newest first. A click copies it again.
+pub fn clips(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
+    let r = v.r;
+    let (x, w) = (r.x + PAD, r.w - 2.0 * PAD);
+    heading(g, v, "Clipboard", 180.0, hits);
+    let (full, seen) = clips_height(v.st);
+    let port = Rect::new(r.x, r.y + 50.0, r.w, seen);
+    hits.push(Hit { r: Rect { h: r.h - 50.0, ..port }, act: Act::Nothing, swipe: None });
+    let list = &v.st.clips.list;
+    if list.is_empty() {
+        g.fill(Rect::new(x - 4.0, port.y, w + 8.0, seen), 18.0, v.pal.fg, 0.05);
+        let c = port.centre();
+        clip_sign(g, c.0, c.1 - 18.0, 1.7, v.pal.fg, 0.8);
+        let s = if v.cfg.clips { "What you copy from now on waits here" } else { "The clipboard list is switched off in the settings" };
+        return g.text(s, Font::Body, Rect::new(x, c.1 + 12.0, w, 24.0), v.pal.fg, 0.65, Align::Centre);
+    }
+    g.text("Click to copy again", Font::Small, Rect::new(x + w - 200.0, r.y + 16.0, 200.0, 22.0), v.pal.fg, 0.5, Align::Right);
+    g.clip_rect(port, |g| {
+        for (i, c) in list.iter().enumerate() {
+            let b = Rect::new(x - 8.0, port.y - v.scroll + i as f32 * CLIP_H + 1.0, w + 16.0, CLIP_H - 2.0);
+            if b.y + b.h <= port.y || b.y >= port.y + port.h {
+                continue;
+            }
+            let cross = Rect::new(b.x + b.w - 38.0, b.y + 8.0, 28.0, 28.0);
+            let over = hot(v, b) && v.pointer.is_some_and(|p| port.has(p));
+            if over {
+                g.fill(b, 14.0, v.pal.fg, 0.08);
+            }
+            let (sx, cy) = (x + 17.0, b.centre().1);
+            let sign = Rect::new(sx - 17.0, cy - 15.0, 34.0, 30.0);
+            match &c.what {
+                What::Picture { small, .. } => g.image(small, sign, 7.0),
+                What::Text(_) => {
+                    let (fg, k) = (v.pal.fg, c.what.kind());
+                    if let Kind::Colour(r, gr, b) = k {
+                        g.fill(sign, 7.0, Rgb(r as f32 / 255.0, gr as f32 / 255.0, b as f32 / 255.0), 1.0);
+                        g.frame_line(sign, 7.0, 1.0, fg, 0.25);
+                    } else {
+                        g.fill(sign, 7.0, fg, 0.07);
+                    }
+                    match k {
+                        // Two links of a chain.
+                        Kind::Link => {
+                            g.frame_line(Rect::new(sx - 8.0, cy - 3.2, 9.6, 6.4), 3.2, 1.5, v.pal.accent, 0.95);
+                            g.frame_line(Rect::new(sx - 1.6, cy - 3.2, 9.6, 6.4), 3.2, 1.5, v.pal.accent, 0.95);
+                        }
+                        Kind::Mail => {
+                            g.frame_line(Rect::new(sx - 7.5, cy - 5.5, 15.0, 11.0), 2.4, 1.5, v.pal.accent, 0.95);
+                            g.line(&[(sx - 6.4, cy - 3.8), (sx, cy + 1.2), (sx + 6.4, cy - 3.8)], 1.4, v.pal.accent, 0.95);
+                        }
+                        Kind::Text => for (dy, l) in [(-4.5, 7.0), (0.0, 7.0), (4.5, 3.0)] {
+                            g.line(&[(sx - 7.0, cy + dy), (sx + l, cy + dy)], 1.6, fg, 0.7);
+                        },
+                        _ => {}
+                    }
+                }
+            }
+            let t = Rect::new(x + 46.0, cy - 17.0, w - 46.0 - 34.0, 18.0);
+            g.text(&c.what.line(), Font::Pill, t, v.pal.fg, 0.95, Align::Left);
+            g.text(&format!("{} · {}", c.what.about(), age(v.unix - c.at)), Font::Small, Rect { y: cy + 1.0, h: 16.0, ..t }, v.pal.fg, 0.55, Align::Left);
+            if over {
+                let m = cross.centre();
+                if hot(v, cross) {
+                    g.dot(m.0, m.1, 12.0, v.pal.fg, 0.14);
+                }
+                for s in [-1.0, 1.0] {
+                    g.line(&[(m.0 - 3.8, m.1 - 3.8 * s), (m.0 + 3.8, m.1 + 3.8 * s)], 1.6, v.pal.fg, 0.8);
+                }
+            }
+            hits.extend(in_view(vec![Hit { r: b, act: Act::Clip(c.id), swipe: None }, Hit { r: cross, act: Act::DropClip(c.id), swipe: None }], port));
+        }
+    });
+    scrollbar(g, v, port, full);
+    let y = port.y + port.h + 8.0;
+    g.text("Kept until FlowIsland closes", Font::Small, Rect::new(x, y, 220.0, 28.0), v.pal.fg, 0.5, Align::Left);
+    let b = Rect::new(x + w - 60.0, y, 60.0, 28.0);
+    g.text("Clear", Font::Small, b, if hot(v, b) { v.pal.fg } else { v.pal.accent }, 1.0, Align::Right);
+    hits.push(Hit { r: b, act: Act::ClearClips, swipe: None });
 }
 
 fn arrow(g: &mut Gfx, v: &View, r: Rect, way: f32, act: Act, hits: &mut Vec<Hit>) {

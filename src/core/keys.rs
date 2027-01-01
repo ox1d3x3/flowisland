@@ -11,10 +11,11 @@ pub enum Hotkey {
     Output,
     Profile,
     Quiet,
+    Clipboard,
 }
 
 impl Hotkey {
-    pub const ALL: [Hotkey; 7] = [Hotkey::Island, Hotkey::Open, Hotkey::Dismiss, Hotkey::Mic, Hotkey::Output, Hotkey::Profile, Hotkey::Quiet];
+    pub const ALL: [Hotkey; 8] = [Hotkey::Island, Hotkey::Open, Hotkey::Dismiss, Hotkey::Mic, Hotkey::Output, Hotkey::Profile, Hotkey::Quiet, Hotkey::Clipboard];
     pub fn name(self) -> &'static str {
         match self {
             Hotkey::Island => "Open or close the island",
@@ -24,6 +25,7 @@ impl Hotkey {
             Hotkey::Output => "Next sound output",
             Hotkey::Profile => "Next sound profile",
             Hotkey::Quiet => "Quiet now",
+            Hotkey::Clipboard => "Show what was copied",
         }
     }
 }
@@ -84,16 +86,35 @@ fn key_name(k: u16) -> Option<String> {
 pub struct Keys {
     pub on: bool,
     pub map: BTreeMap<Hotkey, Combo>,
+    /// How many there were when this was saved, as one that is missing may just be newer.
+    #[serde(default = "before")]
+    known: usize,
 }
+
+fn before() -> usize {
+    7
+}
+
+const USUAL: &[u8; 8] = b"INDMOPQC";
 
 impl Default for Keys {
     fn default() -> Self {
-        let k = b"INDMOPQ";
-        Self { on: false, map: Hotkey::ALL.into_iter().zip(k).map(|(h, k)| (h, Combo::usual(*k))).collect() }
+        Self { on: false, known: Hotkey::ALL.len(), map: Hotkey::ALL.into_iter().zip(USUAL).map(|(h, k)| (h, Combo::usual(*k))).collect() }
     }
 }
 
 impl Keys {
+    /// Gives those that came with a newer version their usual keys, where these are free.
+    pub fn grow(&mut self) {
+        for (h, k) in Hotkey::ALL.into_iter().zip(USUAL).skip(self.known) {
+            let c = Combo::usual(*k);
+            if self.map.values().all(|x| *x != c) {
+                self.map.entry(h).or_insert(c);
+            }
+        }
+        self.known = Hotkey::ALL.len();
+    }
+
     /// One combination does one thing: whatever had it before loses it.
     pub fn set(&mut self, h: Hotkey, c: Option<Combo>) {
         match c {
@@ -113,16 +134,20 @@ mod tests {
     #[test]
     fn combinations() {
         let mut k = Keys::default();
-        assert!(k.map.len() == 7 && k.map.values().all(Combo::fits) && !k.on);
+        assert!(k.map.len() == 8 && k.map.values().all(Combo::fits) && !k.on);
         let c = k.map[&Hotkey::Mic];
         assert_eq!(c.to_string(), "Ctrl + Alt + M");
         k.set(Hotkey::Island, Some(c));
         assert!(k.map[&Hotkey::Island] == c && !k.map.contains_key(&Hotkey::Mic));
         k.set(Hotkey::Island, None);
-        assert_eq!(k.map.len(), 5);
+        assert_eq!(k.map.len(), 6);
         let bare = |key| Combo { ctrl: false, alt: false, shift: true, win: false, key };
         assert!(!bare(0x41).fits() && !bare(0x70).fits() && bare(0x7C).fits() && !Combo::usual(0x0D).fits());
         let s = serde_json::to_string(&k).unwrap();
         assert_eq!(serde_json::from_str::<Keys>(&s).unwrap(), k);
+        // From a version that had seven, with one of them taken away.
+        let mut k: Keys = serde_json::from_str(r#"{"on":true,"map":{"Mic":{"ctrl":true,"alt":true,"shift":false,"win":false,"key":77}}}"#).unwrap();
+        k.grow();
+        assert_eq!(k.map.keys().copied().collect::<Vec<_>>(), [Hotkey::Mic, Hotkey::Clipboard]);
     }
 }
