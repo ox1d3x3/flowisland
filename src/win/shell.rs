@@ -28,22 +28,8 @@ pub fn log(s: &str) {
     }
 }
 
-/// Started again after a crash.
+/// Started while the copy before it is still on its way out.
 pub const AGAIN: &str = "--again";
-
-/// Writes down what went wrong and starts anew, unless it went wrong right after the start.
-pub fn crashed(what: &str) {
-    log(&format!("crash: {what}"));
-    super::keep::finish(); // The last lines of the detailed log matter most.
-    // Once more at the start, without the way the island comes in. Not after an update: the version
-    // before looks on, and comes back if this one doesn't stay.
-    let second = std::env::args().any(|a| a == AGAIN || a == "--updated");
-    if super::now() > 60.0 || !second {
-        if let Ok(p) = std::env::current_exe() {
-            let _ = std::process::Command::new(p).arg(AGAIN).spawn();
-        }
-    }
-}
 
 /// Memory in MB and handles this program has.
 pub fn holds() -> (usize, u32) {

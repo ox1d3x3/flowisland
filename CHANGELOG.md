@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.22.0
+
+### Changed
+- **Less work while nothing happens.** The island was drawn again every second although nothing had changed, and looked for devices and notifications just as often with the display off.
+- The log says how often Windows really shows a new picture, to find out why movement is uneven on some days.
+
+### Fixed
+- **The island comes back after any crash**, also one inside a driver, and the log says where it was. If it keeps crashing, it stops after three times in ten minutes.
+- **A new version that crashes in its first two minutes gives way to the one before.** Until now that worked for ten seconds only.
+- **Calling off a shutdown closed the island.**
+- After a reset of the graphics driver the island could go on without the graphics card, and slower, until it was started again. It now goes back to the card by itself.
+- At high refresh rates a short delay could cost a picture more than it had to.
+- The last minutes of the battery history are kept when Windows shuts down.
+
 ## 1.21.0
 
 ### Added

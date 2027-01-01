@@ -7,6 +7,7 @@ mod devices;
 mod downloads;
 mod gfx;
 mod gear;
+mod guard;
 mod headset;
 mod hid;
 mod install;
@@ -34,7 +35,8 @@ mod view;
 mod watch;
 mod weather;
 
-pub use shell::{crashed, log};
+pub use guard::crashed;
+pub use shell::log;
 
 use crate::core::audio::{Audio, Level};
 use crate::core::device::Device;
@@ -91,6 +93,8 @@ pub enum Msg {
     Headset(String, Status),
     /// What was typed in, or none.
     Typed(Ask, Option<String>),
+    /// The graphics card answers again.
+    Card,
     /// Installing ended, or what went wrong.
     Installed(std::result::Result<(), install::Trouble>),
     /// The report for sending is written.
@@ -123,6 +127,7 @@ impl Msg {
             Msg::Headset(..) => "headset",
             Msg::Typed(..) => "typed",
             Msg::Installed(_) => "installed",
+            Msg::Card => "graphics card",
             Msg::Reported => "report written",
             Msg::Update { .. } => "update",
         }

@@ -31,6 +31,8 @@ thread_local! {
     /// milliseconds and megabytes, and the island would stand still for it.
     /// Never given back: at the end of the program Windows' libraries are gone before this would be.
     static CARD: RefCell<ManuallyDrop<Option<(ID3D11Device, IDXGIDevice, ID2D1Device)>>> = const { RefCell::new(ManuallyDrop::new(None)) };
+    /// The card did not answer, so the processor does its work.
+    static SOFT: Cell<bool> = const { Cell::new(false) };
     static FACTORY: RefCell<ManuallyDrop<Option<ID2D1Factory1>>> = const { RefCell::new(ManuallyDrop::new(None)) };
 }
 
@@ -42,6 +44,22 @@ pub fn factory() -> Result<ID2D1Factory1> {
     })
 }
 
+unsafe fn make(kind: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
+    let mut d = None;
+    D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d), None, None)?;
+    d.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))
+}
+
+/// Whether the processor draws in place of the graphics card.
+pub fn soft() -> bool {
+    SOFT.get()
+}
+
+/// Whether the graphics card answers. Takes its time, so not for the thread that draws.
+pub fn card_answers() -> bool {
+    unsafe { make(D3D_DRIVER_TYPE_HARDWARE).is_ok() }
+}
+
 /// `fresh` after something went wrong with the one before.
 fn card(fresh: bool) -> Result<(IDXGIDevice, ID2D1Device)> {
     CARD.with_borrow_mut(|c| unsafe {
@@ -50,12 +68,12 @@ fn card(fresh: bool) -> Result<(IDXGIDevice, ID2D1Device)> {
                 return Ok((dxgi.clone(), d2d.clone()));
             }
         }
-        let make = |kind: D3D_DRIVER_TYPE| {
-            let mut d = None;
-            D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d), None, None)?;
-            d.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))
-        };
-        let d3d: ID3D11Device = make(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| make(D3D_DRIVER_TYPE_WARP))?;
+        let hard = make(D3D_DRIVER_TYPE_HARDWARE);
+        SOFT.set(hard.is_err());
+        let d3d = hard.or_else(|e| {
+            super::log(&format!("the graphics card does not answer, drawing without it for now: {e}"));
+            make(D3D_DRIVER_TYPE_WARP)
+        })?;
         let dxgi: IDXGIDevice = d3d.cast()?;
         let d2d = factory()?.CreateDevice(&dxgi)?;
         **c = Some((d3d, dxgi.clone(), d2d.clone()));

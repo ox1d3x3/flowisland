@@ -69,6 +69,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'the pop-ups of Windows do not go and come back' }
           python tools/startup.py target/release/FlowIsland.exe
           if ($LASTEXITCODE) { throw 'starting with Windows does not work' }
+          python tools/guard.py target/release/FlowIsland.exe
+          if ($LASTEXITCODE) { throw 'it does not come back after a fault, or closes when it should not' }
           python tools/items.py target/release/FlowIsland.exe shots
           if ($LASTEXITCODE) { throw 'the list of things on the island does not work' }
           python tools/sensors.py target/release/FlowIsland.exe shots
