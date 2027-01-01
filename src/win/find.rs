@@ -257,8 +257,16 @@ unsafe fn call(o: &IDispatch, name: PCWSTR, how: DISPATCH_FLAGS, mut args: Vec<V
         (p.rgdispidNamedArgs, p.cNamedArgs) = (&mut put, 1);
     }
     let mut out = VARIANT::default();
-    o.Invoke(id, &GUID::zeroed(), 0x400, how, &p, Some(&mut out), None, None)?;
-    Ok(out)
+    let mut why = EXCEPINFO::default();
+    let r = o.Invoke(id, &GUID::zeroed(), 0x400, how, &p, Some(&mut out), Some(&mut why), None);
+    // The reason it gives says more than the bare number.
+    let s = std::mem::ManuallyDrop::take(&mut why.bstrDescription);
+    std::mem::ManuallyDrop::drop(&mut why.bstrSource);
+    std::mem::ManuallyDrop::drop(&mut why.bstrHelpFile);
+    if r.is_err() && why.scode != 0 {
+        return Err(windows::core::Error::new(windows::core::HRESULT(why.scode), s.display().to_string().trim()));
+    }
+    r.map(|_| out)
 }
 
 const APP_ID: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3), pid: 5 };

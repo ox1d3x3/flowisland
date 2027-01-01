@@ -22,6 +22,17 @@ file.write_text("x")
 link = pathlib.Path(os.environ["APPDATA"], "Microsoft/Windows/Start Menu/Programs/Zebra crossing.lnk")
 link.parent.mkdir(parents=True, exist_ok=True)
 subprocess.run(["powershell", "-NoProfile", "-Command", f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{link}'); $s.TargetPath = \"$env:windir\\System32\\cmd.exe\"; $s.Arguments = '/c echo here> \"{done}\"'; $s.Save()"], check=True)
+# Windows' index of files is off on some machines. Where it can be had, it has to be used.
+index = subprocess.run(["powershell", "-NoProfile", "-Command", """
+Set-Service WSearch -StartupType Manual; Start-Service WSearch; "service: $((Get-Service WSearch).Status)"
+$c = New-Object -ComObject ADODB.Connection
+for ($i = 0; $i -lt 30; $i++) { try {
+  if ($c.State -eq 0) { $c.Open("Provider=Search.CollatorDSO;Extended Properties='Application=Windows';") }
+  $r = $c.Execute("SELECT System.ItemUrl FROM SystemIndex WHERE scope='file:' AND CONTAINS(System.FileName, '`"quokka*`"')")
+  if (-not $r.EOF) { "indexed: " + $r.Fields.Item(0).Value; break } } catch { $last = "$_" }
+  Start-Sleep 1 }
+$last"""], capture_output=True, text=True)
+print(index.stdout.strip(), index.stderr.strip()[:400], flush=True)
 w, h = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
 bad = []
 def check(what, ok):
@@ -129,6 +140,7 @@ used = json.loads(settings.read_text()).get("used")
 check(f"the app is counted once: {used}", used and list(used.values()) == [1])
 words = trace.read_text(errors="replace") + (data / "log.txt").read_text(errors="replace")
 check("nothing typed is in a log", not any(s in words.lower() for s in ("zebra", "quokka", "quince")) and "12*12" not in words)
+if "indexed:" in index.stdout: check("files come from Windows' index", "no index of files" not in words and "looked through" not in words)
 print(*[l for l in words.splitlines() if any(s in l for s in (" apps in ", " files in ", "index of files", "slow:", "stuck:"))], sep="\n")
 for f in (settings, trace, link, done, file): f.unlink(missing_ok=True)
 sys.exit(len(bad))
