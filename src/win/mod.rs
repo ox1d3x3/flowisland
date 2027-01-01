@@ -9,6 +9,7 @@ mod gfx;
 mod gear;
 mod headset;
 mod hid;
+mod install;
 mod installs;
 mod keep;
 mod listen;

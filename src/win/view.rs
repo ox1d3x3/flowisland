@@ -84,6 +84,8 @@ pub enum Act {
     FixAccess,
     /// Turns Windows' own pop-ups off.
     SetUp,
+    Install,
+    NoInstall,
     /// A file on the shelf: a click opens it, and it can be dragged away.
     File(String),
     /// Drags everything on the shelf away.
@@ -1058,14 +1060,19 @@ fn welcome(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     let r = v.r;
     let w = r.w - 2.0 * PAD - 8.0;
     let x = r.x + PAD + 4.0;
-    g.text("Let the island replace Windows pop-ups", Font::Title, Rect::new(x, r.y + 16.0, w, 20.0), v.pal.fg, 1.0, Align::Left);
+    let (title, about, yes, no) = if v.st.offer {
+        ("Install FlowIsland on this PC?", "It gets a place of its own, an entry in Start and in Windows' list of apps, and starts with Windows. No administrator needed.", ("Install", Act::Install), Act::NoInstall)
+    } else {
+        ("Let the island replace Windows pop-ups", "One press turns on Do not disturb in Windows. Its pop-ups stop, and notifications still arrive here and in Notification Center.", ("Set it up", Act::SetUp), Act::WelcomeDone)
+    };
+    g.text(title, Font::Title, Rect::new(x, r.y + 16.0, w, 20.0), v.pal.fg, 1.0, Align::Left);
     g.text_lines(
-        "One press turns on Do not disturb in Windows. Its pop-ups stop, and notifications still arrive here and in Notification Center.",
+        about,
         Font::Body, Rect::new(x, r.y + 41.0, w, 54.0), v.pal.fg, 0.7, Align::Left, true,
     );
     let y = r.y + r.h - 46.0;
-    button(g, v, Rect::new(x, y, 110.0, 32.0), "Set it up", true, Act::SetUp, hits);
-    button(g, v, Rect::new(x + 120.0, y, 84.0, 32.0), "Not now", false, Act::WelcomeDone, hits);
+    button(g, v, Rect::new(x, y, 110.0, 32.0), yes.0, true, yes.1, hits);
+    button(g, v, Rect::new(x + 120.0, y, 84.0, 32.0), "Not now", false, no, hits);
 }
 
 fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {

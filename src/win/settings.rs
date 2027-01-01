@@ -176,6 +176,9 @@ pub enum Do {
     Report,
     Folder,
     Update,
+    /// Puts FlowIsland among the installed apps, or takes it away.
+    Install,
+    Remove,
     Link(&'static str),
     Close,
 }
@@ -348,6 +351,7 @@ struct State {
     /// The next click on Reset means it.
     armed: bool,
     startup: bool,
+    installed: bool,
     displays: Vec<Display>,
     /// Sample music and sound for the preview.
     demo: Island,
@@ -418,7 +422,7 @@ impl Panel {
     fn with(hwnd: HWND, g: Gfx, demo: Island, startup: bool, displays: Vec<Display>) -> Self {
         let s = State {
             tab: Tab::Themes, scroll: Spring::new(0.0, 0.25, 0.0), full: (0.0, 0.0), enter: Spring::new(0.0, 0.32, 0.0), hits: vec![], pointer: None, press: None,
-            moving: HashMap::new(), lines: HashMap::new(), list: (0.0, vec![]), mark: Spring::new(0.0, 0.3, 0.2), part: Part::Accent, hsv: [0.0; 3], typed: None, recording: None, note: String::new(), armed: false, startup, displays, demo,
+            moving: HashMap::new(), lines: HashMap::new(), list: (0.0, vec![]), mark: Spring::new(0.0, 0.3, 0.2), part: Part::Accent, hsv: [0.0; 3], typed: None, recording: None, note: String::new(), armed: false, startup, installed: super::install::here(), displays, demo,
         };
         Self { hwnd, g, s, caption: u32::MAX, dirty: true, moving: false }
     }
@@ -1128,6 +1132,12 @@ impl Pen<'_> {
                     row(s, "", Ctl::Buttons(vec![b])),
                     row("Install updates automatically", "While you are not using the island", flag(c.auto_update, Flag::AutoUpdate)),
                 ]);
+                self.head(y, "On this PC");
+                self.card(y, vec![if self.s.installed {
+                    row("FlowIsland is installed", "You find it in Start and in Windows' list of apps", Ctl::Buttons(vec![("Remove…".into(), Do::Remove)]))
+                } else {
+                    row("Install FlowIsland", "With an entry in Start and in Windows' list of apps. Needs no administrator", Ctl::Buttons(vec![("Install".into(), Do::Install)]))
+                }]);
                 self.head(y, "About");
                 self.card(y, vec![
                     row("What's new", "", Ctl::Buttons(vec![("Open".into(), Do::Link(NEWS))])),

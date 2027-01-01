@@ -1,6 +1,7 @@
 //! The window, input, timing and settings menu. Runs on one thread.
 use super::gfx::{Gfx, Rect};
 use super::settings::{Do, Flag, Info, Panel, Tab};
+use super::install;
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
 use super::{ask, audio, clock, devices, downloads, film, gear, headset, installs, keep, media, notify, now, pages, quiet, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
 use crate::core::audio::{Audio, Channel, Level, Profile, MAX_PROFILES};
@@ -157,6 +158,8 @@ enum Leave {
     /// The user quit: change the program but don't start it.
     Install,
     Restart,
+    /// Goes on as the copy that was just installed.
+    Move,
 }
 
 struct Press {
@@ -1148,7 +1151,7 @@ impl App {
         trace::note(|| format!("does {}", trace::kind(&a)));
         match a {
             Act::Toggle => {
-                if self.st.welcome {
+                if self.st.greeting() {
                     return;
                 }
                 self.st.expanded = !self.st.expanded;
@@ -1287,6 +1290,10 @@ impl App {
                     if name.is_empty() { shell::open(d.to_string_lossy().into_owned()) } else { shell::reveal(d.join(name)) }
                 }
             }
+            Act::Install => self.install(),
+            Act::NoInstall => {
+                (self.st.offer, self.cfg.offered, self.save) = (false, true, true);
+            }
             Act::SetUp => {
                 self.popups(true);
                 self.act(Act::WelcomeDone);
@@ -1345,7 +1352,7 @@ impl App {
     }
 
     fn open(&mut self, p: Page) {
-        self.st.expanded = !self.st.welcome;
+        self.st.expanded = !self.st.greeting();
         self.st.close_volume();
         self.go(p);
         self.left_at = now();
@@ -1465,6 +1472,20 @@ impl App {
             return;
         }
         keep::write(self.path.with_file_name("batteries.json"), self.st.history.text());
+    }
+
+    fn install(&mut self) {
+        if self.demo {
+            return self.say("Not in the demo");
+        }
+        (self.st.offer, self.cfg.offered, self.save) = (false, true, true);
+        match install::install() {
+            Ok(_) => self.quit(Leave::Move),
+            Err(e) => {
+                shell::log(&format!("install: {e}"));
+                self.say("It could not be installed. The log says why");
+            }
+        }
     }
 
     fn quit(&mut self, how: Leave) {
@@ -2202,6 +2223,8 @@ impl App {
                 }
             }
             Do::Update => return self.quit(Leave::Restart),
+            Do::Install => return self.install(),
+            Do::Remove if !self.demo => return install::ask_to_remove(),
             Do::Link(u) => shell::open(u.into()),
             Do::Close => {
                 watch::at(watch::CLOSE);
@@ -2519,11 +2542,23 @@ pub fn run() -> Result<()> {
         // Asked by the version before this one: does this start, and is it the right one?
         std::process::exit((args.get(i + 1).map(String::as_str) != Some(update::VERSION)) as i32);
     }
+    install::name_itself();
+    if args.iter().any(|a| a == install::REMOVE) {
+        std::process::exit(install::remove(&args));
+    }
+    if args.iter().any(|a| a == "--install") {
+        // For scripts: no questions, and nothing is started.
+        let r = install::install();
+        if let Err(e) = &r {
+            shell::log(&format!("install: {e}"));
+        }
+        std::process::exit(r.is_err() as i32);
+    }
     // One copy at a time.
     let again = args.iter().any(|a| a == shell::AGAIN);
     let mut tries = if again { 50 } else { 1 };
     let lock = loop {
-        let lock = unsafe { CreateMutexW(None, false, w!("FlowIsland.single"))? };
+        let lock = unsafe { CreateMutexW(None, false, install::LOCK)? };
         if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
             break lock;
         }
@@ -2549,6 +2584,10 @@ pub fn run() -> Result<()> {
     }
     let (tx, rx) = channel();
     let mut app = App::new(hwnd, g, rx, cfg, path, demo)?;
+    // Not while it only runs for a test.
+    let test = args.iter().any(|a| a == "--seconds") && !args.iter().any(|a| a == "--offer");
+    app.st.offer = !demo && !test && !app.cfg.offered && !install::here();
+    install::refresh();
     let ui = Ui { tx, hwnd: hwnd.0 as isize };
     app.ui = Some(ui.clone());
     app.bind_keys();
@@ -2616,7 +2655,17 @@ pub fn run() -> Result<()> {
         app.keep_history();
     }
     keep::finish();
-    if let (true, Some(UpdateNews::Ready(v))) = (app.leave != Leave::Nothing, app.update.clone()) {
+    if app.leave == Leave::Move {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            let _ = CloseHandle(lock); // Lets the installed copy start.
+        }
+        let started = install::program().is_some_and(|p| std::process::Command::new(p).arg(shell::AGAIN).spawn().is_ok());
+        if !started {
+            shell::log("install: the installed program does not start");
+            update::restart(false);
+        }
+    } else if let (true, Some(UpdateNews::Ready(v))) = (app.leave != Leave::Nothing, app.update.clone()) {
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
             let _ = CloseHandle(lock); // Lets the next copy start.
@@ -2865,6 +2914,7 @@ fn report_text(cfg: &Config) -> String {
         None => "  music bars: only the loudness is known\n".into(),
     };
     s += &format!("Do not disturb\n  {}\n", quiet::probe());
+    s += &format!("Installed\n  {}\n", install::probe());
     s += &format!("Updates\n  {}\n", update::probe());
     if cfg.weather() {
         s += &format!("Weather service {}\n", weather::check());
@@ -3031,6 +3081,9 @@ fn snapshot(dir: &str) -> Result<()> {
     app.cfg.notch = false;
     app.st.welcome = true;
     shot(&mut app, "03-welcome");
+    app.st.offer = true;
+    shot(&mut app, "031-install");
+    app.st.offer = false;
     app.st.welcome = false;
     app.st.sync(samples(), &app.cfg, now());
     shot(&mut app, "04-peek-code");

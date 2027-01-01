@@ -162,10 +162,24 @@ pub fn set_startup(on: bool) {
         if !on {
             let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME);
         } else if let Ok(p) = std::env::current_exe() {
-            let u: Vec<u16> = format!("\"{}\"", p.display()).encode_utf16().chain([0]).collect();
-            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ.0, Some(u.as_ptr() as _), (u.len() * 2) as u32);
+            start_with_windows(&p);
         }
     }
+}
+
+pub fn start_with_windows(p: &std::path::Path) {
+    let u: Vec<u16> = format!("\"{}\"", p.display()).encode_utf16().chain([0]).collect();
+    unsafe {
+        let _ = RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ.0, Some(u.as_ptr() as _), (u.len() * 2) as u32);
+    }
+}
+
+/// The program Windows starts.
+pub fn startup_target() -> Option<String> {
+    let mut b = [0u16; 1024];
+    let mut n = std::mem::size_of_val(&b) as u32;
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, NAME, RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as _), Some(&mut n)).ok().ok()? };
+    Some(String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1)]).trim_matches('"').to_string())
 }
 
 pub fn tray(hwnd: HWND, msg: u32, add: bool) {

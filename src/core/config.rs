@@ -138,6 +138,8 @@ pub struct Config {
     /// How visible it stays when dimmed, in percent.
     pub idle_light: u32,
     pub welcomed: bool,
+    /// Whether to install was asked.
+    pub offered: bool,
     pub habits: Habits,
     /// Rules for apps, and the apps that can be given one.
     #[serde(deserialize_with = "or_usual")]
@@ -256,6 +258,7 @@ impl Default for Config {
             idle_after: 20,
             idle_light: 42,
             welcomed: false,
+            offered: false,
             habits: Habits::default(),
             apps: Apps::default(),
             quiet: Quiet::default(),
@@ -342,6 +345,7 @@ impl Config {
             failed_update: std::mem::take(&mut self.failed_update),
             place: self.place.take(),
             welcomed: self.welcomed,
+            offered: self.offered,
             ..Self::default()
         };
     }
