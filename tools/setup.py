@@ -21,9 +21,10 @@ def click(x, y):
     for d in (3, 1, 0): u.SetCursorPos(int(x) - d, int(y)); time.sleep(0.1)
     u.mouse_event(2, 0, 0, 0, 0); time.sleep(0.05); u.mouse_event(4, 0, 0, 0, 0); time.sleep(1.5)
 def becomes(want):
-    """Windows follows about half a second later."""
-    end = time.time() + 5
-    while now() != want and time.time() < end: time.sleep(0.1)
+    """Windows follows about half a second later, and the first time on a fresh machine much later."""
+    begin = time.time()
+    while now() != want and time.time() < begin + 15: time.sleep(0.1)
+    print(f"     {now()} after {time.time() - begin:.1f} s", flush=True)
     time.sleep(0.5); return now() == want
 bad = []
 def check(what, ok):
@@ -39,6 +40,7 @@ k = u.GetDpiForWindow(u.FindWindowW("FlowIslandWindow", None)) / 96
 click(u.GetSystemMetrics(0) / 2 - 125 * k, 136 * k)
 check(f"one press on the first card stops Windows' pop-ups: {now()}", becomes(1))
 p.wait(30)
+print(*(data / "log.txt").read_text(errors="replace").splitlines()[-6:], sep="\n")
 s = json.loads(file.read_text())
 check(f"it remembers what was there: {s.get('popups_before')}", bool(s.get("popups_before")) and s.get("welcomed"))
 next(i for i in s["items"] if i["what"] == "Weather")["when"] = "Off"; file.write_text(json.dumps(s))
