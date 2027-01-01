@@ -25,6 +25,14 @@ def tell(name, im):
     b = io.BytesIO(); im.save(b, "PNG")
     print(f"picture {name}: data:image/png;base64," + base64.b64encode(b.getvalue()).decode(), flush=True)
 def box(im): return ImageChops.difference(bare, im).getbbox() or (0, 0, 0, 0)
+def closed():
+    """The island once the demo's notices about its devices are over."""
+    time.sleep(4)
+    end = time.time() + 14
+    while time.time() < end:
+        a = box(look()); time.sleep(0.4); b = box(look())
+        if 30 < a[3] < 48 and 30 < b[3] < 48: return b
+    return box(look())
 
 # The song of the demo stands at 1:14 when it starts.
 LINES = [(60 + 3 * i, f"Made up line {i} of a made-up song") for i in range(50)]
@@ -44,15 +52,15 @@ def start(seconds): return subprocess.Popen([sys.argv[1], "--demo", "--calm", "-
 rest(); time.sleep(1)
 bare = look()
 choose("Off")
-p = start(6); time.sleep(4)
-off = box(look())
+p = start(16)
+off = closed()
 p.wait(40)
 check(f"switched off, nothing is asked for: {asked}", not asked)
 
 choose("Island")
 trace.unlink(missing_ok=True)
-p = start(24); time.sleep(6)
-on = box(look())
+p = start(32)
+on = closed()
 check(f"the island makes room for the words: {off[2] - off[0]} and {on[2] - on[0]} wide", on[2] - on[0] > off[2] - off[0] + 20)
 tell("closed", look().crop((0, 0, 440, 60)))
 # Only the words, without the bars.
@@ -72,7 +80,7 @@ check("the log counts the lines", "lyrics: 50 lines with times" in words)
 check("but has neither words nor title", "Made up" not in words and "Night Drive" not in words)
 
 # The page, by the button beside the title.
-p = start(20); time.sleep(5)
+p = start(26); closed()
 u.SetCursorPos(w // 2, 24); time.sleep(1.5)
 home = look(); tell("home", home.resize((220, 310)))
 d = box(home)[3]
