@@ -41,7 +41,7 @@ for n in (5, 10, 10):
 bad = 0
 for i in range(30):
     menu()
-    key(0x28); key(0x0D); time.sleep(0.4)
+    key(0x26); key(0x26); key(0x26); key(0x0D); time.sleep(0.4)  # Third from below.
     h = u.FindWindowW("FlowIslandSettings", None)
     if not h: bad += 1
     else: u.PostMessageW(wintypes.HANDLE(h), 0x10, 0, 0)

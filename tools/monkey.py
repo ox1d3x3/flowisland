@@ -1,6 +1,7 @@
 """Clicks and drags all over the settings window of a running island (with --demo --calm --settings), and checks
 that it always answers: python monkey.py SEED SECONDS"""
 import ctypes, random, sys, time
+from tabs import TABS
 from ctypes import wintypes
 u = ctypes.windll.user32
 u.SetProcessDPIAware()
@@ -31,7 +32,7 @@ while time.time() < end:
         print("window closed after", what[-3:]); break
     a = random.random()
     if a < 0.14:
-        x, y = 90, 80 + 40 * random.randint(1, 11); go(x, y, 0.05); down(); up(); what.append(("tab", y))
+        x, y = 90, random.choice(list(TABS.values())[1:]); go(x, y, 0.05); down(); up(); what.append(("tab", y))
     elif a < 0.3:
         x, y = random.randint(230, 850), random.randint(150, 600); go(x, y, 0.05); down()
         s = random.choice([-3, 3])

@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.20.0
+
+### Added
+- **The island greets you.** A minute after it starts: good morning, afternoon or evening with your name, and a short look at the weather, each with a sign that moves. Then it goes back to normal.
+  - About every ten minutes it shows one thing that is new: rain on its way, a low battery, a change in the weather, tomorrow's forecast, or notifications that wait. Without news it stays as it is.
+  - The greeting comes back with the next part of the day, and after you were away for half an hour.
+  - Never over music, downloads, notifications, full screen or quiet hours, and not while an app uses the microphone or you are away.
+  - Under **Settings › Island** you switch it off, choose how often, and say what to call you.
+
+### Changed
+- **A new menu for the taskbar icon**, in the island's own look: four switches on top, then the pages, then the program itself. It stays open while you change several things, and works with the arrow keys.
+- The settings' pages are in groups. Devices is now called Batteries.
+- The weather page follows your clock: 3 PM or 15:00.
+
+### Fixed
+- **A quick click on the island could get lost**, mostly the one on Settings.
+- **Start with Windows did nothing after the program was moved.** Windows kept starting the copy in the old folder, or nothing if it was gone, while the switch showed on. The entry now follows the program. The switch also shows when it was turned off in Task Manager, and says so if Windows leaves the program out because its file is set to always run as administrator.
+
 ## 1.19.0
 
 ### Added

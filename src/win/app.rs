@@ -2,6 +2,7 @@
 use super::gfx::{Gfx, Rect};
 use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::install;
+use super::menu::{self, item, Entry, Menu, Sign as Sgn};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
 use super::{ask, audio, clock, devices, downloads, film, gear, headset, installs, keep, media, notify, now, pages, quiet, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
 use crate::core::audio::{Audio, Channel, Level, Profile, KINDS, MAX_PROFILES};
@@ -10,6 +11,7 @@ use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
 use crate::core::device::{Class, Device, Event, Link};
 use crate::core::progress::{End, Job, Source as From};
 use crate::core::history::History;
+use crate::core::greet::{Brief, Facts, Greeter, Line, Part, Sign};
 use crate::core::headset::{Brand, Choice, Power, Powers, State, Status, Switch, Topic};
 use crate::core::items::{Set, Thing, When};
 use crate::core::keys::{Combo, Hotkey};
@@ -28,7 +30,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use windows::core::{w, Result, HSTRING, PCWSTR};
+use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -76,6 +78,8 @@ pub enum Ev {
     Hardware,
     Woke,
     Panel(settings::Ev),
+    /// In the menu that is this window.
+    Offer(isize, menu::Ev),
     /// A keyboard shortcut, by its place in `Hotkey::ALL`.
     Hotkey(usize),
 }
@@ -90,6 +94,7 @@ impl Ev {
             Ev::Wake => "news",
             Ev::Display | Ev::Lit(_) | Ev::Taskbar | Ev::Colour | Ev::Hardware | Ev::Woke => "a change of Windows",
             Ev::Panel(_) => "the settings window",
+            Ev::Offer(..) => "the menu",
             Ev::Hotkey(_) => "a shortcut",
         }
     }
@@ -202,7 +207,9 @@ struct App {
     keys: BTreeMap<Hotkey, Combo>,
     taken: BTreeSet<Hotkey>,
     /// The menu is open, with these things on it.
-    menu: Option<Offer>,
+    menu: Option<(Box<Menu>, Offer)>,
+    /// When a click elsewhere closed it.
+    menu_gone: f64,
     notify: Option<Sender<notify::Cmd>>,
     media: Option<Sender<media::Cmd>>,
     audio: Option<Sender<audio::Cmd>>,
@@ -305,6 +312,11 @@ struct App {
     shown: bool,
     /// The display is on. While it is off nobody sees a movement.
     lit: bool,
+    /// Since when the mouse is tied to one of our windows with no button down.
+    held: Option<f64>,
+    greeter: Greeter,
+    /// What Windows calls the user.
+    user: String,
     /// When the detailed log last said how things stand.
     told: f64,
     dirty: bool,
@@ -450,7 +462,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, update: None, check: settings::Check::Not, coming: None, even: (0, 0), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, menu_gone: -1.0, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, update: None, check: settings::Check::Not, coming: None, even: (0, 0), held: None, greeter: Greeter::default(), user: shell::user(), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), pod: Spring::new(0.0, 0.8, 0.3), pod_w: Spring::new(34.0, 0.4, 0.1), hangs: true, aside: false, sample: None, installs: None, covers: None, covers_asked: false, quieter: None, quiet: None, quiet_at: f64::MIN, quiet_look: 0.0, content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -492,7 +504,7 @@ impl App {
         use settings::Ev as P;
         let at = |x: &f32, y: &f32| format!("{x:.0},{y:.0}");
         trace::note(|| match e {
-            Ev::Move(..) | Ev::Tick | Ev::Wake | Ev::Panel(P::Move(..) | P::Paint | P::Char(_)) => String::new(),
+            Ev::Move(..) | Ev::Tick | Ev::Wake | Ev::Offer(_, menu::Ev::Move(..) | menu::Ev::Paint) | Ev::Panel(P::Move(..) | P::Paint | P::Char(_)) => String::new(),
             Ev::Down(x, y) => format!("island: pressed {} on {}", at(x, y), self.hit((x / self.g.scale, y / self.g.scale)).map_or("nothing".into(), |h| trace::kind(&h.act))),
             Ev::Up(x, y) => format!("island: let go {}", at(x, y)),
             Ev::Leave => "island: pointer left".into(),
@@ -509,6 +521,8 @@ impl App {
             Ev::Lit(on) => format!("display on: {on}"),
             Ev::Taskbar => "taskbar started".into(),
             Ev::Hotkey(i) => format!("shortcut {i}"),
+            Ev::Offer(_, menu::Ev::Gone) => "menu: a click elsewhere".into(),
+            Ev::Offer(..) => "menu: a button or key".into(),
             Ev::Panel(P::Down(x, y)) => format!("settings: pressed {}", at(x, y)),
             Ev::Panel(P::Up(x, y)) => format!("settings: let go {}", at(x, y)),
             Ev::Panel(P::Leave) => "settings: pointer left".into(),
@@ -549,7 +563,11 @@ impl App {
             // Tied to one window with no button down, the mouse would be lost to everything else.
             let held = GetCapture();
             let down = [VK_LBUTTON, VK_RBUTTON].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0);
-            if !held.is_invalid() && !down {
+            // A quick click is over before its message is looked at, and must not be taken for that.
+            let lost = !held.is_invalid() && !down;
+            self.held = lost.then(|| self.held.unwrap_or(t));
+            if self.held.is_some_and(|h| t - h > 0.7) {
+                self.held = None;
                 watch::write(&format!("the mouse was held by {} with no button down", if held == self.hwnd { "the island" } else { "the settings" }));
                 let _ = ReleaseCapture();
             }
@@ -721,6 +739,7 @@ impl App {
                 }
                 self.bind_keys();
             }
+            Ev::Offer(h, e) => self.offered(h, e),
             Ev::Hotkey(i) => {
                 if let Some(h) = Hotkey::ALL.get(i) {
                     self.hotkey(*h);
@@ -788,15 +807,6 @@ impl App {
             Msg::Reported => {
                 self.reporting = false;
                 self.say("Look through the report, then add it to the page in your browser");
-            }
-            Msg::Menu(n) => {
-                self.left_at = t;
-                if let Some(offer) = self.menu.take() {
-                    self.picked(n, offer);
-                    if matches!(n, 13 | 14 | 21 | 140..=149) && self.st.expanded {
-                        self.reach = t + REACH;
-                    }
-                }
             }
             Msg::Mic(_) if self.sliding_volume(Channel::Mic) => {}
             Msg::Typed(what, answer) => {
@@ -990,6 +1000,7 @@ impl App {
         let Some(ui) = self.ui.clone().filter(|_| !self.asking) else { return };
         let (title, question, old) = match what {
             Ask::Place => ("Weather", "Town or city:", self.cfg.place.as_ref().map_or("", |p| &p.name)),
+            Ask::Name => ("Greeting", "What should I call you?", self.cfg.name.as_str()),
             Ask::Person => ("Quiet hours", "Name, as it stands in notifications:", ""),
             Ask::Profile(i) => ("Sound profile", "Name:", self.cfg.profiles.get(i).map_or("", |p| &p.name)),
         };
@@ -1011,6 +1022,7 @@ impl App {
                 self.save = true;
                 return self.open(Page::Weather);
             }
+            Ask::Name => self.cfg.name = s,
             Ask::Person => {
                 let p = &mut self.cfg.quiet.people;
                 if !p.contains(&s) && p.len() < MAX_PEOPLE {
@@ -1113,6 +1125,33 @@ impl App {
             _ => {}
         }
         self.wake_up();
+    }
+
+    /// Says hello or something new when it is time and nothing else goes on. `show` is a look at it now.
+    fn greet(&mut self, t: f64, show: bool) {
+        if !show && !self.cfg.greet {
+            return;
+        }
+        let list: Vec<&Device> = self.st.devices.present().filter(|d| !d.charging).collect();
+        let low = list.into_iter().filter(|d| d.battery.is_some()).min_by_key(|d| d.battery);
+        let battery = low.map(|d| (d.name.clone(), d.battery.unwrap_or(0), self.st.history.left(d).map(crate::core::history::span)));
+        let now = unsafe { GetLocalTime() };
+        let f = Facts {
+            now: t, unix: unix(), day: now.wYear as i64 * 400 + now.wMonth as i64 * 31 + now.wDay as i64, minute: now.wHour as u32 * 60 + now.wMinute as u32,
+            name: if self.cfg.name.is_empty() { &self.user } else { &self.cfg.name }, date: &self.st.calendar.long,
+            fahrenheit: self.fahrenheit(), twelve: self.clock.ends_with('M'), weather: self.st.weather.as_ref(), battery, waiting: self.st.notices.len(), idle: shell::idle(),
+        };
+        let lines = if show {
+            self.greeter.sample(&f)
+        } else {
+            let free = self.mode == Mode::Idle && !self.st.expanded && !self.full && self.lit && !self.st.quiet && self.pointer.is_none() && self.menu.is_none()
+                && self.st.sensors.list.is_empty() && !self.st.progress.busy() && self.st.downloads.active(t).is_empty();
+            self.greeter.next(self.cfg.greet_every, free, &f).unwrap_or_default()
+        };
+        if let Some(b) = Brief::new(lines, t) {
+            (self.st.expanded, self.st.brief) = (false, Some(b));
+            self.wake_up();
+        }
     }
 
     /// Brings the calendar up to date, or moves it.
@@ -1512,6 +1551,7 @@ impl App {
             }
         }
         self.note_batteries(t);
+        self.greet(t, false);
         if std::mem::take(&mut self.save) {
             keep::write(self.path.clone(), self.cfg.text());
         }
@@ -1562,7 +1602,7 @@ impl App {
     fn installed(&mut self, r: std::result::Result<(), install::Trouble>) {
         if let Some(p) = &mut self.panel {
             p.install(false);
-            p.set_startup(shell::runs_at_startup());
+            p.set_startup(shell::startup());
         }
         match r {
             Ok(()) if install::here().is_some() => self.say("Installed. You find FlowIsland in Start"),
@@ -1644,7 +1684,7 @@ impl App {
         // A resting pointer opens the whole island, to choose from.
         if self.cfg.hover && !self.full && self.press.is_none() && self.rests.is_some_and(|r| t - r >= secs(self.cfg.hover_delay)) {
             self.rests = None;
-            if !self.st.expanded && matches!(self.mode, Mode::Idle | Mode::Activity) {
+            if !self.st.expanded && matches!(self.mode, Mode::Idle | Mode::Activity | Mode::Brief) {
                 self.st.open_group = None;
                 self.open(Page::Home);
             }
@@ -1723,7 +1763,7 @@ impl App {
         self.rows = if mode == Mode::Expanded { view::rows(&self.st.groups(&self.cfg.habits, unix())) } else { vec![] };
         self.clamp_scroll();
         if mode != self.mode {
-            let growing = matches!(mode, Mode::Expanded | Mode::Peek(_) | Mode::Welcome | Mode::Volume);
+            let growing = matches!(mode, Mode::Expanded | Mode::Peek(_) | Mode::Welcome | Mode::Volume | Mode::Brief);
             self.side = 0.0;
             let (k, b) = self.cfg.motion.feel();
             self.w.tune(k * if growing { 0.42 } else { 0.36 }, b * if growing { 0.26 } else { 0.12 });
@@ -1738,7 +1778,7 @@ impl App {
         }
         self.content.target = 1.0;
         let (mut w, h) = view::measure(&self.g, &self.st, &self.cfg, mode, &self.rows, (&self.clock, &self.date, self.fahrenheit()), t);
-        if self.pointer.is_some() && !self.aside && matches!(mode, Mode::Idle | Mode::Activity | Mode::Hud) {
+        if self.pointer.is_some() && !self.aside && matches!(mode, Mode::Idle | Mode::Activity | Mode::Hud | Mode::Brief) {
             w += 8.0;
         }
         // Gives a little under a press.
@@ -1832,11 +1872,18 @@ impl App {
         if self.press.is_none() {
             moving |= self.slide.step(dt);
         }
+        // Words on their way in. After that the sign lives on at the pace of the music bars.
+        moving |= self.age(t).is_some_and(|a| a < 2.0);
         if mode == Mode::Expanded && self.st.page == Page::Pc {
             self.st.stats.ease(dt);
         }
         self.timers(mode, t);
         moving
+    }
+
+    /// How long the line of a greeting is on, where things may move.
+    fn age(&self, t: f64) -> Option<f32> {
+        self.st.brief.as_ref().filter(|_| self.animate && self.mode == Mode::Brief).map(|b| (t - b.since) as f32)
     }
 
     fn fahrenheit(&self) -> bool {
@@ -1892,7 +1939,7 @@ impl App {
             // The arrow of a download moves as well.
             // Lines that glide with the time look even at 60 pictures a second too.
             let glides = mode == Mode::Expanded && self.st.page == Page::Pc;
-            let more = visible && (glides || matches!(mode, Mode::Activity | Mode::Expanded) && !self.st.downloads.active(t).is_empty() || self.pod.target > 0.0 && (self.sample.is_some() || !self.st.progress.list.is_empty() && self.st.progress.part().is_none()));
+            let more = visible && (glides || mode == Mode::Brief && self.animate || matches!(mode, Mode::Activity | Mode::Expanded) && !self.st.downloads.active(t).is_empty() || self.pod.target > 0.0 && (self.sample.is_some() || !self.st.progress.list.is_empty() && self.st.progress.part().is_none()));
             self.only_bars = bars && !more && mode != Mode::Volume;
             self.bars_on = bars || more;
             let mut next = if self.full { None } else { self.st.next_deadline(t) };
@@ -1900,7 +1947,7 @@ impl App {
                 let c = self.reach.max(self.left_at + secs(self.cfg.close_after));
                 next = Some(next.map_or(c, |n| n.min(c)));
             }
-            if let Some(r) = self.rests.filter(|_| self.cfg.hover && matches!(mode, Mode::Idle | Mode::Activity)) {
+            if let Some(r) = self.rests.filter(|_| self.cfg.hover && matches!(mode, Mode::Idle | Mode::Activity | Mode::Brief)) {
                 let r = r + secs(self.cfg.hover_delay);
                 next = Some(next.map_or(r, |n| n.min(r)));
             }
@@ -1925,7 +1972,7 @@ impl App {
         let r = self.rect();
         let v = View {
             st: &self.st, cfg: &self.cfg, mode: self.mode, rows: &self.rows, r, bubble: self.bubble.pos, pod: (self.pod.pos, self.pod_w.pos, self.hangs), pal: self.palette(),
-            content: self.content.pos, ghost: (self.ghost.0 * self.ghost.0, self.ghost.1), side: self.side, vol: self.vol.pos, beat: self.beat, bars: self.peak.bars().filter(|_| self.metering == audio::Follow::Bars), pointer: self.pointer, light: self.light.pos,
+            content: self.content.pos, age: self.age(now()), ghost: (self.ghost.0 * self.ghost.0, self.ghost.1), side: self.side, vol: self.vol.pos, beat: self.beat, bars: self.peak.bars().filter(|_| self.metering == audio::Follow::Bars), pointer: self.pointer, light: self.light.pos,
             swipe: self.sliding.as_ref().map(|i| (i[0], self.slide.pos)), scroll: self.scroll.pos,
             now: now(), unix: unix(), clock: &self.clock, date: &self.date, fahrenheit: self.fahrenheit(), battery: self.battery,
         };
@@ -1989,41 +2036,57 @@ impl App {
         }
     }
 
-    fn menu(&mut self) {
-        let Some(ui) = self.ui.clone().filter(|_| self.menu.is_none()) else { return };
+    /// What is on the taskbar icon's menu: what to do now, switches, places to go, then the program itself.
+    fn entries(&self) -> (Vec<Entry>, Offer) {
         let c = &self.cfg;
         // Headsets whose settings can be changed.
-        let sets: Vec<(String, String)> = self.st.devices.present().filter(|d| d.controls()).take(10).map(|d| (d.id.clone(), d.name.replace('&', "&&"))).collect();
+        let sets: Vec<&Device> = self.st.devices.present().filter(|d| d.controls()).take(4).collect();
         let mut m: Vec<Entry> = vec![];
-        let item = |m: &mut Vec<Entry>, id: usize, s: &str, on: bool| m.push(Entry::Item(id, s.into(), on));
-        item(&mut m, 2, "Settings…", false);
-        item(&mut m, 13, "Sound…", false);
-        item(&mut m, 14, "This PC…", false);
-        item(&mut m, 21, "Shelf…", false);
-        for (i, (_, name)) in sets.iter().enumerate() {
-            item(&mut m, 140 + i, &format!("{name}…"), false);
-        }
-        m.push(Entry::Line);
-        let mut sub = vec![];
-        for i in c.items.iter() {
-            item(&mut sub, 210 + i.what as usize, i.what.name(), i.when != When::Off);
-        }
-        m.push(Entry::More("Show on the island".into(), sub));
-        if !c.profiles.is_empty() {
-            let sub = c.profiles.iter().enumerate().map(|(i, p)| Entry::Item(160 + i, p.name.replace('&', "&&"), self.st.audio.uses(p))).collect();
-            m.push(Entry::More("Sound profile".into(), sub));
-        }
-        item(&mut m, 19, "Quiet", self.st.quiet);
-        item(&mut m, 18, "Open on hover", c.hover);
-        item(&mut m, 7, "Minimise in full screen", c.minimise_fullscreen);
-        m.push(Entry::Line);
+        let main = |id, text| Entry::Item { id, sign: Some(Sgn::Update), text, kind: menu::Kind::Main };
         match &self.update {
-            Some(UpdateNews::Ready(v)) => item(&mut m, 82, &format!("Restart to update to {v}"), false),
-            Some(UpdateNews::Out(v)) => item(&mut m, 83, &format!("Get version {v}…"), false),
-            _ => item(&mut m, 81, "Check for updates", false),
+            Some(UpdateNews::Ready(v)) => m.push(main(82, format!("Restart to update to {v}"))),
+            Some(UpdateNews::Out(v)) => m.push(main(83, format!("Get version {v}"))),
+            _ => {}
         }
-        item(&mut m, 12, "Quit", false);
-        self.offer(ui, m, Offer { sets: sets.into_iter().map(|s| s.0).collect(), app: None });
+        let how = |on, yes, no| if on { yes } else { no };
+        m.push(Entry::Tiles(vec![
+            (19, Sgn::Quiet, "Quiet", how(self.st.quiet, "No pop-ups", "Off"), self.st.quiet),
+            (22, Sgn::Hello, "Greetings", how(c.greet, "On", "Off"), c.greet),
+            (18, Sgn::Hover, "Hover", how(c.hover, "Opens it", "Click to open"), c.hover),
+            (7, Sgn::Full, "Full screen", how(c.minimise_fullscreen, "Minimises", "Stays in sight"), c.minimise_fullscreen),
+        ]));
+        m.push(Entry::Head("Open".into()));
+        m.push(item(13, Sgn::Sound, "Sound"));
+        if c.weather() {
+            m.push(item(23, Sgn::Weather, "Weather"));
+        }
+        m.push(item(14, Sgn::Pc, "This PC"));
+        m.push(item(21, Sgn::Shelf, "File shelf"));
+        if self.st.devices.present().next().is_some() {
+            m.push(item(24, Sgn::Devices, "Batteries"));
+        }
+        m.extend(sets.iter().enumerate().map(|(i, d)| item(140 + i, Sgn::Device(d.class), d.name.clone())));
+        m.push(Entry::Line);
+        let one = |id, text: &str, kind| Entry::Item { id, sign: None, text: text.into(), kind };
+        m.push(Entry::More(Sgn::Island, "Show on the island".into(), c.items.iter().map(|i| one(210 + i.what as usize, i.what.name(), menu::Kind::Switch(i.when != When::Off))).collect()));
+        if !c.profiles.is_empty() {
+            m.push(Entry::More(Sgn::Device(Class::Headset), "Sound profile".into(), c.profiles.iter().take(10).enumerate().map(|(i, p)| one(160 + i, &p.name, menu::Kind::Tick(self.st.audio.uses(p)))).collect()));
+        }
+        m.push(Entry::Line);
+        m.push(item(2, Sgn::Settings, "Settings"));
+        if !matches!(self.update, Some(UpdateNews::Ready(_) | UpdateNews::Out(_))) {
+            m.push(item(81, Sgn::Update, "Check for updates"));
+        }
+        m.push(item(12, Sgn::Quit, "Quit"));
+        (m, Offer { sets: sets.iter().map(|d| d.id.clone()).collect(), app: None })
+    }
+
+    fn menu(&mut self) {
+        // The press that closed it was on the icon.
+        if self.menu.is_none() && now() - self.menu_gone > 0.3 {
+            let (m, o) = self.entries();
+            self.offer(m, o);
+        }
     }
 
     /// The right button: on a notification, how its app should be treated. Anywhere else, the settings.
@@ -2036,22 +2099,67 @@ impl App {
         });
         let app = id.and_then(|id| self.st.notice(id)).map(|n| (n.raw.app_id.clone(), n.raw.app.clone()));
         let Some((id, name)) = app else { return self.open_settings() };
-        let Some(ui) = self.ui.clone().filter(|_| self.menu.is_none()) else { return };
-        let mut m = vec![Entry::Item(204, format!("From {}", name.replace('&', "&&")), false), Entry::Line];
-        m.extend(Rule::ALL.iter().enumerate().map(|(i, (s, r))| Entry::Item(200 + i, s.to_string(), self.cfg.apps.rule(&id) == *r)));
-        self.offer(ui, m, Offer { sets: vec![], app: Some((id, name)) });
+        if self.menu.is_some() {
+            return;
+        }
+        let mut m = vec![Entry::Head(format!("From {name}"))];
+        m.extend(Rule::ALL.iter().enumerate().map(|(i, (s, r))| Entry::Item { id: 200 + i, sign: None, text: s.to_string(), kind: menu::Kind::Tick(self.cfg.apps.rule(&id) == *r) }));
+        m.extend([Entry::Line, item(204, Sgn::Settings, "All apps")]);
+        self.offer(m, Offer { sets: vec![], app: Some((id, name)) });
     }
 
-    fn offer(&mut self, ui: Ui, m: Vec<Entry>, o: Offer) {
-        let mut p = POINT::default();
-        unsafe { let _ = GetCursorPos(&mut p); }
-        // A menu holds its thread until it closes. On one of its own, the island keeps moving.
-        std::thread::spawn(move || ui.send(Msg::Menu(track(&m, p))));
-        self.menu = Some(o);
+    fn offer(&mut self, m: Vec<Entry>, o: Offer) {
+        match Menu::open(self.g.direct(), m) {
+            Ok(w) => self.menu = Some((Box::new(w), o)),
+            Err(e) => shell::log(&format!("could not open the menu: {e}")),
+        }
+    }
+
+    /// Something happened in the menu.
+    fn offered(&mut self, h: isize, e: menu::Ev) {
+        let gone = matches!(e, menu::Ev::Gone);
+        let Some((m, _)) = self.menu.as_mut().filter(|m| m.0.is(h)) else { return };
+        match m.on(e) {
+            menu::Answer::Nothing => {}
+            menu::Answer::Close => {
+                self.menu = None;
+                self.left_at = now();
+                if gone {
+                    self.menu_gone = now();
+                }
+                self.dirty = true;
+            }
+            menu::Answer::Chosen(n, true) => {
+                let Some((m, o)) = self.menu.take() else { return };
+                self.picked(n, &o);
+                self.menu = Some((m, o));
+                let all = self.entries().0;
+                if let Some((m, _)) = &mut self.menu {
+                    m.set(all);
+                }
+            }
+            menu::Answer::Chosen(n, false) => {
+                let Some((_, o)) = self.menu.take() else { return };
+                self.left_at = now();
+                self.picked(n, &o);
+                if matches!(n, 13 | 14 | 21 | 23 | 24 | 140..=149) && self.st.expanded {
+                    self.reach = now() + REACH;
+                }
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn draw_menu(&mut self, dt: f32) {
+        let look = (self.back, self.accent, self.second, self.tone.pos);
+        let animate = self.animate;
+        if let Some((m, _)) = &mut self.menu {
+            m.draw(look, animate, dt);
+        }
     }
 
     /// Does what was chosen in the menu.
-    fn picked(&mut self, n: usize, offer: Offer) {
+    fn picked(&mut self, n: usize, offer: &Offer) {
         let set = |f| Do::Flag(f);
         self.change(match n {
             2 => return self.open_settings(),
@@ -2069,10 +2177,13 @@ impl App {
             }
             13 => return self.open(Page::Sound),
             18 => set(Flag::Hover),
+            22 => set(Flag::Greet),
+            23 => return self.open(Page::Weather),
+            24 => return self.open(Page::Devices),
             19 => set(Flag::QuietNow),
             n @ 160..=169 => return self.act(Act::Profile(n - 160)),
             n @ 200..=203 => {
-                let Some((id, name)) = offer.app else { return };
+                let Some((id, name)) = offer.app.clone() else { return };
                 Do::Rule(id, name, Rule::ALL[n - 200].1)
             }
             14 => return self.open(Page::Pc),
@@ -2098,7 +2209,7 @@ impl App {
         if self.panel.is_none() {
             watch::at(watch::OPEN);
             let dpi = display_for(&self.cfg.display).2;
-            let made = Panel::open(self.monitor, dpi, self.g.direct(), preview_island(), shell::runs_at_startup(), displays());
+            let made = Panel::open(self.monitor, dpi, self.g.direct(), preview_island(), shell::startup(), displays());
             watch::at(watch::EVENTS);
             match made {
                 Ok(p) => self.panel = Some(Box::new(p)),
@@ -2159,9 +2270,9 @@ impl App {
         let c = &mut self.cfg;
         match d {
             Do::Flag(Flag::Startup) => {
-                shell::set_startup(!shell::runs_at_startup());
+                shell::set_startup(!matches!(shell::startup(), shell::Startup::On | shell::Startup::Admin));
                 if let Some(p) = &mut self.panel {
-                    p.set_startup(shell::runs_at_startup());
+                    p.set_startup(shell::startup());
                 }
             }
             Do::Flag(Flag::QuietNow) => return self.toggle_quiet(),
@@ -2181,6 +2292,7 @@ impl App {
                     Flag::Downloads => &mut c.downloads,
                     Flag::Progress => &mut c.progress,
                     Flag::AutoUpdate => &mut c.auto_update,
+                    Flag::Greet => &mut c.greet,
                     Flag::Detailed => &mut c.detailed_log,
                     Flag::Schedule => &mut c.quiet.schedule,
                     Flag::QuietCalls => &mut c.quiet.calls,
@@ -2230,6 +2342,8 @@ impl App {
             Do::Kind(name, k) => return self.correct(&name, k),
             Do::Rule(id, name, r) => c.apps.set(&id, &name, r),
             Do::Day(d) => c.quiet.days[d] ^= true,
+            Do::Name => return self.ask(Ask::Name),
+            Do::Greet => return self.greet(now(), true),
             Do::AddPerson => return self.ask(Ask::Person),
             Do::DropPerson(n) if n < c.quiet.people.len() => { c.quiet.people.remove(n); }
             Do::Combo(h, k) => c.keys.set(h, k),
@@ -2398,71 +2512,6 @@ impl App {
         list.extend(samples());
         self.st.expanded = false;
         self.msg(Msg::Notices(list));
-    }
-}
-
-/// A line of the menu.
-enum Entry {
-    /// What it answers, its words and whether it is ticked.
-    Item(usize, String, bool),
-    More(String, Vec<Entry>),
-    Line,
-}
-
-/// Builds the menu, with the menus inside it.
-unsafe fn build(all: &[Entry]) -> Result<HMENU> {
-    let m = CreatePopupMenu()?;
-    for e in all {
-        let _ = match e {
-            Entry::Item(id, s, on) => AppendMenuW(m, MF_STRING | if *on { MF_CHECKED } else { MENU_ITEM_FLAGS(0) }, *id, &HSTRING::from(s)),
-            Entry::More(s, sub) => match build(sub) {
-                Ok(sub) => AppendMenuW(m, MF_POPUP, sub.0 as usize, &HSTRING::from(s)),
-                Err(e) => Err(e),
-            },
-            Entry::Line => AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null()),
-        };
-    }
-    Ok(m)
-}
-
-/// Called while a menu is open. A click or a key outside it closes it. Windows does so by itself,
-/// but only if it let our menu take the keyboard, and it doesn't always.
-unsafe extern "system" fn elsewhere(_: HWND, _: u32, _: usize, _: u32) {
-    // Also true for a press that came and went since the last look.
-    let pressed = |k: VIRTUAL_KEY| GetAsyncKeyState(k.0 as i32) != 0;
-    let click = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].into_iter().filter(|k| pressed(*k)).count() > 0;
-    let mut p = POINT::default();
-    let mut name = [0u16; 16];
-    let _ = GetCursorPos(&mut p);
-    let n = GetClassNameW(WindowFromPoint(p), &mut name) as usize;
-    if pressed(VK_ESCAPE) || click && String::from_utf16_lossy(&name[..n]) != "#32768" {
-        let _ = EndMenu();
-    }
-}
-
-/// Shows a menu and waits for the choice, 0 for none.
-fn track(all: &[Entry], p: POINT) -> usize {
-    unsafe {
-        let Ok(m) = build(all) else { return 0 };
-        let Ok(owner) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), PCWSTR::null(), WS_POPUP, p.x, p.y, 0, 0, None, None, None, None) else { return 0 };
-        // Without this the menu does not close when clicking elsewhere.
-        let before = GetForegroundWindow();
-        let ours = SetForegroundWindow(owner).as_bool();
-        trace::note(|| format!("menu: {}", if ours { "has the keyboard" } else { "without the keyboard" }));
-        // The press that opened it is over.
-        for k in [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_ESCAPE] {
-            GetAsyncKeyState(k.0 as i32);
-        }
-        SetTimer(Some(owner), 1, 40, Some(elsewhere));
-        let r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, None, owner, None);
-        let _ = KillTimer(Some(owner), 1);
-        let _ = DestroyMenu(m);
-        // Hand the keyboard back to whatever the user was working in.
-        if !before.is_invalid() && GetForegroundWindow() == owner {
-            let _ = SetForegroundWindow(before);
-        }
-        let _ = DestroyWindow(owner);
-        r.0 as usize
     }
 }
 
@@ -2695,6 +2744,8 @@ pub fn run() -> Result<()> {
     let (tx, rx) = channel();
     let mut app = App::new(hwnd, g, rx, cfg, path, demo)?;
     install::refresh();
+    shell::mend_startup();
+    trace::note(|| format!("starts with Windows {:?}", shell::startup()));
     let ui = Ui { tx, hwnd: hwnd.0 as isize };
     app.ui = Some(ui.clone());
     app.bind_keys();
@@ -2825,7 +2876,8 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
     app.pace.start(now());
     loop {
         let panel = |app: &App| app.panel.as_ref().is_some_and(|p| p.busy());
-        if !moving && !app.dirty && !panel(app) {
+    let offer = |app: &App| app.menu.as_ref().is_some_and(|m| m.0.busy());
+        if !moving && !app.dirty && !panel(app) && !offer(app) {
             watch::at(watch::ASLEEP);
             film.cut(app);
             if app.bars_on {
@@ -2879,8 +2931,8 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
             film.tell(app, true);
             return Ok(());
         }
-        let (island, settings) = (moving || app.dirty, panel(app));
-        if !island && !settings {
+        let (island, settings, menu) = (moving || app.dirty, panel(app), offer(app));
+        if !island && !settings && !menu {
             continue;
         }
         let t = now();
@@ -2901,6 +2953,9 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
                 p.refresh();
             }
         }
+        if menu {
+            app.draw_menu(dt);
+        }
         if settings {
             watch::at(watch::SETTINGS);
             let from = now();
@@ -2915,6 +2970,7 @@ fn next_event() -> Option<Ev> {
     let moves = |e: &Ev| match e {
         Ev::Move(..) => 1,
         Ev::Panel(settings::Ev::Move(..)) => 2,
+        Ev::Offer(_, menu::Ev::Move(..)) => 3,
         _ => 0,
     };
     EVENTS.with(|q| {
@@ -3014,6 +3070,7 @@ fn report_text(cfg: &Config) -> String {
         "FlowIsland {}\nThis PC's battery {:?}\nOn the island {:?}, read wireless devices {}, left off {}\n{}",
         env!("CARGO_PKG_VERSION"), system::battery(), cfg.items.when(Thing::Batteries), cfg.devices, cfg.hidden_devices.len(), devices::report()
     );
+    s += &format!("\nStarts with Windows {:?}, installed {}", shell::startup(), install::here().is_some());
     s += &format!("\nHow busy {:?}", stats::once());
     let _ = sound.send(audio::Cmd::Watch(true));
     // The first answer comes before the request for app levels, the second after it.
@@ -3361,6 +3418,23 @@ fn snapshot(dir: &str) -> Result<()> {
     app.st.dismiss(&(p..p + 8).collect::<Vec<_>>());
     app.pointer = Some((270.0, 20.0));
     shot(&mut app, "50-idle-everything");
+    let code = |app: &mut App, n| if let Some(w) = &mut app.st.weather { w.code = n };
+    for (i, (p, n)) in [(Part::Morning, 2), (Part::Afternoon, 63), (Part::Evening, 95)].into_iter().enumerate() {
+        code(&mut app, n);
+        app.pointer = None;
+        app.user = "Sam".into();
+        let lines = [
+            Line { sign: Sign::Part(p), title: format!("Good {}, Sam", trace::kind(&p).to_lowercase()), about: "Thursday, 31 December 2026".into() },
+            Line { sign: Sign::Sky(n, true), title: "18° and partly cloudy".into(), about: "Feels like 16°, 12° to 24° today".into() },
+            [Line { sign: Sign::Bell, title: "3 notifications waiting".into(), about: "Open the island to see them".into() }, Line { sign: Sign::Battery(30), title: "Ear (2) is at 30%".into(), about: "About 2 h left".into() }, Line { sign: Sign::Battery(18), title: "ATK mouse is at 18%".into(), about: "Time to think of charging it".into() }][i].clone(),
+        ];
+        for (k, l) in lines.into_iter().enumerate() {
+            app.st.brief = Brief::new(vec![l], now() - if k == 1 { 0.38 } else { 2.0 });
+            shot(&mut app, &format!("50{i}{k}-brief"));
+        }
+    }
+    app.st.brief = None;
+    code(&mut app, 2);
     app.st.devices = Default::default();
     app.st.pc = None;
     app.pointer = None;
@@ -3562,6 +3636,21 @@ fn snapshot(dir: &str) -> Result<()> {
     shot(&mut app, "75-profiles");
     app.st.page = Page::Home;
     app.st.expanded = false;
+    for (n, page, update) in [(551, None, true), (552, None, false), (553, Some(()), false)] {
+        app.update = update.then(|| UpdateNews::Ready("1.21.0".into()));
+        app.cfg.theme = THEMES.iter().find(|t| n == 551 && t.0 == "Sunset").map(|t| t.1);
+        app.cfg.look = if n == 553 { Look::White } else { Look::Black };
+        for _ in 0..200 {
+            app.step(1.0 / 60.0);
+        }
+        let all = app.entries().0;
+        let page = page.and_then(|_| all.iter().position(|e| matches!(e, Entry::More(..))));
+        let mut m = Menu::picture(all, page, Some((60.0, 170.0)))?;
+        m.draw((app.back, app.accent, app.second, app.tone.pos), true, 0.01);
+        let (px, all) = m.pixels();
+        let _ = std::fs::write(format!("{dir}/{n}-menu-{}x{}.bgra", px.0, px.1), all);
+    }
+    (app.update, app.cfg.look) = (None, Look::Black);
     let mut window = settings::Panel::picture(2.0, preview_island())?;
     app.quiet = Some(quiet::OFF.into());
     let shots = [

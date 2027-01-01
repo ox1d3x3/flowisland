@@ -2,6 +2,7 @@
 island and the window's own cross: python capture.py
 A window that keeps the mouse to itself after a click makes everything else of the program look frozen."""
 import ctypes, sys, time
+from tabs import TABS
 from ctypes import wintypes
 from PIL import ImageGrab
 
@@ -29,7 +30,7 @@ def check(what, ok):
 r, o = wintypes.RECT(), wintypes.POINT(0, 0)
 u.GetClientRect(H(wnd), ctypes.byref(r)); u.ClientToScreen(H(wnd), ctypes.byref(o)); k = r.right / 880
 at = lambda x, y: (o.x + x * k, o.y + y * k)
-click(*at(90, 480))  # Advanced
+click(*at(90, TABS["Advanced"]))
 time.sleep(0.5)
 for name, x, y in (("Quick", 806, 126), ("the edge of Quick", 837, 126), ("below Quick", 806, 141.5), ("nothing at all", 500, 560)):
     click(*at(x, y))

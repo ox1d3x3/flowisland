@@ -7,7 +7,7 @@ use crate::core::history::{span, Point, DAY};
 use crate::core::state::{Island, Page};
 use crate::core::stats::{bytes, part, since, Reading};
 use crate::core::theme::Rgb;
-use crate::core::weather::{degrees, hour_there, sky, speed, words, Sky, SOURCE};
+use crate::core::weather::{degrees, hour, hour_there, sky, speed, words, Sky, SOURCE};
 
 const SUN: Rgb = Rgb(1.0, 0.78, 0.25);
 const CHARGE: Rgb = Rgb(0.30, 0.85, 0.45);
@@ -211,7 +211,7 @@ pub fn weather(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     let cw = w / later.len().max(1) as f32;
     for (i, h) in later.into_iter().enumerate() {
         let c = Rect::new(x + cw * i as f32, y, cw, 16.0);
-        g.text(&format!("{:02}:00", hour_there(h.time, k.offset)), Font::Small, c, v.pal.fg, 0.5, Align::Centre);
+        g.text(&hour(hour_there(h.time, k.offset) as i64, v.clock.ends_with('M')), Font::Small, c, v.pal.fg, 0.5, Align::Centre);
         icon(g, v, h.code, h.day, c.centre().0, y + 30.0, 0.95, 1.0);
         g.text(&degrees(h.temp, f), Font::Pill, Rect { y: y + 44.0, h: 18.0, ..c }, v.pal.fg, 0.95, Align::Centre);
         if let Some(p) = h.wet.filter(|p| *p >= 10) {
@@ -386,7 +386,7 @@ pub fn battery(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         (_, Some(t)) if d.charging => (format!("Full in about {}", span(t)), "Charging"),
         (_, None) if d.charging => ("Charging".into(), if d.battery == Some(100) { "Full" } else { "Still learning how fast" }),
         (_, Some(t)) => (format!("About {} left", span(t)), "of use, judging by past use"),
-        _ if !v.cfg.battery_history => ("Battery history is off".into(), "Switch it on under Settings › Devices"),
+        _ if !v.cfg.battery_history => ("Battery history is off".into(), "Switch it on under Settings › Batteries"),
         _ => ("Learning how long it lasts".into(), "Shows once it has used a few percent"),
     };
     g.text(&a, Font::Title, side, v.pal.fg, 0.96, Align::Left);
@@ -456,39 +456,57 @@ pub fn battery(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
 /// The weather in about 18 units at `k` 1.
 #[allow(clippy::too_many_arguments)]
 pub fn icon(g: &Gfx, v: &View, code: u8, day: bool, x: f32, y: f32, k: f32, a: f32) {
+    alive(g, v, code, day, (x, y, k, a), 0.0);
+}
+
+/// The same with weather in it, `t` seconds after it began. At 0 it stands still.
+pub fn alive(g: &Gfx, v: &View, code: u8, day: bool, (x, y, k, a): (f32, f32, f32, f32), t: f32) {
     let sun = v.pal.fix(SUN);
     let cloud = v.pal.fg.mix(v.pal.bg, 0.12);
     let water = v.pal.fix(WATER);
-    let orb = |x: f32, y: f32, k: f32| if day { shining(g, x, y, k, sun, a) } else { moon(g, x, y, k, sun, a) };
-    let line = |dx: f32, dy: f32, ex: f32, ey: f32, w: f32, c: Rgb| g.line(&[(x + dx * k, y + dy * k), (x + ex * k, y + ey * k)], w * k, c, a);
+    let orb = |x: f32, y: f32, k: f32| if day { shining(g, x, y, k, sun, a, t * 0.5) } else { moon(g, x, y, k, sun, a) };
+    let line = |dx: f32, dy: f32, ex: f32, ey: f32, w: f32, c: Rgb, a: f32| g.line(&[(x + dx * k, y + dy * k), (x + ex * k, y + ey * k)], w * k, c, a);
+    let drift = 0.9 * (t * 1.2).sin();
+    // How far below its place a drop is, and how well it can be seen there.
+    let fall = |i: usize, speed: f32| {
+        let p = (t * speed + i as f32 * 0.37).fract();
+        if t == 0.0 { (0.0, a) } else { (4.0 * p - 2.0, a * (p * std::f32::consts::PI).sin()) }
+    };
     match sky(code) {
         Sky::Clear => orb(x, y, k),
         Sky::Fair => {
             orb(x + 3.2 * k, y - 3.2 * k, 0.72 * k);
-            puff(g, x - 0.8 * k, y + 1.8 * k, 0.8 * k, cloud, a);
+            puff(g, x - (0.8 - drift) * k, y + 1.8 * k, 0.8 * k, cloud, a);
         }
-        Sky::Cloud => puff(g, x, y, k, cloud, a),
+        Sky::Cloud => puff(g, x + drift * k, y, k, cloud, a),
         Sky::Fog => {
             puff(g, x, y - 2.6 * k, 0.78 * k, cloud, a);
-            line(-6.5, 4.6, 6.5, 4.6, 1.5, cloud);
-            line(-4.0, 7.6, 4.0, 7.6, 1.5, cloud);
+            line(-6.5 + drift, 4.6, 6.5 + drift, 4.6, 1.5, cloud, a);
+            line(-4.0 - drift, 7.6, 4.0 - drift, 7.6, 1.5, cloud, a);
         }
         s => {
             puff(g, x, y - 2.4 * k, 0.84 * k, cloud, a);
             match s {
                 Sky::Snow => {
-                    for (dx, dy) in [(-4.0, 5.2), (0.2, 7.6), (4.4, 5.2)] {
-                        g.dot(x + dx * k, y + dy * k, 1.15 * k, water, a);
+                    for (i, (dx, dy)) in [(-4.0, 5.2), (0.2, 7.6), (4.4, 5.2)].into_iter().enumerate() {
+                        let (d, a) = fall(i, 0.55);
+                        g.dot(x + dx * k, y + (dy + d * 0.8) * k, 1.15 * k, water, a);
                     }
                 }
-                Sky::Storm => g.poly(&[(x + 1.6 * k, y + 1.4 * k), (x - 2.4 * k, y + 6.0 * k), (x - 0.1 * k, y + 6.0 * k), (x - 1.4 * k, y + 9.4 * k), (x + 2.8 * k, y + 4.6 * k), (x + 0.5 * k, y + 4.6 * k)], sun, a),
+                Sky::Storm => {
+                    let a = if t > 0.0 && !(0.0..0.5).contains(&(t * 0.8).fract()) { a * 0.45 } else { a };
+                    g.poly(&[(x + 1.6 * k, y + 1.4 * k), (x - 2.4 * k, y + 6.0 * k), (x - 0.1 * k, y + 6.0 * k), (x - 1.4 * k, y + 9.4 * k), (x + 2.8 * k, y + 4.6 * k), (x + 0.5 * k, y + 4.6 * k)], sun, a);
+                }
                 Sky::Drizzle => {
-                    line(-2.6, 5.0, -3.2, 6.8, 1.4, water);
-                    line(2.6, 5.0, 2.0, 6.8, 1.4, water);
+                    for (i, dx) in [-2.6, 2.6].into_iter().enumerate() {
+                        let (d, a) = fall(i, 0.9);
+                        line(dx, 5.0 + d, dx - 0.6, 6.8 + d, 1.4, water, a);
+                    }
                 }
                 _ => {
-                    for dx in [-3.8, 0.4, 4.6] {
-                        line(dx, 4.6, dx - 1.4, 8.2, 1.5, water);
+                    for (i, dx) in [-3.8, 0.4, 4.6].into_iter().enumerate() {
+                        let (d, a) = fall(i, 1.4);
+                        line(dx - d * 0.35, 4.6 + d, dx - 1.4 - d * 0.35, 8.2 + d, 1.5, water, a);
                     }
                 }
             }
@@ -496,10 +514,11 @@ pub fn icon(g: &Gfx, v: &View, code: u8, day: bool, x: f32, y: f32, k: f32, a: f
     }
 }
 
-fn shining(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
+/// `turn` is how far its rays have gone round.
+pub fn shining(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32, turn: f32) {
     g.dot(x, y, 4.1 * k, c, a);
     for i in 0..8 {
-        let (s, t) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+        let (s, t) = (i as f32 * std::f32::consts::FRAC_PI_4 + turn).sin_cos();
         g.line(&[(x + 6.4 * k * t, y + 6.4 * k * s), (x + 8.3 * k * t, y + 8.3 * k * s)], 1.5 * k, c, a);
     }
 }
@@ -525,7 +544,7 @@ pub fn moon(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
 }
 
 /// A cloud: the outline of three discs on a flat base.
-fn puff(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
+pub fn puff(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
     const DISCS: [(f32, f32, f32); 3] = [(-4.6, 1.8, 3.7), (0.0, -1.4, 5.0), (5.0, 1.5, 4.0)];
     let (left, right, n) = (-8.3f32, 9.0f32, 40);
     let mut top = Vec::with_capacity(n + 1);

@@ -2,7 +2,7 @@
 use crate::core::screen::{covered, Window};
 use std::io::Write;
 use std::path::PathBuf;
-use windows::core::{w, BOOL, HSTRING, PCWSTR};
+use windows::core::{w, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::*;
@@ -135,8 +135,62 @@ pub fn paste(hwnd: HWND) -> Option<String> {
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const NAME: PCWSTR = w!("FlowIsland");
 
-pub fn runs_at_startup() -> bool {
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, NAME, RRF_RT_REG_SZ, None, None, None).is_ok() }
+/// Where Windows notes which programs were switched off in Task Manager or its settings.
+const ALLOWED: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
+
+/// Whether Windows really starts this program.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Startup {
+    Off,
+    On,
+    /// Windows has it in its list, but somebody switched it off there.
+    Barred,
+    /// It is on for another copy.
+    Elsewhere,
+    /// Windows leaves out programs that are set to always run as administrator.
+    Admin,
+}
+
+pub fn startup() -> Startup {
+    let Some(t) = startup_target() else { return Startup::Off };
+    let me = std::env::current_exe().unwrap_or_default();
+    let (mut b, mut n) = ([0u8; 32], 32u32);
+    let barred = unsafe { RegGetValueW(HKEY_CURRENT_USER, ALLOWED, NAME, RRF_RT_REG_BINARY, None, Some(b.as_mut_ptr() as _), Some(&mut n)).is_ok() };
+    if barred && b[0] & 1 == 1 {
+        Startup::Barred
+    } else if !super::install::same(std::path::Path::new(&t), &me) {
+        Startup::Elsewhere
+    } else if always_admin(&me) {
+        Startup::Admin
+    } else {
+        Startup::On
+    }
+}
+
+/// "Run this program as an administrator", in the properties of the file.
+fn always_admin(me: &std::path::Path) -> bool {
+    let (me, mut b) = (HSTRING::from(me), [0u16; 256]);
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().any(|root| {
+        let mut n = std::mem::size_of_val(&b) as u32;
+        let key = w!("Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers");
+        let there = unsafe { RegGetValueW(root, key, &me, RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as _), Some(&mut n)).is_ok() };
+        there && String::from_utf16_lossy(&b[..n as usize / 2]).contains("RUNASADMIN")
+    })
+}
+
+/// Windows keeps starting the path where the program was when this was switched on. After a move
+/// to another folder there is nothing there any more, and Windows doesn't say so.
+pub fn mend_startup() {
+    let Some(t) = startup_target() else { return };
+    let there = std::path::Path::new(&t).exists();
+    if there && (super::install::program().is_some() || super::install::may_stay().is_none()) {
+        return;
+    }
+    let Some(p) = super::install::program().or_else(|| std::env::current_exe().ok()) else { return };
+    if !super::install::same(std::path::Path::new(&t), &p) {
+        start_with_windows(&p);
+        log(&format!("start with Windows: it pointed to {}, and now to this one", if there { "another copy" } else { "a file that is gone" }));
+    }
 }
 
 /// The Windows setting used for the taskbar and Start.
@@ -145,6 +199,34 @@ pub fn windows_is_light() -> bool {
     let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
     unsafe {
         RegGetValueW(HKEY_CURRENT_USER, key, w!("SystemUsesLightTheme"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as _), Some(&mut n)).is_ok() && v == 1
+    }
+}
+
+/// What Windows calls the user: the first name where it is known, or else the account's.
+pub fn user() -> String {
+    use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameDisplay};
+    use windows::Win32::System::WindowsProgramming::GetUserNameW;
+    let mut b = [0u16; 128];
+    let mut n = b.len() as u32;
+    unsafe {
+        if GetUserNameExW(NameDisplay, Some(PWSTR(b.as_mut_ptr())), &mut n) == 0 || n == 0 {
+            n = b.len() as u32;
+            // This one counts the zero at the end as well.
+            n = if GetUserNameW(Some(PWSTR(b.as_mut_ptr())), &mut n).is_ok() { n.saturating_sub(1) } else { 0 };
+        }
+    }
+    String::from_utf16_lossy(&b[..n as usize]).split_whitespace().next().unwrap_or("").into()
+}
+
+/// Seconds since the last key or movement of the mouse, in any app.
+pub fn idle() -> f64 {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut i = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe {
+        if !GetLastInputInfo(&mut i).as_bool() {
+            return 0.0;
+        }
+        windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(i.dwTime) as f64 / 1000.0
     }
 }
 
@@ -162,6 +244,8 @@ pub fn set_startup(on: bool) {
         if !on {
             let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME);
         } else if let Ok(p) = std::env::current_exe() {
+            // Asked for here, so a no in Task Manager is out of date.
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, ALLOWED, NAME);
             start_with_windows(&p);
         }
     }

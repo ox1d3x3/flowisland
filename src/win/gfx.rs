@@ -46,6 +46,8 @@ impl Rect {
 pub enum Font {
     Huge,
     Clock,
+    /// What the island says to the user.
+    Lead,
     Title,
     Body,
     Small,
@@ -60,9 +62,10 @@ pub enum Align {
     Right,
 }
 
-const FONTS: [(Font, PCWSTR, DWRITE_FONT_WEIGHT, f32); 7] = [
+const FONTS: [(Font, PCWSTR, DWRITE_FONT_WEIGHT, f32); 8] = [
     (Font::Huge, w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_LIGHT, 46.0),
     (Font::Clock, w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_BOLD, 21.0),
+    (Font::Lead, w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_SEMI_BOLD, 15.5),
     (Font::Title, w!("Segoe UI Variable Text"), DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.5),
     (Font::Body, w!("Segoe UI Variable Text"), DWRITE_FONT_WEIGHT_NORMAL, 12.5),
     (Font::Small, w!("Segoe UI Variable Small"), DWRITE_FONT_WEIGHT_NORMAL, 11.0),

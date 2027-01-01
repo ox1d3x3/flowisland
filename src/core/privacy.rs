@@ -10,6 +10,7 @@ pub fn settings(c: &Config) -> String {
     let mut c = c.clone();
     (c.place, c.apps, c.habits) = (None, Default::default(), Default::default());
     c.quiet.people.clear();
+    c.name.clear();
     c.shelf.clear();
     c.profiles.clear();
     c.hidden_devices.clear();
@@ -25,6 +26,7 @@ pub fn secrets(c: &Config, more: &[String]) -> Vec<String> {
     }
     v.extend(c.place.iter().map(|p| p.name.clone()));
     v.extend(c.quiet.people.iter().cloned());
+    v.push(c.name.clone());
     v.extend(c.profiles.iter().map(|p| p.name.clone()));
     // Very short ones would tear other words apart.
     v.retain(|s| s.trim().chars().count() > 2);

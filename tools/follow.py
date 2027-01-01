@@ -2,6 +2,7 @@
 picture keep changing, how long after a click does Settings change, and does it close? python follow.py [LIMIT]
 Drawing quickly is not enough: a picture that Windows never shows looks like a frozen program."""
 import ctypes, math, sys, threading, time
+from tabs import TABS
 from ctypes import wintypes
 
 u, g = ctypes.windll.user32, ctypes.windll.gdi32
@@ -64,13 +65,13 @@ title, late = Eye(o.x + 226 * k, o.y + 14 * k, 200 * k, 40 * k), []
 for i in range(14):
     path = (o.x + 90 * k, o.y + 220 * k, 60 * k, 120 * k); time.sleep(0.35); rest()
     before = title.look(); t = time.perf_counter()
-    click(o.x + 90 * k, o.y + (80 + 40 * ((i * 3 + 1) % 7)) * k)
+    click(o.x + 90 * k, o.y + list(TABS.values())[(i * 3 + 1) % 7] * k)
     path = (o.x + 90 * k, o.y + 220 * k, 60 * k, 120 * k)
     while title.look() == before and time.perf_counter() - t < 4: pass
     late.append(time.perf_counter() - t)
 worst["click until the page changes"] = max(late)
 print("clicks", " ".join(f"{1000 * x:.0f}" for x in late), "ms")
-side = Eye(o.x + 12 * k, o.y + 62 * k, 176 * k, 290 * k)
+side = Eye(o.x + 12 * k, o.y + 56 * k, 176 * k, 290 * k)
 worst["Settings under the pointer"], a = still(side, 4)
 
 # Closing it, as its cross does.
@@ -91,15 +92,16 @@ worst["the open island under the pointer"], b = still(body, 6)
 
 # The menu of its icon must open, and not hold the island up. WM_APP + 2 is what the taskbar tells the island.
 rest(); u.SetCursorPos(w // 2, 22); time.sleep(0.6)
+u.SetCursorPos(w - 200, h - 200)  # Where the taskbar has it. The menu keeps the island open.
 u.PostMessageW(wintypes.HWND(u.FindWindowW("FlowIslandWindow", None)), 0x8002, 0, 0x205)
 t = time.perf_counter()
-while not u.FindWindowW("#32768", None) and time.perf_counter() - t < 4: time.sleep(0.005)
+while not u.FindWindowW("FlowIslandMenu", None) and time.perf_counter() - t < 4: time.sleep(0.005)
 worst["click on the icon until the menu opens"] = time.perf_counter() - t
 time.sleep(0.5)
 worst["music in the island beside its menu"] = max(0, still(Eye(w / 2 - 180, 60, 170, 110), 3)[0] - 0.25)  # Its time moves four times a second.
 u.keybd_event(0x1B, 0, 0, 0); u.keybd_event(0x1B, 0, 2, 0); time.sleep(0.5)
 u.SetCursorPos(w // 2, int(h * 0.8))  # An island with the pointer on it never counts as unused.
-print("menu closed:", not u.FindWindowW("#32768", None))
+print("menu closed:", not u.FindWindowW("FlowIslandMenu", None))
 print(f"looked {a} and {b} times, moved the pointer {moves} times")
 for n, s in worst.items(): print(f"{'BAD ' if s > limit else 'ok  '}{1000 * s:5.0f} ms  {n}")
 sys.exit(max(worst.values()) > limit)

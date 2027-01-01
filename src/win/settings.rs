@@ -1,6 +1,7 @@
 //! The settings window: an ordinary window, drawn like the island and in its colours.
 use super::app::Display;
 use super::gfx::{Align, Font, Gfx, Rect};
+use super::shell::Startup;
 use super::view::{self, View};
 use super::{now, pages, unix};
 use crate::core::config::{Config, Dial, IdleMode, Look, Motion, Source, MAX_MIXES};
@@ -55,20 +56,29 @@ pub enum Tab {
     About,
 }
 
-const TABS: [(Tab, &str); 12] = [
-    (Tab::General, "General"),
-    (Tab::Themes, "Themes"),
-    (Tab::Island, "Island"),
-    (Tab::Behaviour, "Behaviour"),
-    (Tab::Alerts, "Alerts"),
-    (Tab::Apps, "Apps"),
-    (Tab::Quiet, "Quiet hours"),
-    (Tab::Sound, "Sound"),
-    (Tab::Keys, "Shortcuts"),
-    (Tab::Devices, "Devices"),
-    (Tab::Advanced, "Advanced"),
-    (Tab::About, "Updates"),
+/// Each page, and the heading above it where a new group begins.
+const TABS: [(Tab, &str, &str); 12] = [
+    (Tab::General, "General", ""),
+    (Tab::Themes, "Themes", "Look and feel"),
+    (Tab::Island, "Island", ""),
+    (Tab::Behaviour, "Behaviour", ""),
+    (Tab::Alerts, "Alerts", "Notifications"),
+    (Tab::Apps, "Apps", ""),
+    (Tab::Quiet, "Quiet hours", ""),
+    (Tab::Sound, "Sound", "Devices"),
+    (Tab::Devices, "Batteries", ""),
+    (Tab::Keys, "Shortcuts", ""),
+    (Tab::Advanced, "Advanced", "FlowIsland"),
+    (Tab::About, "Updates", ""),
 ];
+const TAB_H: f32 = 34.0;
+const HEAD_H: f32 = 23.0;
+
+/// Where this page is in the list, from the top of the window.
+fn tab_y(t: Tab) -> f32 {
+    let at = TABS.iter().position(|x| x.0 == t).unwrap_or(0);
+    TOP - 4.0 + at as f32 * TAB_H + TABS[..=at].iter().filter(|x| !x.2.is_empty()).count() as f32 * HEAD_H
+}
 
 /// Settings that are on or off.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -89,6 +99,7 @@ pub enum Flag {
     Shelf,
     AutoUpdate,
     Detailed,
+    Greet,
     QuietNow,
     Schedule,
     QuietCalls,
@@ -154,6 +165,10 @@ pub enum Do {
     Rule(String, String, Rule),
     Day(usize),
     AddPerson,
+    /// Asks what to call the user.
+    Name,
+    /// Shows the greeting now.
+    Greet,
     DropPerson(usize),
     Combo(Hotkey, Option<Combo>),
     SaveProfile,
@@ -374,7 +389,7 @@ struct State {
     note: String,
     /// The next click on Reset means it.
     armed: bool,
-    startup: bool,
+    startup: Startup,
     /// Folder of the installed program, if this is that one.
     installed: Option<String>,
     installing: bool,
@@ -395,6 +410,11 @@ pub struct Panel {
     caption: u32,
     dirty: bool,
     moving: bool,
+}
+
+/// Background of our other windows: a little off the island's own, so that they can be told apart.
+pub fn base(back: Rgb, tone: f32) -> Rgb {
+    if tone > 0.5 { back.mix(Rgb(0.42, 0.44, 0.52), 0.09) } else { back.mix(Rgb(0.62, 0.64, 0.72), 0.075) }
 }
 
 fn style() -> WINDOW_STYLE {
@@ -420,7 +440,7 @@ fn work_area(m: HMONITOR) -> RECT {
 }
 
 impl Panel {
-    pub fn open(monitor: HMONITOR, dpi: f32, direct: bool, demo: Island, startup: bool, displays: Vec<Display>) -> Result<Self> {
+    pub fn open(monitor: HMONITOR, dpi: f32, direct: bool, demo: Island, startup: Startup, displays: Vec<Display>) -> Result<Self> {
         let work = work_area(monitor);
         let mut g = Gfx::new(W, H, fitting(dpi, work), direct)?;
         let make = |direct: bool, px: (i32, i32)| unsafe {
@@ -450,17 +470,17 @@ impl Panel {
         Ok(Self::with(hwnd, g, demo, startup, displays))
     }
 
-    fn with(hwnd: HWND, g: Gfx, demo: Island, startup: bool, displays: Vec<Display>) -> Self {
+    fn with(hwnd: HWND, g: Gfx, demo: Island, startup: Startup, displays: Vec<Display>) -> Self {
         let s = State {
             tab: Tab::General, scroll: Spring::new(0.0, 0.25, 0.0), full: (0.0, 0.0), enter: Spring::new(0.0, 0.32, 0.0), hits: vec![], pointer: None, press: None,
-            moving: HashMap::new(), lines: HashMap::new(), list: (0.0, vec![]), mark: Spring::new(0.0, 0.3, 0.2), part: Part::Accent, hsv: [0.0; 3], typed: None, recording: None, note: String::new(), armed: false, startup, installed: folder(), installing: false, place: String::new(), asking: Spring::new(0.0, 0.3, 0.1), far: Spring::new(0.0, 0.35, 0.0), displays, demo,
+            moving: HashMap::new(), lines: HashMap::new(), list: (0.0, vec![]), mark: Spring::new(tab_y(Tab::General), 0.3, 0.2), part: Part::Accent, hsv: [0.0; 3], typed: None, recording: None, note: String::new(), armed: false, startup, installed: folder(), installing: false, place: String::new(), asking: Spring::new(0.0, 0.3, 0.1), far: Spring::new(0.0, 0.35, 0.0), displays, demo,
         };
         Self { hwnd, g, s, caption: u32::MAX, dirty: true, moving: false }
     }
 
     /// For pictures only: no window behind it.
     pub fn picture(scale: f32, demo: Island) -> Result<Self> {
-        Ok(Self::with(HWND::default(), Gfx::new(W, H, scale, false)?, demo, true, vec![]))
+        Ok(Self::with(HWND::default(), Gfx::new(W, H, scale, false)?, demo, Startup::On, vec![]))
     }
 
     pub fn look_at(&mut self, tab: Tab, scroll: f32, pointer: Option<(f32, f32)>) {
@@ -520,7 +540,7 @@ impl Panel {
         self.dirty = true;
     }
 
-    pub fn set_startup(&mut self, on: bool) {
+    pub fn set_startup(&mut self, on: Startup) {
         self.s.startup = on;
     }
     pub fn set_displays(&mut self, d: Vec<Display>) {
@@ -647,8 +667,7 @@ impl Panel {
             }
             moving |= x.step(dt);
         }
-        // A little off the island's own background, so that both can be told apart.
-        let base = if i.tone > 0.5 { i.back.mix(Rgb(0.42, 0.44, 0.52), 0.09) } else { i.back.mix(Rgb(0.62, 0.64, 0.72), 0.075) };
+        let base = base(i.back, i.tone);
         let pal = Palette::over(base, i.accent, i.second, i.tone);
         self.g.still = !moving;
         let ok = self.g.frame(|g| {
@@ -701,7 +720,7 @@ impl State {
             self.scroll.snap(0.0);
             self.enter.snap(0.0);
             self.enter.target = 1.0;
-            self.mark.target = TABS.iter().position(|x| x.0 == t).unwrap_or(0) as f32;
+            self.mark.target = tab_y(t);
         }
         self.typed = None;
         self.recording = None;
@@ -864,12 +883,15 @@ impl Pen<'_> {
         self.g.frame_line(Rect::new(20.0, 22.0, 34.0, 14.0), 7.0, 1.2, pal.accent, 0.9);
         self.g.dot(47.0, 29.0, 3.0, pal.second, 1.0);
         self.text("FlowIsland", Font::Title, Rect::new(64.0, 18.0, 120.0, 22.0), 1.0);
-        let line = |i: f32| Rect::new(12.0, TOP + i * 40.0, SIDE - 24.0, 36.0);
+        let line = |y: f32| Rect::new(12.0, y, SIDE - 24.0, TAB_H - 2.0);
         let m = line(self.s.mark.pos);
         self.g.fill(m, 11.0, pal.fg, 0.10);
-        self.g.fill(Rect::new(m.x, m.y + 10.0, 3.0, 16.0), 1.5, pal.accent, 1.0);
-        for (n, (t, name)) in TABS.iter().enumerate() {
-            let r = line(n as f32);
+        self.g.fill(Rect::new(m.x, m.y + 8.0, 3.0, 16.0), 1.5, pal.accent, 1.0);
+        for (t, name, head) in &TABS {
+            let r = line(tab_y(*t));
+            if !head.is_empty() {
+                self.text(head, Font::Small, Rect::new(24.0, r.y - 18.0, 150.0, 16.0), 0.5);
+            }
             let (here, hot) = (*t == self.s.tab, self.hot(r));
             if hot && !here {
                 self.g.fill(r, 11.0, pal.fg, 0.05);
@@ -907,7 +929,7 @@ impl Pen<'_> {
             let st = &self.s.demo;
             let (w, h) = view::measure(self.g, st, &cfg, mode, &[], words, t);
             let v = View {
-                st, cfg: &cfg, mode, rows: &[], r: Rect::new(r.x + (r.w - w) / 2.0, r.y + y, w, h), bubble: 0.0, pod: (0.0, 34.0, false), pal, content: 1.0, ghost: (0.0, Rect::default()), side: 0.0,
+                st, cfg: &cfg, mode, rows: &[], r: Rect::new(r.x + (r.w - w) / 2.0, r.y + y, w, h), bubble: 0.0, pod: (0.0, 34.0, false), pal, content: 1.0, age: None, ghost: (0.0, Rect::default()), side: 0.0,
                 vol: 0.62, beat: f32::NAN, bars: Some([0.9, 0.6, 0.75, 0.4]), pointer: None, light: 0.0, swipe: None, scroll: 0.0, now: t, unix: unix(), clock: i.clock, date: i.date, fahrenheit: i.fahrenheit, battery: None,
             };
             let _ = view::draw(self.g, &v);
@@ -980,7 +1002,7 @@ impl Pen<'_> {
         let mut one = |st: &Island, mode: Mode, x: Option<f32>, y: f32, cfg: &Config| {
             let (w, h) = view::measure(self.g, st, cfg, mode, &[], words, t);
             let v = View {
-                st, cfg, mode, rows: &[], r: Rect::new(x.unwrap_or(r.x + (r.w - w) / 2.0), y, w, h), bubble: 0.0, pod: (0.0, 34.0, false), pal, content: 1.0, ghost: (0.0, Rect::default()), side: 0.0,
+                st, cfg, mode, rows: &[], r: Rect::new(x.unwrap_or(r.x + (r.w - w) / 2.0), y, w, h), bubble: 0.0, pod: (0.0, 34.0, false), pal, content: 1.0, age: None, ghost: (0.0, Rect::default()), side: 0.0,
                 vol: 0.62, beat: f32::NAN, bars: None, pointer: None, light: 0.0, swipe: None, scroll: 0.0, now: t, unix: unix(), clock: i.clock, date: i.date, fahrenheit: i.fahrenheit, battery: None,
             };
             let _ = view::draw(self.g, &v);
@@ -1009,13 +1031,27 @@ impl Pen<'_> {
                     self.words(y, &format!("It goes to {usual}, and the download is no longer needed. In a folder of your own, you can choose to keep it there. To remove it, use the button here or Windows' list of apps."));
                 }
                 self.head(y, "With Windows");
-                self.card(y, vec![row("Start with Windows", "", flag(self.s.startup, Flag::Startup))]);
+                self.card(y, vec![row("Start with Windows", match self.s.startup {
+                    Startup::On => "From the folder it is in now",
+                    Startup::Off => "",
+                    Startup::Barred => "Switched off in Task Manager. Switch it on here to allow it again",
+                    Startup::Elsewhere => "Windows starts another copy. Switch it on to start this one",
+                    Startup::Admin => "Windows leaves it out: its file is set to always run as administrator",
+                }, flag(matches!(self.s.startup, Startup::On | Startup::Admin), Flag::Startup))]);
             }
             Tab::Themes => self.themes(y),
             Tab::Island => {
                 self.things(y);
                 self.head(y, "Music");
                 self.card(y, vec![row("Music on the island", "Always keeps it there while it is paused", pick(&c.music, &[("Always", When::Always), ("While it plays", When::Needed), ("Off", When::Off)], Do::Music))]);
+                self.head(y, "Greeting and news");
+                let mut v = vec![
+                    row("Greet me", "Hello and the weather a minute after the start, then something new now and then", flag(c.greet, Flag::Greet)),
+                    row("Something new every", "Never over music, notifications, full screen or quiet hours", Ctl::Dial(Dial::GreetEvery)),
+                    row("Your name", if c.name.is_empty() { "As your Windows account has it" } else { c.name.as_str() }, Ctl::Buttons(vec![("Show it now".into(), Do::Greet), ("Change…".into(), Do::Name)])),
+                ];
+                v[1..].iter_mut().for_each(|r| r.on = c.greet);
+                self.card(y, v);
                 self.head(y, "File shelf");
                 self.card(y, vec![row("Drop files on the island", "They stay where they are, but are at hand to drag anywhere", flag(c.shelf_on, Flag::Shelf))]);
                 self.head(y, "Weather");
@@ -1148,7 +1184,7 @@ impl Pen<'_> {
                     v.push(row("In use now", now, Ctl::Buttons(vec![("Save as a profile".into(), Do::SaveProfile)])));
                 }
                 self.card(y, v);
-                self.words(y, "Switch from the Sound page, the right-click menu or with a shortcut.");
+                self.words(y, "Switch from the Sound page, the taskbar icon's menu or with a shortcut.");
                 if !a.outputs.is_empty() {
                     self.head(y, "What your devices are");
                     self.card(y, a.outputs.iter().map(|e| {
@@ -1584,7 +1620,7 @@ fn device(d: &Device, c: &Config) -> Row {
 }
 
 /// The picture beside a page's name.
-fn sign(g: &Gfx, t: Tab, x: f32, y: f32, c: Rgb, a: f32) {
+pub fn sign(g: &Gfx, t: Tab, x: f32, y: f32, c: Rgb, a: f32) {
     let w = 1.6;
     match t {
         Tab::General => {

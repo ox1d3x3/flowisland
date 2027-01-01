@@ -149,7 +149,7 @@ pub fn program() -> Option<PathBuf> {
     Some(installed()?.1)
 }
 
-fn same(a: &Path, b: &Path) -> bool {
+pub fn same(a: &Path, b: &Path) -> bool {
     matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
