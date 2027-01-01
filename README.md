@@ -142,6 +142,12 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 - **Lyrics** that follow the song, on the closed island and on a page of their own where a click on a line jumps there. They come from LRCLIB and are off until you switch them on with the button beside the title. Not every song has them, and some only without times.
 - Works with any player that appears in Windows' own media controls.
 
+### Displays
+- **Brightness** of every display that takes it from the PC, from the open island or with a shortcut, together or one by one.
+- **Refresh rate** with one click for each display. A new one goes back by itself after 15 seconds unless you keep it.
+- **Night light** on or off from the open island, and its strength.
+- **What else a monitor offers**: contrast, colour temperature, red, green and blue, picture mode, volume, input and HDR. Only what yours answers to is shown.
+
 ### Look
 - Floating island or Mac-style notch.
 - Black, white, or matching Windows, with a solid or glass background.
@@ -204,6 +210,8 @@ Switch them on under **Settings › Shortcuts**. Click one there to choose other
 | Ctrl + Alt + Q | Quiet now, or not any more |
 | Ctrl + Alt + C | Show what was copied |
 | Ctrl + Alt + Space | Quick search |
+| Ctrl + Alt + Page Up, Page Down | Brighter, darker |
+| Ctrl + Alt + L | Night light on or off |
 
 On keyboards with an AltGr key, Ctrl + Alt is the same as AltGr. If you type characters with it, choose other keys.
 
@@ -226,6 +234,7 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 | | Distance from the top | 0 to 40 | 8 |
 | | Display | Any connected one | The main one |
 | | Remember what was copied | On or off | On |
+| | Control the displays, and all of them together | On or off | On |
 | | Lyrics | On the island, Page only, Off | Off |
 | **Behaviour** | Open on hover | On or off, after 0.04 to 1 second | On, 0.08 seconds |
 | | Close after the pointer leaves | 0.2 to 3 seconds | 0.7 seconds |
@@ -301,6 +310,8 @@ The ways to read them come from [Battery Hub](https://github.com/battery-hub/bat
 
 **A headset's page says another app is using it.** Headsets talk to one app at a time. Close the maker's app on your phone.
 
+**A monitor has no brightness slider.** It doesn't answer over its cable. Look for **DDC/CI** in the monitor's own menu and switch it on. Some docks, adapters and most televisions don't pass it on.
+
 **No weather.** Windows only shares where the PC is if **Location** is on for desktop apps. Or choose a town under **Settings › Island**.
 
 **The volume of an app is not listed.** Apps appear once they have played sound on the current output.
@@ -323,6 +334,8 @@ The report leaves out towns, people, files, sound profiles and app names, and yo
 - AirPods and Beats show their levels only. Windows can't reach their noise control without a special driver.
 - Of the headset controls, only some have been tried on real hardware. Headsets of the same brand can differ.
 - The island shows on one display at a time.
+- Monitors differ in what they take from a PC, and some say they took a setting when they did not. Most have not been tried with FlowIsland itself yet.
+- Windows has no documented way to switch the night light or set how bright ordinary windows are in HDR. FlowIsland uses Windows' own settings for both, which a future update could change.
 - Windows has no documented way to choose the default sound device. FlowIsland uses the same internal interface as other sound switchers, which a future Windows update could change.
 
 ## Privacy

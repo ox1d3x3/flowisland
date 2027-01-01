@@ -6,6 +6,7 @@ pub mod calendar;
 pub mod clips;
 pub mod config;
 pub mod device;
+pub mod display;
 pub mod downloads;
 pub mod files;
 pub mod gear;
