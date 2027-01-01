@@ -18,6 +18,7 @@ pub mod privacy;
 pub mod progress;
 pub mod history;
 pub mod keys;
+pub mod lyrics;
 pub mod pace;
 pub mod rank;
 pub mod razer;

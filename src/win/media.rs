@@ -7,6 +7,7 @@ use std::time::Duration;
 use windows::core::Result;
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::*;
+use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 pub enum Cmd {
@@ -121,10 +122,12 @@ fn read(s: &Session, art: &mut (String, Option<Arc<Image>>)) -> Result<Media> {
         m.position = t.Position().map_or(0.0, |t| t.duration as f64 / 1e7);
         m.duration = t.EndTime().map_or(0.0, |t| t.duration as f64 / 1e7);
         // The position was true when the player last reported it, not now.
-        let stamp = t.LastUpdatedTime().map_or(0, |t| t.universal_time) / 10_000_000 - 11_644_473_600;
-        let late = super::unix() - stamp;
-        if playing && (0..86_400).contains(&late) {
-            m.at -= late as f64;
+        // Both in units of 100 ns. Lyrics need more than whole seconds.
+        let time = unsafe { GetSystemTimePreciseAsFileTime() };
+        let now = ((time.dwHighDateTime as i64) << 32) | time.dwLowDateTime as i64;
+        let late = (now - t.LastUpdatedTime().map_or(0, |t| t.universal_time)) as f64 / 1e7;
+        if playing && (0.0..86_400.0).contains(&late) {
+            m.at -= late;
         }
     }
     let key = format!("{}\n{}", m.title, m.artist);

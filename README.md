@@ -43,7 +43,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 | **Light** | One program of about 2 MB. It draws only when something changes. |
 | **Looks after itself** | Checks every update before installing it, and goes back if a new version can't run. |
 | **Open source** | Free to use, change and share under the MIT licence. |
-| **Private** | No account and no tracking. It connects to GitHub for updates and to Open-Meteo for the weather, and you can switch off both. |
+| **Private** | No account and no tracking. It connects to GitHub for updates and to Open-Meteo for the weather, and you can switch off both. Calendars and lyrics connect only once you add or switch them on. |
 
 <details>
 <summary><b>Contents</b></summary>
@@ -139,6 +139,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 - Album art, title, previous, play, next, and a bar you can click to jump.
 - Four bars that show the music itself, from bass to treble.
 - The played part of the bar glows in the colour of the album art.
+- **Lyrics** that follow the song, on the closed island and on a page of their own where a click on a line jumps there. They come from LRCLIB and are off until you switch them on with the button beside the title. Not every song has them, and some only without times.
 - Works with any player that appears in Windows' own media controls.
 
 ### Look
@@ -222,6 +223,7 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 | | Distance from the top | 0 to 40 | 8 |
 | | Display | Any connected one | The main one |
 | | Remember what was copied | On or off | On |
+| | Lyrics | On the island, Page only, Off | Off |
 | **Behaviour** | Open on hover | On or off, after 0.04 to 1 second | On, 0.08 seconds |
 | | Close after the pointer leaves | 0.2 to 3 seconds | 0.7 seconds |
 | | When idle | Stays bright, Dims, Hides; after 5 to 120 seconds; how bright | Dims to 42% after 20 seconds |
@@ -325,6 +327,7 @@ FlowIsland has no accounts or tracking. It connects to these places only:
 - **GitHub**, to look for and download updates. It sends nothing about you beyond what any download does, and its version number. Turn off **Install updates automatically** and it connects only when you choose **Check now**.
 - **[Open-Meteo](https://open-meteo.com)**, for the weather. It sends your position rounded to about a kilometre, or the name of the town you type, and nothing else. Untick **Weather** under **Show on the island** and it never connects there.
 - **The calendars you add**, each at its own server, every 15 minutes. Without one it connects nowhere. Whoever has such a link can read the calendar, so the links are kept encrypted for your Windows account in `calendars.dat`, and never appear in the settings, a log or a report. Meetings are kept in memory only.
+- **[LRCLIB](https://lrclib.net)**, for lyrics, only once you switch them on. It is sent the title, artist and length of what plays in any player Windows knows of, which includes videos in a browser. With **Page only**, it is asked only when you open that page. The words are kept in memory only.
 
 For the music bars, FlowIsland follows what the PC plays while music plays and the bars are on the screen. It turns the sound into four numbers at once, and nothing is kept or sent. It never uses the microphone.
 
@@ -363,7 +366,7 @@ Bug reports and device reports are welcome in [issues](https://github.com/ox1d3x
 
 ## Credits
 
-Made by [Ox1d3x3](https://github.com/ox1d3x3). Reading wireless batteries builds on the work of [Battery Hub](https://github.com/battery-hub/battery-hub), HeadsetControl, OpenRazer and Solaar, and the headset controls on that of several more; see [NOTICE.md](NOTICE.md). Weather data by [Open-Meteo.com](https://open-meteo.com), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Made by [Ox1d3x3](https://github.com/ox1d3x3). Reading wireless batteries builds on the work of [Battery Hub](https://github.com/battery-hub/battery-hub), HeadsetControl, OpenRazer and Solaar, and the headset controls on that of several more; see [NOTICE.md](NOTICE.md). Weather data by [Open-Meteo.com](https://open-meteo.com), under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Lyrics come from [LRCLIB](https://lrclib.net) and belong to their authors.
 
 ## Licence
 

@@ -108,6 +108,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'the next meeting does not show as it should' }
           python tools/clipboard.py target/release/FlowIsland.exe
           if ($LASTEXITCODE) { throw 'what was copied does not wait on the island as it should' }
+          python tools/lyrics.py target/release/FlowIsland.exe
+          if ($LASTEXITCODE) { throw 'lyrics do not follow the song' }
           python tools/install_test.py target/release/FlowIsland.exe shots
           if ($LASTEXITCODE) { throw 'installing or removing does not work' }
       - name: Update from a local stand-in for GitHub

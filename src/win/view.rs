@@ -8,6 +8,7 @@ use crate::core::device::{Class, Device, Link};
 use crate::core::greet::{Line as Said, Part, Sign};
 use crate::core::headset::{self, Set, State, Status};
 use crate::core::items::{Thing, When};
+use crate::core::lyrics::{Found, Show, Words};
 use crate::core::progress::Source;
 use crate::core::shelf::count;
 use crate::core::stats::{bytes, part, Load};
@@ -104,6 +105,10 @@ pub enum Act {
     Clip(u64),
     DropClip(u64),
     ClearClips,
+    /// Plays from here, in seconds.
+    SeekTo(f64),
+    /// Switches the lyrics on.
+    Lyrics,
     /// Shows a file of the Downloads folder in Explorer, or the folder for an empty name.
     Reveal(String),
     WelcomeDone,
@@ -189,7 +194,7 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
         }
         Mode::Activity => {
             let items = idle_width(&items(g, st, cfg, words, true, now));
-            (if st.live_media(now) { 196.0 } else { 112.0 } + if items > 0.0 { items + 12.0 } else { 0.0 }, 34.0)
+            (if st.live_media(now) { if on_island(st, cfg) { (st.words.wide + 78.0).clamp(196.0, 372.0) } else { 196.0 } } else { 112.0 } + if items > 0.0 { items + 12.0 } else { 0.0 }, 34.0)
         }
         Mode::Hud if matches!(st.hud(), Some(Hud::Device(..))) => (292.0, 58.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Meeting(..))) => (372.0, 62.0),
@@ -218,7 +223,7 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
             _ => return (168.0, 40.0),
         },
         Mode::Expanded if st.page == Page::Sound => (WIDE, 52.0 + sound_height(st, cfg).1 + 14.0),
-        Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices | Page::Battery | Page::Pc | Page::Shelf | Page::Clips) => (WIDE, 50.0 + pages::height(st) + 14.0),
+        Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices | Page::Battery | Page::Pc | Page::Shelf | Page::Clips | Page::Lyrics) => (WIDE, 50.0 + pages::height(st) + 14.0),
         Mode::Expanded if st.page == Page::Headset => (WIDE, 52.0 + headset_height(st).1 + 14.0),
         Mode::Expanded => {
             let mut h = 52.0 + sensors_height(st) + st.downloads.active(now).len().min(3) as f32 * SENSOR_H + if meeting(st).is_some() { SENSOR_H } else { 0.0 } + if st.shelf.is_empty() && st.clips.list.is_empty() { 0.0 } else { SENSOR_H };
@@ -950,7 +955,12 @@ fn activity(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
             Some(i) => g.image(i, art, 7.0),
             None => note(g, art, v.pal.accent),
         }
-        g.text(&m.title, Font::Pill, Rect::new(r.x + 37.0, r.y, r.w - 76.0, r.h), v.pal.fg, 0.92, Align::Left);
+        let port = Rect::new(r.x + 37.0, r.y, r.w - 76.0, r.h);
+        let at = m.now_at(v.now);
+        match v.st.words.sung(at).filter(|_| m.playing && on_island(v.st, v.cfg)) {
+            Some((i, t)) => sing(g, v, m, (i, t, at), port),
+            None => g.text(&m.title, Font::Pill, port, v.pal.fg, 0.92, Align::Left),
+        }
         bars(g, r.x + r.w - 32.0, cy, v, m.playing);
     } else if let Some(end) = v.st.timer_end {
         let t = ((end - v.now) / v.st.timer_len.max(1.0)) as f32;
@@ -958,6 +968,49 @@ fn activity(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         g.ring(r.x + 19.0, cy, 8.0, t, 2.4, v.pal.accent, 1.0);
         g.text(&hms((end - v.now).ceil()), Font::Pill, Rect::new(r.x + 34.0, r.y, r.w - 48.0, r.h), v.pal.fg, 0.95, Align::Right);
     }
+}
+
+/// Whether the closed island shows the words of what plays.
+fn on_island(st: &Island, cfg: &Config) -> bool {
+    cfg.lyrics == Show::Island && matches!(st.words.found, Found::Timed(_))
+}
+
+/// Measures the words once, for the page and for the closed island.
+pub fn lay_words(g: &Gfx, w: &mut Words) {
+    let (mut y, mut tops, mut wide) = (0.0, vec![0.0], 0f32);
+    for i in 0..w.lines() {
+        let s = w.line(i);
+        // Words that don't fit break before the end of the line.
+        let n = if s.is_empty() { 0.4 } else { (g.text_width(s, Font::Lead) * 1.06 / (WIDE - 2.0 * PAD)).ceil().clamp(1.0, 4.0) };
+        y += 12.0 + 21.0 * n;
+        tops.push(y);
+        wide = wide.max(g.text_width(s, Font::Pill));
+    }
+    (w.tops, w.wide) = (tops, wide);
+}
+
+/// The line that is sung comes up from below, and the one before leaves above. A note where nobody sings.
+fn sing(g: &mut Gfx, v: &View, m: &Media, (i, t, at): (usize, f32, f64), port: Rect) {
+    let w = &v.st.words;
+    let Found::Timed(all) = &w.found else { return };
+    g.clip_rect(port, |g| {
+        let show = |i: Option<usize>, dy: f32, a: f32, done: f32| {
+            let s = match i {
+                Some(i) if !all[i].1.is_empty() => all[i].1.as_str(),
+                _ => m.title.as_str(),
+            };
+            // A long line moves along while it is sung.
+            let over = (g.text_width(s, Font::Pill) + 2.0 - port.w).max(0.0);
+            let x = port.x - over * ((done - 0.2) / 0.6).clamp(0.0, 1.0);
+            g.text(s, Font::Pill, Rect { x, y: port.y + dy, w: port.w + over, ..port }, v.pal.fg, 0.94 * a, Align::Left);
+        };
+        let until = all.get(i + 1).map_or(m.duration, |n| n.0);
+        let done = ((at - all[i].0) / (until - all[i].0).clamp(0.5, 8.0)) as f32;
+        if t < 1.0 {
+            show(i.checked_sub(1), -15.0 * t, 1.0 - t, 1.0);
+        }
+        show(Some(i), 15.0 * (1.0 - t), t, done);
+    });
 }
 
 /// An arrow that falls into a tray, over and over.
@@ -1290,6 +1343,7 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         Page::Pc => return pages::pc(g, v, hits),
         Page::Shelf => return pages::shelf(g, v, hits),
         Page::Clips => return pages::clips(g, v, hits),
+        Page::Lyrics => return pages::lyrics(g, v, hits),
     }
     let r = v.r;
     let (x, right) = (r.x + PAD, r.x + r.w - PAD);
@@ -1421,7 +1475,12 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
             Some(i) => g.image(i, art, 13.0),
             None => note(g, art, v.pal.accent),
         }
-        let tw = w - 68.0;
+        let b = Rect::new(right - 28.0, y + 14.0, 30.0, 30.0);
+        let (c, on) = (b.centre(), matches!(v.st.words.found, Found::Timed(_) | Found::Plain(_)));
+        g.dot(c.0, c.1, 14.0, v.pal.fg, if hot(v, b) { 0.2 } else { 0.08 });
+        lyrics_sign(g, c.0, c.1, 0.95, if on { v.pal.accent } else { v.pal.fg }, 0.9);
+        hits.push(Hit { r: b, act: Act::Page(Page::Lyrics), swipe: None });
+        let tw = w - 68.0 - 38.0;
         g.text(if md.title.is_empty() { "Playing" } else { &md.title }, Font::Title, Rect::new(x + 68.0, y + 10.0, tw, 20.0), v.pal.fg, 1.0, Align::Left);
         g.text(&md.artist, Font::Body, Rect::new(x + 68.0, y + 30.0, tw, 18.0), v.pal.fg, 0.62, Align::Left);
         if md.duration > 1.0 {
@@ -1964,7 +2023,16 @@ pub fn moon(g: &Gfx, x: f32, y: f32, r: f32, c: Rgb, a: f32) {
     pages::moon(g, x, y, r / 6.6, c, a);
 }
 
-/// A tray with a sheet in it, about 16 units wide at `k` 1.
+/// Lines of text and a note.
+pub fn lyrics_sign(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
+    let w = 1.6 * k.sqrt();
+    for (dy, l) in [(-5.0, 12.0), (0.0, 6.5), (5.0, 4.5)] {
+        g.line(&[(x - 7.0 * k, y + dy * k), (x + (l - 7.0) * k, y + dy * k)], w, c, a * 0.8);
+    }
+    g.dot(x + 2.9 * k, y + 5.2 * k, 2.1 * k, c, a);
+    g.path(&[(x + 4.9 * k, y + 5.2 * k), (x + 4.9 * k, y - 1.4 * k), (x + 7.6 * k, y + 0.4 * k)], w, c, a);
+}
+
 /// Two sheets, one over the other.
 pub fn clip_sign(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
     let w = 1.5 * k.sqrt();

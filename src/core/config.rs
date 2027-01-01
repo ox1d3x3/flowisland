@@ -113,6 +113,8 @@ pub struct Config {
     pub shelf_on: bool,
     #[serde(deserialize_with = "or_usual")]
     pub shelf: Vec<String>,
+    /// Words of the song that plays.
+    pub lyrics: super::lyrics::Show,
     /// Remember what was copied, while the program runs.
     pub clips: bool,
     /// Percentage for the low battery warning. 0 is off.
@@ -264,6 +266,7 @@ impl Default for Config {
             shelf_on: true,
             shelf: vec![],
             clips: true,
+            lyrics: Default::default(),
             auto_update: true,
             detailed_log: false,
             failed_update: String::new(),

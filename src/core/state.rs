@@ -3,6 +3,7 @@ use super::agenda::{Agenda, Event, Known, Meeting, Stage};
 use super::audio::Audio;
 use super::calendar::Calendar;
 use super::clips::Clips;
+use super::lyrics::Words;
 use super::device::{Device, Devices};
 use super::downloads::Downloads;
 use super::greet::Brief;
@@ -147,6 +148,8 @@ pub enum Page {
     Shelf,
     /// What was copied lately.
     Clips,
+    /// The words of what plays.
+    Lyrics,
 }
 
 pub struct Group {
@@ -190,6 +193,7 @@ pub struct Island {
     pub progress: Progress,
     pub shelf: Vec<Item>,
     pub clips: Clips,
+    pub words: Words,
     /// Files are being held over the island.
     pub dragged: bool,
     pub history: History,

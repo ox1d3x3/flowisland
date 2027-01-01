@@ -1,9 +1,10 @@
 //! The calendar, weather and devices pages, and the weather's icons.
 use super::gfx::{Align, Font, Gfx, Rect};
-use super::view::{age, button, clip_sign, device_ring, heading, hot, in_view, level_colour, scrollbar, tray, stage, switch, Act, Hit, View, PAD, SOUND_H};
+use super::view::{age, button, clip_sign, lyrics_sign, device_ring, heading, hot, in_view, level_colour, scrollbar, tray, stage, switch, Act, Hit, View, PAD, SOUND_H};
 use crate::core::calendar::{days_in, week, Date};
 use crate::core::clips::{Kind, What};
 use crate::core::device::{Device, Link};
+use crate::core::lyrics::{Found, Show};
 use crate::core::history::{span, Point, DAY};
 use crate::core::state::{Island, Page};
 use crate::core::stats::{bytes, part, since, Reading};
@@ -24,6 +25,8 @@ const CHART_H: f32 = 112.0;
 const TILE_H: f32 = 96.0;
 const FILE_H: f32 = 48.0;
 const CLIP_H: f32 = 46.0;
+/// Lyrics in view at once.
+const WORDS_H: f32 = 330.0;
 
 /// Height under a page's title.
 pub fn height(st: &Island) -> f32 {
@@ -34,6 +37,7 @@ pub fn height(st: &Island) -> f32 {
             None => 112.0,
         },
         Page::Clips => clips_height(st).1 + if st.clips.list.is_empty() { 0.0 } else { 40.0 },
+        Page::Lyrics => if st.words.lines() == 0 { 150.0 } else { WORDS_H + 30.0 },
         Page::Shelf => shelf_height(st).1 + if st.shelf.is_empty() { 0.0 } else { 40.0 },
         Page::Pc => 2.0 * (TILE_H + 8.0) + 48.0 + 26.0,
         Page::Battery => 64.0 + 44.0 + CHART_H + 26.0 + 20.0,
@@ -224,6 +228,77 @@ pub fn clips(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     let b = Rect::new(x + w - 60.0, y, 60.0, 28.0);
     g.text("Clear", Font::Small, b, if hot(v, b) { v.pal.fg } else { v.pal.accent }, 1.0, Align::Right);
     hits.push(Hit { r: b, act: Act::ClearClips, swipe: None });
+}
+
+/// How far the lyrics can scroll. Those with times have the line that is sung in the middle.
+pub fn lyrics_scroll(st: &Island) -> f32 {
+    if matches!(st.words.found, Found::Timed(_)) { st.words.full() } else { (st.words.full() - WORDS_H).max(0.0) }
+}
+
+/// The words of what plays. A click on a line plays from there.
+pub fn lyrics(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
+    let r = v.r;
+    let (x, w) = (r.x + PAD, r.w - 2.0 * PAD);
+    heading(g, v, "Lyrics", 90.0, hits);
+    let words = &v.st.words;
+    let media = v.st.media.as_ref();
+    if let Some(m) = media {
+        g.text(&m.title, Font::Small, Rect::new(x + 130.0, r.y + 16.0, w - 130.0, 22.0), v.pal.fg, 0.55, Align::Right);
+    }
+    let port = Rect::new(r.x, r.y + 50.0, r.w, height(v.st) - if words.lines() == 0 { 0.0 } else { 30.0 });
+    hits.push(Hit { r: Rect { h: r.h - 50.0, ..port }, act: Act::Nothing, swipe: None });
+    if words.lines() == 0 {
+        g.fill(Rect::new(x - 4.0, port.y, w + 8.0, port.h), 18.0, v.pal.fg, 0.05);
+        let (cx, _) = port.centre();
+        let off = v.cfg.lyrics == Show::Off;
+        lyrics_sign(g, cx, port.y + if off { 24.0 } else { 52.0 }, 1.5, v.pal.fg, 0.8);
+        let say = |s: &str, y: f32, h: f32| g.text(s, Font::Body, Rect::new(x + 8.0, port.y + y, w - 16.0, h), v.pal.fg, 0.7, Align::Centre);
+        if off {
+            say("Words that follow the song, from LRCLIB, a free collection.", 44.0, 20.0);
+            say("It is sent the title, artist and length of what plays.", 63.0, 20.0);
+            return button(g, v, Rect::new(cx - 60.0, port.y + 98.0, 120.0, 32.0), "Switch on", true, Act::Lyrics, hits);
+        }
+        return say(match &words.found {
+            _ if media.is_none() => "Nothing plays",
+            Found::Looking => "Looking for the words…",
+            Found::Away => "LRCLIB can't be reached right now",
+            Found::Instrumental => "Nobody sings in this one",
+            _ => "There are no lyrics for this",
+        }, 84.0, 22.0);
+    }
+    let at = media.map_or(0.0, |m| m.now_at(v.now));
+    let (timed, sung) = (matches!(words.found, Found::Timed(_)), words.sung(at));
+    let (fade, seek) = (g.fade, media.is_some_and(|m| m.can_seek));
+    let lead = if timed { port.h / 2.0 } else { 0.0 };
+    g.clip_rect(port, |g| {
+        for i in 0..words.lines() {
+            let (top, end) = (words.tops[i], words.tops[i + 1]);
+            let b = Rect::new(x - 8.0, port.y + lead + top - v.scroll, w + 16.0, end - top);
+            if b.y + b.h <= port.y || b.y >= port.y + port.h {
+                continue;
+            }
+            let over = timed && seek && hot(v, b) && v.pointer.is_some_and(|p| port.has(p));
+            if over {
+                g.fill(b, 12.0, v.pal.fg, 0.07);
+            }
+            let bright = match sung {
+                _ if !timed => 0.85,
+                Some((n, t)) if n == i => 0.38 + 0.62 * t,
+                Some((n, t)) if n == i + 1 => 1.0 - 0.62 * t,
+                _ => 0.38,
+            };
+            // Lines come and go softly at the edges.
+            let edge = (b.y + b.h / 2.0 - port.y).min(port.y + port.h - b.y - b.h / 2.0);
+            g.fade = fade * (edge / 44.0).clamp(0.12, 1.0);
+            g.text_lines(words.line(i), Font::Lead, Rect::new(x, b.y + 6.0, w, b.h), v.pal.fg, if over { bright.max(0.75) } else { bright }, Align::Left, true);
+            if let (Found::Timed(all), true) = (&words.found, timed && seek) {
+                hits.extend(in_view(vec![Hit { r: b, act: Act::SeekTo(all[i].0), swipe: None }], port));
+            }
+        }
+    });
+    g.fade = fade;
+    let s = if timed { "Words from LRCLIB" } else { "Words from LRCLIB, without times for this song" };
+    g.text(s, Font::Small, Rect::new(x, port.y + port.h + 8.0, w, 20.0), v.pal.fg, 0.45, Align::Left);
 }
 
 fn arrow(g: &mut Gfx, v: &View, r: Rect, way: f32, act: Act, hits: &mut Vec<Hit>) {

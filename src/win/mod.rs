@@ -16,6 +16,7 @@ mod install;
 mod installs;
 mod keep;
 mod listen;
+mod lyrics;
 mod media;
 mod menu;
 mod notify;
@@ -43,6 +44,7 @@ pub use shell::log;
 use crate::core::audio::{Audio, Level};
 use crate::core::device::Device;
 use crate::core::headset::Status;
+use crate::core::lyrics::{Found, Song};
 use crate::core::progress::{End, Job, Source};
 use crate::core::sensors::Use;
 use crate::core::state::{Image, Media, Raw};
@@ -71,6 +73,8 @@ pub enum Msg {
     Weather(weather::News),
     Agenda(agenda::News),
     Clip(clips::News),
+    /// The words of this song, or why there are none.
+    Lyrics(Song, Found),
     /// The output changed, by us or anyone else.
     Volume(Level),
     Mic(Level),
@@ -117,6 +121,7 @@ impl Msg {
             Msg::Weather(_) => "weather",
             Msg::Agenda(_) => "calendars",
             Msg::Clip(_) => "clipboard",
+            Msg::Lyrics(..) => "lyrics",
             Msg::Volume(_) => "volume",
             Msg::Mic(_) => "microphone level",
             Msg::Audio(_) => "sound",

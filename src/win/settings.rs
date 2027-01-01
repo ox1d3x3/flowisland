@@ -8,6 +8,7 @@ use crate::core::config::{Config, Dial, IdleMode, Look, Motion, Source, MAX_MIXE
 use crate::core::device::{Class, Device, Link};
 use crate::core::audio::{Profile, KINDS, MAX_PROFILES};
 use crate::core::items::{Item, Set, Thing, When};
+use crate::core::lyrics::Show;
 use crate::core::keys::{Combo, Hotkey};
 use crate::core::rules::{clock, Rule, MAX_PEOPLE};
 use crate::core::spring::Spring;
@@ -160,6 +161,7 @@ pub enum Do {
     Move(Thing, usize),
     Items(Set),
     Music(When),
+    Lyrics(Show),
     Fahrenheit(bool),
     Display(String),
     Device(String),
@@ -1049,7 +1051,8 @@ impl Pen<'_> {
             Tab::Island => {
                 self.things(y);
                 self.head(y, "Music");
-                self.card(y, vec![row("Music on the island", "Always keeps it there while it is paused", pick(&c.music, &[("Always", When::Always), ("While it plays", When::Needed), ("Off", When::Off)], Do::Music))]);
+                self.card(y, vec![row("Music on the island", "Always keeps it there while it is paused", pick(&c.music, &[("Always", When::Always), ("While it plays", When::Needed), ("Off", When::Off)], Do::Music)),
+                    row("Lyrics", "Sends title, artist and length to LRCLIB", pick(&c.lyrics, &[("On the island", Show::Island), ("Page only", Show::Page), ("Off", Show::Off)], Do::Lyrics))]);
                 self.head(y, "Greeting and news");
                 let mut v = vec![
                     row("Greet me", "Hello and a summary after the start, then something new now and then", flag(c.greet, Flag::Greet)),
