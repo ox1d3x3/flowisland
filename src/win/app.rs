@@ -10,6 +10,7 @@ use crate::core::device::{Class, Device, Event, Link};
 use crate::core::progress::{End, Job, Source as From};
 use crate::core::history::History;
 use crate::core::headset::{Brand, Choice, Power, Powers, State, Status, Switch, Topic};
+use crate::core::items::{Set, Thing, When};
 use crate::core::keys::{Combo, Hotkey};
 use crate::core::pace::Pace;
 use crate::core::rank::Kind;
@@ -17,7 +18,7 @@ use crate::core::rules::{Rule, MAX_PEOPLE};
 use crate::core::sensors::Use;
 use crate::core::shelf::{add, items, Item};
 use crate::core::spring::Spring;
-use crate::core::stats::{Load, Reading};
+use crate::core::stats::Reading;
 use crate::core::state::{DeviceNews, Hud, Image, Island, Media, Mode, Page, Raw};
 use crate::core::theme::{dominant, Hex, Mix, Palette, Rgb, DEFAULT_ACCENT, THEMES};
 use crate::core::update::{UpdateNews, RELEASES};
@@ -253,6 +254,8 @@ struct App {
     only_bars: bool,
     /// What is left of the previous picture, 1 to 0, and where it was.
     ghost: (f32, Rect),
+    /// Which things the closed island showed last.
+    lineup: u64,
     side: f32,
     /// Shift and the wheel, until it adds up to a step.
     turned: f32,
@@ -441,7 +444,7 @@ impl App {
             bubble: Spring::new(0.0, 0.45, 0.25), pod: Spring::new(0.0, 0.8, 0.3), pod_w: Spring::new(34.0, 0.4, 0.1), hangs: true, aside: false, sample: None, installs: None, covers: None, covers_asked: false, quieter: None, quiet: None, quiet_at: f64::MIN, quiet_look: 0.0, content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
             tone: Spring::new(back.is_light() as u8 as f32, 0.45, 0.0), back, second: accent,
-            vol: Spring::new(0.0, 0.22, 0.0), beat: f32::NAN, peak: Default::default(), metering: Default::default(), bars_were: 0, only_bars: false, ghost: (0.0, Rect::default()), side: 0.0, turned: 0.0, animate: shell::animations(),
+            vol: Spring::new(0.0, 0.22, 0.0), beat: f32::NAN, peak: Default::default(), metering: Default::default(), bars_were: 0, only_bars: false, ghost: (0.0, Rect::default()), lineup: 0, side: 0.0, turned: 0.0, animate: shell::animations(),
             windows_light, panel: None, sliding: None, mode: Mode::Idle, page: Page::Home, accent, accent_to: accent, system_accent: accent, pointer: None, left_at: 0.0, rests: None, fahrenheit: uses_fahrenheit(),
             active_at: now(), press: None, clock, date, battery: system::battery(), output: None, volume: None, full: false, foreground: 0,
             shift: (0, 0), shift_at: now(), shown: false, lit: true, told: 0.0, tint: Default::default(), dirty: true, tick_ms: 0, bars_on: false, place: Default::default(), region: Default::default(), pace: Pace::new(refresh_rate(monitor)), hz: refresh_rate(monitor), demo, cfg,
@@ -949,7 +952,9 @@ impl App {
             Ask::Place => {
                 (self.st.no_weather, self.st.weather) = (None, None);
                 self.ask_weather(weather::Cmd::Find(s));
-                self.cfg.weather = true;
+                if !self.cfg.weather() {
+                    self.cfg.items.set(Thing::Weather, Thing::Weather.on());
+                }
                 self.save = true;
                 return self.open(Page::Weather);
             }
@@ -1289,7 +1294,7 @@ impl App {
             Act::WelcomeDone => {
                 self.st.welcome = false;
                 self.cfg.welcomed = true;
-                self.ask_weather(weather::Cmd::Want(self.cfg.weather, self.cfg.place.clone()));
+                self.ask_weather(weather::Cmd::Want(self.cfg.weather(), self.cfg.place.clone()));
                 self.save = true;
             }
         }
@@ -1419,7 +1424,7 @@ impl App {
         if self.st.timer_end.is_some() || self.st.expanded {
             self.dirty = true;
         }
-        if t - self.active_at > self.cfg.idle_after as f64 && self.alpha.target > 0.9 && self.mode == Mode::Idle {
+        if t - self.active_at > self.cfg.idle_after as f64 && self.alpha.target > 0.9 && matches!(self.mode, Mode::Idle | Mode::Activity) {
             self.dirty = true;
         }
         // Nothing is on screen and nobody is using it, so a restart goes unnoticed.
@@ -1553,9 +1558,17 @@ impl App {
 
         // Worked out here so that it can never lag behind or be forgotten.
         self.st.pc = this_pc(self.battery);
+        self.st.music = self.cfg.music;
         let mode = self.st.mode(t);
         let before = self.rect();
         let mut changed = mode != self.mode;
+        let lineup = view::lineup(&self.g, &self.st, &self.cfg, (&self.clock, &self.date, self.fahrenheit()), mode, t);
+        if std::mem::replace(&mut self.lineup, lineup) != lineup && !changed {
+            // Something joined or left: the old picture fades into the new one while the island grows.
+            changed = true;
+            self.content.snap(0.0);
+            self.content.target = 1.0;
+        }
         if self.st.page == Page::Headset && self.st.headset_device().is_none() {
             self.go(Page::Home); // It was switched off or put away.
         }
@@ -1564,8 +1577,8 @@ impl App {
             _ if self.full || !self.lit => stats::Want::NOTHING,
             Page::Pc if self.st.expanded => stats::Want::every(1, true),
             // So that the page has something to show at once.
-            _ if self.st.expanded => stats::Want::every(1, self.cfg.load_gpu),
-            _ if self.cfg.loads().next().is_some() => stats::Want::every(2, self.cfg.load_gpu),
+            _ if self.st.expanded => stats::Want::every(1, self.cfg.items.shows(Thing::Graphics)),
+            _ if self.cfg.items.iter().any(|i| i.what.read() && i.when != When::Off) => stats::Want::every(2, self.cfg.items.shows(Thing::Graphics)),
             _ => stats::Want::NOTHING,
         };
         if want != self.want {
@@ -1649,9 +1662,11 @@ impl App {
             }
         }
         self.light.target = (self.pointer.is_some() && !self.aside) as u8 as f32;
-        let idle = mode == Mode::Idle && self.pointer.is_none() && !self.st.progress.busy() && t - self.active_at > self.cfg.idle_after as f64;
-        // Batteries that should always show and a microphone in use keep the island dimly visible.
-        let pinned = !view::tags(&self.st, &self.cfg).is_empty() || !self.st.sensors.list.is_empty();
+        // Paused music that stays is no reason to stay bright.
+        let still = mode == Mode::Idle || mode == Mode::Activity && self.st.timer_end.is_none() && self.st.media.as_ref().is_none_or(|m| !m.playing);
+        let idle = still && self.pointer.is_none() && !self.st.progress.busy() && t - self.active_at > self.cfg.idle_after as f64;
+        // What should always show and a microphone in use keep the island dimly visible.
+        let pinned = view::pinned(&self.st, &self.cfg);
         self.alpha.target = match self.cfg.idle {
             _ if self.full => 0.0,
             IdleMode::Dim if idle => dim,
@@ -1882,13 +1897,8 @@ impl App {
         }
         m.push(Entry::Line);
         let mut sub = vec![];
-        item(&mut sub, 16, "Time", c.time);
-        item(&mut sub, 15, "Date", c.date);
-        item(&mut sub, 17, "Weather", c.weather);
-        item(&mut sub, 71, "Batteries", c.island_batteries);
-        sub.push(Entry::Line);
-        for (i, (s, l)) in Load::ALL.iter().enumerate() {
-            item(&mut sub, 210 + i, s, c.loads().any(|x| x == *l));
+        for i in c.items.iter() {
+            item(&mut sub, 210 + i.what as usize, i.what.name(), i.when != When::Off);
         }
         m.push(Entry::More("Show on the island".into(), sub));
         if !c.profiles.is_empty() {
@@ -1950,9 +1960,6 @@ impl App {
                 return self.quit(how);
             }
             13 => return self.open(Page::Sound),
-            15 => set(Flag::Date),
-            16 => set(Flag::Time),
-            17 => set(Flag::Weather),
             18 => set(Flag::Hover),
             19 => set(Flag::QuietNow),
             n @ 160..=169 => return self.act(Act::Profile(n - 160)),
@@ -1961,9 +1968,11 @@ impl App {
                 Do::Rule(id, name, Rule::ALL[n - 200].1)
             }
             14 => return self.open(Page::Pc),
-            n @ 210..=213 => Do::Load(Load::ALL[n - 210].1),
+            n @ 210..=219 => {
+                let t = Thing::ALL[n - 210];
+                Do::When(t, if self.cfg.items.shows(t) { When::Off } else { t.on() })
+            }
             21 => return self.open(Page::Shelf),
-            71 => set(Flag::Batteries),
             81 => Do::Check,
             82 => Do::Update,
             83 => return shell::open(format!("{RELEASES}latest")),
@@ -2033,7 +2042,7 @@ impl App {
     /// Does what the menu or the settings window asked for.
     fn change(&mut self, d: Do) {
         trace::note(|| match &d {
-            Do::Flag(_) | Do::Turn(..) | Do::Notch(_) | Do::Motion(_) | Do::Idle(_) | Do::Load(_) | Do::Solid(_) | Do::Source(_) | Do::Look(_) => format!("setting {d:?}"),
+            Do::Flag(_) | Do::Turn(..) | Do::Notch(_) | Do::Motion(_) | Do::Idle(_) | Do::When(..) | Do::Move(..) | Do::Music(_) | Do::Items(_) | Do::Solid(_) | Do::Source(_) | Do::Look(_) => format!("setting {d:?}"),
             _ => format!("setting {}", trace::kind(&d)),
         });
         let before = self.cfg.clone();
@@ -2050,10 +2059,6 @@ impl App {
             Do::Flag(Flag::QuietNow) => return self.toggle_quiet(),
             Do::Flag(f) => {
                 let on = match f {
-                    Flag::Time => &mut c.time,
-                    Flag::Date => &mut c.date,
-                    Flag::Weather => &mut c.weather,
-                    Flag::Batteries => &mut c.island_batteries,
                     Flag::Hover => &mut c.hover,
                     Flag::Fullscreen => &mut c.minimise_fullscreen,
                     Flag::PixelShift => &mut c.pixel_shift,
@@ -2103,7 +2108,10 @@ impl App {
             Do::Solid(on) => c.true_black = on,
             Do::Idle(i) => c.idle = i,
             Do::Motion(m) => c.motion = m,
-            Do::Load(l) => *c.load_mut(l) ^= true,
+            Do::When(t, w) => c.items.set(t, w),
+            Do::Move(t, to) => c.items.place(t, to),
+            Do::Items(s) => c.items.choose(s),
+            Do::Music(w) => c.music = w,
             Do::Fahrenheit(f) if f != fahrenheit => c.fahrenheit = Some(f),
             Do::Display(name) => c.display = name,
             Do::Device(id) => {
@@ -2244,8 +2252,8 @@ impl App {
                 let _ = t.send(update::Cmd::Auto(c.auto_update));
             }
         }
-        if (c.weather, &c.place) != (before.weather, &before.place) {
-            self.ask_weather(weather::Cmd::Want(c.weather, c.place.clone()));
+        if (c.weather(), &c.place) != (before.weather(), &before.place) {
+            self.ask_weather(weather::Cmd::Want(c.weather(), c.place.clone()));
             (self.st.weather, self.st.no_weather) = (None, None);
         }
         if (&self.cfg.apps, &self.cfg.quiet) != (&before.apps, &before.quiet) {
@@ -2583,7 +2591,7 @@ pub fn run() -> Result<()> {
         app.stats = Some(stats::start(ui.clone()));
         app.devices = Some(devices::start(ui.clone(), app.cfg.devices));
         // Windows may ask whether it can share the place: not on top of the first card.
-        let ready = app.cfg.weather && !app.st.welcome;
+        let ready = app.cfg.weather() && !app.st.welcome;
         app.weather = Some(weather::start(ui.clone(), ready, app.cfg.place.clone()));
         let from = args.iter().position(|a| a == "--update-from").and_then(|i| args.get(i + 1).cloned());
         app.headset = Some(headset::start(ui.clone()));
@@ -2826,8 +2834,8 @@ fn report_text(cfg: &Config) -> String {
     let (tx, rx) = channel();
     let (sound, peak) = audio::start(Ui { tx, hwnd: 0 });
     let mut s = format!(
-        "FlowIsland {}\nThis PC's battery {:?}\nOn the island {}, read wireless devices {}, left off {}\n{}",
-        env!("CARGO_PKG_VERSION"), system::battery(), cfg.island_batteries, cfg.devices, cfg.hidden_devices.len(), devices::report()
+        "FlowIsland {}\nThis PC's battery {:?}\nOn the island {:?}, read wireless devices {}, left off {}\n{}",
+        env!("CARGO_PKG_VERSION"), system::battery(), cfg.items.when(Thing::Batteries), cfg.devices, cfg.hidden_devices.len(), devices::report()
     );
     s += &format!("\nHow busy {:?}", stats::once());
     let _ = sound.send(audio::Cmd::Watch(true));
@@ -2858,7 +2866,7 @@ fn report_text(cfg: &Config) -> String {
     };
     s += &format!("Do not disturb\n  {}\n", quiet::probe());
     s += &format!("Updates\n  {}\n", update::probe());
-    if cfg.weather {
+    if cfg.weather() {
         s += &format!("Weather service {}\n", weather::check());
     }
     s
@@ -2986,7 +2994,7 @@ fn snapshot(dir: &str) -> Result<()> {
     let hwnd = window(w!("FlowIslandSnapshot"), false)?;
     let (_tx, rx) = channel();
     let mut app = App::new(hwnd, Gfx::new(CANVAS_W, CANVAS_H, 2.0, false)?, rx, Config::default(), PathBuf::new(), true)?;
-    app.cfg.island_batteries = false;
+    app.cfg.items.set(Thing::Batteries, When::Off);
     app.animate = true;
     app.clock = "6:19".into();
     app.date = "Thu 31 Dec".into();
@@ -3009,14 +3017,14 @@ fn snapshot(dir: &str) -> Result<()> {
     let p = SAMPLE_ID;
     // Kinds of device, all on one island.
     let kinds = [(Class::Mouse, "Mouse"), (Class::Keyboard, "Keyboard"), (Class::Headset, "Headphones"), (Class::Earbuds, "Earbuds"), (Class::Speaker, "Speaker"), (Class::Controller, "Controller"), (Class::Phone, "Phone"), (Class::Watch, "Watch"), (Class::Pen, "Pen"), (Class::Laptop, "PC"), (Class::Display, "Display"), (Class::Other, "Other")];
-    app.cfg.island_batteries = true;
+    app.cfg.items.set(Thing::Batteries, When::Always);
     for (i, k) in kinds.chunks(4).enumerate() {
         app.st.devices = Default::default();
         app.st.devices.sync(k.iter().enumerate().map(|(n, k)| Device { id: k.1.into(), name: k.1.into(), class: k.0, battery: Some(92 - 27 * n as u8), charging: n == 1, link: Link::On, ..Default::default() }).collect(), 20);
         shot(&mut app, &format!("{}-icons", 34 + i));
     }
     app.st.devices = Default::default();
-    app.cfg.island_batteries = false;
+    app.cfg.items.set(Thing::Batteries, When::Off);
     shot(&mut app, "01-idle");
     app.cfg.notch = true;
     shot(&mut app, "02-notch-idle");
@@ -3089,7 +3097,7 @@ fn snapshot(dir: &str) -> Result<()> {
     app.st.show_hud(Hud::Update(UpdateNews::Ready("1.0.1".into())), now() + 60.0);
     shot(&mut app, "33-update-ready");
     app.st.tick(now() + 100.0, false);
-    app.cfg.island_batteries = true;
+    app.cfg.items.set(Thing::Batteries, When::Always);
     shot(&mut app, "25-always-idle");
     app.cfg.notch = true;
     shot(&mut app, "40-notch-batteries");
@@ -3202,7 +3210,7 @@ fn snapshot(dir: &str) -> Result<()> {
     app.st.media = None;
     app.st.audio = Audio::default();
     app.st.devices = Default::default();
-    app.cfg.island_batteries = false;
+    app.cfg.items.set(Thing::Batteries, When::Off);
     // The same states in the white theme.
     app.cfg.look = Look::White;
     app.cfg.notch = false;
@@ -3269,13 +3277,26 @@ fn snapshot(dir: &str) -> Result<()> {
     app.pointer = None;
     app.st.expanded = false;
     app.st.media = None;
-    app.cfg.load = true;
+    app.cfg.items.set(Thing::Processor, When::Always);
     shot(&mut app, "88-load");
-    (app.cfg.load_gpu, app.cfg.load_memory, app.cfg.load_net) = (true, true, true);
-    shot(&mut app, "89-loads");
-    for (_, l) in Load::ALL {
-        *app.cfg.load_mut(l) = false;
+    for t in [Thing::Graphics, Thing::Memory, Thing::Network] {
+        app.cfg.items.set(t, When::Always);
     }
+    shot(&mut app, "89-loads");
+    app.cfg.items.choose(Set::All);
+    app.st.audio = sample_audio();
+    shot(&mut app, "891-everything");
+    app.st.set_media(Some(sample_media()), now());
+    app.cfg.items.choose(Set::Usual);
+    for t in [Thing::Time, Thing::Processor, Thing::Disk, Thing::Volume] {
+        app.cfg.items.set(t, When::Always);
+    }
+    app.cfg.items.place(Thing::Volume, 0);
+    shot(&mut app, "892-beside-music");
+    app.cfg.items = Default::default();
+    app.cfg.items.set(Thing::Batteries, When::Off);
+    app.st.audio = Audio::default();
+    app.st.media = None;
     let t = now();
     let file = |n: u64| [("FlowIsland setup.exe.crdownload".to_string(), n), ("Holiday photos.zip.crdownload".to_string(), 3 * n)];
     app.st.downloads.sync(&[], t);
@@ -3366,7 +3387,7 @@ fn snapshot(dir: &str) -> Result<()> {
     let mut window = settings::Panel::picture(2.0, preview_island())?;
     app.quiet = Some(quiet::OFF.into());
     let shots = [
-        (62, "", Tab::Themes, 0.0, None), (63, "Neon", Tab::Themes, 420.0, Some((300.0, 520.0))), (64, "Aurora", Tab::Island, 0.0, None), (65, "Lavender", Tab::Behaviour, 0.0, None),
+        (62, "", Tab::Themes, 0.0, None), (63, "Neon", Tab::Themes, 420.0, Some((300.0, 520.0))), (64, "Aurora", Tab::Island, 0.0, None), (641, "", Tab::Island, 999.0, None), (65, "Lavender", Tab::Behaviour, 0.0, None),
         (66, "Sky", Tab::Alerts, 0.0, None), (67, "Graphite", Tab::Devices, 0.0, None), (68, "Gold", Tab::Advanced, 0.0, None), (69, "Rose", Tab::Themes, 0.0, None), (70, "Ember", Tab::About, 0.0, None),
         (76, "", Tab::Apps, 0.0, None), (77, "Lavender", Tab::Quiet, 0.0, None), (78, "", Tab::Quiet, 999.0, None), (79, "Graphite", Tab::Sound, 0.0, None), (80, "Aurora", Tab::Keys, 0.0, None), (97, "Gold", Tab::Advanced, 999.0, None),
     ];

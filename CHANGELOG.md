@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.16.0
+
+### Added
+- **You choose what always shows.** Settings › Island has one list with the time, date, weather, batteries, processor, graphics, memory, network, free disk space and volume. Set each to **Always**, **When needed** or **Off**, and drag them into the order you like.
+  - *Always* keeps it on the closed island, also beside music and a timer, and while the island hides itself.
+  - *When needed* shows it when it matters, such as a low battery, a processor over 80% busy or a fast download.
+- A live picture of your island above the list, by itself and beside music.
+- "A little", "The usual" and "Everything" to start from.
+- Free disk space and volume on the closed island.
+- Music can stay on the island while paused, or never show there.
+
+### Changed
+- When something joins or leaves the island, it fades over while the island grows or shrinks.
+- Your choices from before are kept. Processor, graphics, memory and network that you had on now also show beside music.
+
 ## 1.15.0
 
 ### Changed

@@ -86,7 +86,7 @@ pub fn nearly_empty(low: u8) -> u8 {
     if low >= 20 { 10 } else { low / 2 }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Devices {
     pub list: Vec<Device>,
     /// The level at which each was reported last.

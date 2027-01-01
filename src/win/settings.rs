@@ -6,11 +6,11 @@ use super::{now, pages, unix};
 use crate::core::config::{Config, Dial, IdleMode, Look, Motion, Source, MAX_MIXES};
 use crate::core::device::{Device, Link};
 use crate::core::audio::{Profile, MAX_PROFILES};
+use crate::core::items::{Item, Set, Thing, When};
 use crate::core::keys::{Combo, Hotkey};
 use crate::core::rules::{clock, Rule, MAX_PEOPLE};
 use crate::core::spring::Spring;
 use crate::core::state::{Island, Mode};
-use crate::core::stats::Load;
 use crate::core::theme::{Hex, Mix, Palette, Rgb, THEMES};
 use crate::core::update::UpdateNews;
 use std::cell::Cell;
@@ -34,6 +34,9 @@ const X: f32 = SIDE + 26.0;
 const WIDE: f32 = W - X - 26.0;
 const TOP: f32 = 62.0;
 const PREVIEW_H: f32 = 150.0;
+const CLOSED_H: f32 = 112.0;
+/// One line of the list of things.
+const LINE: f32 = 54.0;
 const TILE: (f32, f32) = (148.0, 92.0);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -68,10 +71,6 @@ const TABS: [(Tab, &str); 11] = [
 /// Settings that are on or off.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Flag {
-    Time,
-    Date,
-    Weather,
-    Batteries,
     Hover,
     Fullscreen,
     Startup,
@@ -124,6 +123,8 @@ pub enum Do {
     Square(Rect),
     Hue(Rect),
     Slide(Dial, Rect),
+    /// Takes hold of a thing in the list, to put it somewhere else.
+    Grab(Thing),
     /// The next keys pressed become this shortcut.
     Record(Hotkey),
     // Handled by the app.
@@ -137,8 +138,11 @@ pub enum Do {
     Solid(bool),
     Idle(IdleMode),
     Motion(Motion),
-    /// Keep this on the closed island, or not.
-    Load(Load),
+    /// When this shows on the closed island, and where in the row.
+    When(Thing, When),
+    Move(Thing, usize),
+    Items(Set),
+    Music(When),
     Fahrenheit(bool),
     Display(String),
     Device(String),
@@ -329,6 +333,10 @@ struct State {
     press: Option<Do>,
     /// Switches on their way.
     moving: HashMap<Flag, Spring>,
+    /// Where each thing of the island is in its list, on the way to its place.
+    lines: HashMap<Thing, Spring>,
+    /// Top of that list on the page last drawn, and its order.
+    list: (f32, Vec<Thing>),
     /// Marker beside the chosen page.
     mark: Spring,
     part: Part,
@@ -410,7 +418,7 @@ impl Panel {
     fn with(hwnd: HWND, g: Gfx, demo: Island, startup: bool, displays: Vec<Display>) -> Self {
         let s = State {
             tab: Tab::Themes, scroll: Spring::new(0.0, 0.25, 0.0), full: (0.0, 0.0), enter: Spring::new(0.0, 0.32, 0.0), hits: vec![], pointer: None, press: None,
-            moving: HashMap::new(), mark: Spring::new(0.0, 0.3, 0.2), part: Part::Accent, hsv: [0.0; 3], typed: None, recording: None, note: String::new(), armed: false, startup, displays, demo,
+            moving: HashMap::new(), lines: HashMap::new(), list: (0.0, vec![]), mark: Spring::new(0.0, 0.3, 0.2), part: Part::Accent, hsv: [0.0; 3], typed: None, recording: None, note: String::new(), armed: false, startup, displays, demo,
         };
         Self { hwnd, g, s, caption: u32::MAX, dirty: true, moving: false }
     }
@@ -521,7 +529,7 @@ impl Panel {
                     Do::Part(p) => s.part = p,
                     Do::Type => s.typed = Some(String::new()),
                     Do::Record(h) => s.recording = Some(h),
-                    Do::Square(_) | Do::Hue(_) | Do::Slide(..) => {}
+                    Do::Square(_) | Do::Hue(_) | Do::Slide(..) | Do::Grab(_) => {}
                     Do::Reset if !s.armed => s.armed = true,
                     a => {
                         s.armed = false;
@@ -562,7 +570,7 @@ impl Panel {
         let s = &mut self.s;
         let mut moving = false;
         s.enter.target = 1.0;
-        for x in [&mut s.scroll, &mut s.enter, &mut s.mark].into_iter().chain(s.moving.values_mut()) {
+        for x in [&mut s.scroll, &mut s.enter, &mut s.mark].into_iter().chain(s.moving.values_mut()).chain(s.lines.values_mut()) {
             if !i.animate {
                 x.snap(x.target);
             }
@@ -579,7 +587,7 @@ impl Panel {
             s.hits = hits;
         });
         // Switches that were touched have only just been told to move.
-        moving |= s.moving.values().any(|x| !x.settled()) || !s.scroll.settled();
+        moving |= s.moving.values().chain(s.lines.values()).any(|x| !x.settled()) || !s.scroll.settled();
         self.moving = moving;
         self.dirty = ok.is_err();
         if ok.is_ok() && !self.hwnd.is_invalid() {
@@ -668,6 +676,11 @@ impl State {
                 let (min, max, _) = d.range();
                 Some(Do::Turn(d, min + (along(r) * (max - min) as f32).round() as u32))
             }
+            Do::Grab(t) => {
+                let (top, order) = &self.list;
+                let to = (((p.1 - top) / LINE).floor().max(0.0) as usize).min(order.len().saturating_sub(1));
+                (order.get(to) != Some(&t)).then_some(Do::Move(t, to))
+            }
             Do::Hue(r) => {
                 self.hsv[0] = along(r).min(0.999);
                 Some(self.chosen())
@@ -739,6 +752,12 @@ impl Pen<'_> {
         self.text(title, Font::Clock, Rect::new(X, 16.0, 220.0, 34.0), 1.0);
         self.g.text(&self.s.note, Font::Body, Rect::new(X + 220.0, 18.0, WIDE - 220.0, 30.0), pal.accent, 1.0, Align::Right);
         let mut top = TOP;
+        if self.s.tab == Tab::Island {
+            self.closed(Rect::new(X, TOP, WIDE, CLOSED_H));
+            self.g.fade = e;
+            self.g.shift(0.0, (1.0 - e) * 10.0);
+            top += CLOSED_H + 8.0;
+        }
         if self.s.tab == Tab::Themes {
             self.preview(Rect::new(X, TOP, WIDE, PREVIEW_H));
             self.g.fade = e;
@@ -791,14 +810,98 @@ impl Pen<'_> {
         self.text(concat!("Version ", env!("CARGO_PKG_VERSION")), Font::Small, Rect::new(24.0, H - 34.0, 150.0, 18.0), 0.5);
     }
 
-    /// The real island, drawn by the same code, on a piece of desktop.
-    fn preview(&mut self, r: Rect) {
-        let i = self.i;
+    fn wall(&mut self, r: Rect) {
         let (a, b, c) = (Rgb(0.20, 0.42, 0.78), Rgb(0.52, 0.36, 0.76), Rgb(0.93, 0.56, 0.52));
         self.g.gradient(r, 18.0, "wall", (40, 12), &[a, b, c], 1.0, |u, v| {
             let t = (0.75 * u + 0.35 * v).clamp(0.0, 1.0);
             (if t < 0.55 { a.mix(b, t / 0.55) } else { b.mix(c, (t - 0.55) / 0.45) }, 1.0)
         });
+    }
+
+    /// The closed island as it is with these settings, by itself and beside music.
+    fn closed(&mut self, r: Rect) {
+        self.wall(r);
+        let i = self.i;
+        let pal = Palette::over(i.back, i.accent, i.second, i.tone);
+        let d = &mut self.s.demo;
+        (d.devices, d.pc, d.weather, d.music) = (i.st.devices.clone(), i.st.pc.clone(), i.st.weather.clone(), When::Always);
+        d.audio.out = i.st.audio.out;
+        d.stats = i.st.stats.clone();
+        let cfg = Config { notch: false, ..i.cfg.clone() };
+        let words = (i.clock, i.date, i.fahrenheit);
+        let t = now();
+        self.g.push_clip(r);
+        for (mode, y) in [(Mode::Idle, 16.0), (Mode::Activity, 62.0)] {
+            let st = &self.s.demo;
+            let (w, h) = view::measure(self.g, st, &cfg, mode, &[], words, t);
+            let v = View {
+                st, cfg: &cfg, mode, rows: &[], r: Rect::new(r.x + (r.w - w) / 2.0, r.y + y, w, h), bubble: 0.0, pod: (0.0, 34.0, false), pal, content: 1.0, ghost: (0.0, Rect::default()), side: 0.0,
+                vol: 0.62, beat: f32::NAN, bars: Some([0.9, 0.6, 0.75, 0.4]), pointer: None, light: 0.0, swipe: None, scroll: 0.0, now: t, unix: unix(), clock: i.clock, date: i.date, fahrenheit: i.fahrenheit, battery: None,
+            };
+            let _ = view::draw(self.g, &v);
+        }
+        self.g.pop_clip();
+    }
+
+    /// Everything the closed island can show. Each has its own answer to when, and can be dragged.
+    fn things(&mut self, y: &mut f32) {
+        let c = self.i.cfg;
+        self.head(y, "Drag to change the order. What doesn't fit is left out, from the end");
+        let all: Vec<_> = c.items.iter().copied().collect();
+        let top = *y;
+        self.panel(Rect::new(X, top, WIDE, LINE * all.len() as f32));
+        self.s.list = (top, all.iter().map(|i| i.what).collect());
+        let held = match self.s.press {
+            Some(Do::Grab(t)) => Some(t),
+            _ => None,
+        };
+        let most = LINE * (all.len() - 1) as f32;
+        let mut later = None;
+        for (n, i) in all.iter().enumerate() {
+            let to = LINE * n as f32;
+            let s = self.s.lines.entry(i.what).or_insert_with(|| Spring::new(to, 0.28, 0.12));
+            s.target = to;
+            if let Some(p) = self.s.pointer.filter(|_| held == Some(i.what)) {
+                s.pos = (p.1 - top - LINE / 2.0).clamp(0.0, most); // Under the pointer, from where it glides home.
+                s.vel = 0.0;
+                later = Some((i, s.pos));
+                continue;
+            }
+            let at = s.pos;
+            self.thing(i, top + at, false);
+            if n > 0 {
+                self.g.fill(Rect::new(X + 16.0, top + to - 0.5, WIDE - 32.0, 1.0), 0.0, self.pal.fg, 0.07);
+            }
+        }
+        if let Some((i, at)) = later {
+            self.thing(i, top + at, true);
+        }
+        *y += LINE * all.len() as f32 + 14.0;
+        let set = |s: &str, x| (s.to_string(), Do::Items(x));
+        self.card(y, vec![row("Start from", "The order stays as it is", Ctl::Buttons(vec![set("A little", Set::Little), set("The usual", Set::Usual), set("Everything", Set::All)]))]);
+    }
+
+    fn thing(&mut self, i: &Item, y: f32, held: bool) {
+        let r = Rect::new(X, y, WIDE, LINE);
+        if held {
+            let b = Rect::new(r.x + 4.0, r.y + 2.0, r.w - 8.0, r.h - 4.0);
+            self.g.fill(b, 12.0, self.pal.bg, 1.0);
+            self.g.fill(b, 12.0, self.pal.fg, 0.12);
+        }
+        let grip = Rect { w: 250.0, ..r };
+        let a = if held || self.hot(grip) { 0.8 } else { 0.35 };
+        for n in 0..6 {
+            self.g.dot(r.x + 17.0 + (n % 2) as f32 * 5.0, r.centre().1 - 5.0 + (n / 2) as f32 * 5.0, 1.3, self.pal.fg, a);
+        }
+        self.hits.push((grip, Do::Grab(i.what)));
+        let t = i.what;
+        self.row(Rect::new(r.x + 36.0, r.y, r.w - 52.0, r.h), row(t.name(), t.need(), pick(&i.when, &When::ALL, |w| Do::When(t, w))));
+    }
+
+    /// The real island, drawn by the same code, on a piece of desktop.
+    fn preview(&mut self, r: Rect) {
+        self.wall(r);
+        let i = self.i;
         let pal = Palette::over(i.back, i.accent, i.second, i.tone);
         let words = (i.clock, i.date, i.fahrenheit);
         let t = now();
@@ -812,7 +915,8 @@ impl Pen<'_> {
         };
         one(i.st, Mode::Idle, None, r.y + if i.cfg.notch { 0.0 } else { 12.0 }, i.cfg);
         // Below it, music and the volume card, which show both colours.
-        let cfg = Config { notch: false, island_batteries: false, ..i.cfg.clone() };
+        let mut cfg = Config { notch: false, ..i.cfg.clone() };
+        cfg.items.choose(Set::Little);
         one(&self.s.demo, Mode::Activity, Some(r.x + 18.0), r.y + 82.0, &cfg);
         one(&self.s.demo, Mode::Volume, Some(r.x + r.w - 398.0), r.y + 66.0, &cfg);
     }
@@ -823,14 +927,9 @@ impl Pen<'_> {
         match self.s.tab {
             Tab::Themes => self.themes(y),
             Tab::Island => {
-                self.head(y, "Shown while nothing is going on");
-                self.card(y, vec![
-                    row("Time", "", flag(c.time, Flag::Time)),
-                    row("Date", "", flag(c.date, Flag::Date)),
-                    row("Weather", "", flag(c.weather, Flag::Weather)),
-                    row("Batteries", "Choose which ones under Devices", flag(c.island_batteries, Flag::Batteries)),
-                    row("System load", "Any of these. A click shows the last minute", Ctl::Pick(Load::ALL.iter().map(|(s, l)| (s.to_string(), c.loads().any(|x| x == *l), Do::Load(*l))).collect())),
-                ]);
+                self.things(y);
+                self.head(y, "Music");
+                self.card(y, vec![row("Music on the island", "Always keeps it there while it is paused", pick(&c.music, &[("Always", When::Always), ("While it plays", When::Needed), ("Off", When::Off)], Do::Music))]);
                 self.head(y, "File shelf");
                 self.card(y, vec![row("Drop files on the island", "They stay where they are, but are at hand to drag anywhere", flag(c.shelf_on, Flag::Shelf))]);
                 self.head(y, "Weather");
@@ -840,7 +939,7 @@ impl Pen<'_> {
                 }
                 let mut a = row("Place", c.place.as_ref().map_or("Where Windows says this PC is".to_string(), |p| p.name.clone()), Ctl::Buttons(place));
                 let mut b = row("Temperature", "", pick(&i.fahrenheit, &[("Celsius", false), ("Fahrenheit", true)], Do::Fahrenheit));
-                (a.on, b.on) = (c.weather, c.weather);
+                (a.on, b.on) = (c.weather(), c.weather());
                 self.card(y, vec![a, b]);
                 self.head(y, "Shape and place");
                 let mut gap = row("Distance from the top", "", Ctl::Dial(Dial::Gap));
@@ -1336,7 +1435,7 @@ fn device(d: &Device, c: &Config) -> Row {
     let level = d.battery.map_or("Shares no level".to_string(), |b| format!("{b}%{}", if d.charging { ", charging" } else { "" }));
     let about = if d.link == Link::Off { format!("Not connected, last seen at {level}") } else { level };
     let ctl = if d.battery.is_some() { Ctl::Switch(!c.hidden_devices.contains(&d.id), Do::Device(d.id.clone())) } else { Ctl::Nothing };
-    Row { on: c.island_batteries, ..row(d.name.clone(), about, ctl) }
+    Row { on: c.items.shows(Thing::Batteries), ..row(d.name.clone(), about, ctl) }
 }
 
 /// The picture beside a page's name.

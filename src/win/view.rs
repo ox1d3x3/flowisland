@@ -5,9 +5,10 @@ use crate::core::audio::{same_device, Channel, Endpoint, Level, Line};
 use crate::core::config::Config;
 use crate::core::device::{Class, Device, Link};
 use crate::core::headset::{self, Set, State, Status};
+use crate::core::items::{Thing, When};
 use crate::core::progress::Source;
 use crate::core::shelf::count;
-use crate::core::stats::{bytes, Load};
+use crate::core::stats::{bytes, part, Load};
 use crate::core::state::{DeviceNews, Group, Hud, Island, Media, Mode, Notice, Page};
 use crate::core::update::UpdateNews;
 use crate::core::theme::{Palette, Rgb};
@@ -163,16 +164,17 @@ pub fn list_height(n: usize) -> f32 {
 
 /// Target size for a mode.
 pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (clock, date, fahrenheit): (&str, &str, bool), now: f64) -> (f32, f32) {
-    let tags: f32 = tags(st, cfg).iter().map(|d| tag_width(g, d)).sum();
-    let tags = tags + dots(st);
+    let words = (clock, date, fahrenheit);
     let (w, h) = match mode {
         Mode::Idle => {
-            let items = idle_items(g, st, cfg, (clock, date, fahrenheit));
+            let items = items(g, st, cfg, words, false, now);
             let count = if st.notices.is_empty() { 0.0 } else { COUNT_W };
             (idle_width(&items) + count + if items.is_empty() && count > 0.0 { 10.0 } else { 28.0 }, 30.0)
         }
-        Mode::Activity if st.live_media(now) => (196.0 + tags, 34.0),
-        Mode::Activity => (112.0 + tags, 34.0),
+        Mode::Activity => {
+            let items = idle_width(&items(g, st, cfg, words, true, now));
+            (if st.live_media(now) { 196.0 } else { 112.0 } + if items > 0.0 { items + 12.0 } else { 0.0 }, 34.0)
+        }
         Mode::Hud if matches!(st.hud(), Some(Hud::Device(..))) => (292.0, 58.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Sensor(_))) => (260.0, 58.0),
         Mode::Hud if matches!(st.hud(), Some(Hud::Output(_))) => (252.0, 34.0),
@@ -220,14 +222,10 @@ fn sensors_height(st: &Island) -> f32 {
 const COUNT_W: f32 = 26.0;
 const GAP: f32 = 11.0;
 
-/// Things the closed island can show, in this order.
+/// What the closed island can show.
 #[derive(Clone, Copy, PartialEq)]
 enum Item {
-    Time,
-    Date,
-    Weather,
-    Batteries,
-    Load(Load),
+    Of(Thing),
     /// Pop-ups are held back.
     Quiet,
     /// Dots for the camera and the microphone in use.
@@ -237,46 +235,87 @@ enum Item {
 impl Item {
     fn page(self) -> Page {
         match self {
-            Item::Time | Item::Date => Page::Calendar,
-            Item::Weather => Page::Weather,
-            Item::Batteries => Page::Devices,
-            Item::Load(_) => Page::Pc,
+            Item::Of(Thing::Time | Thing::Date) => Page::Calendar,
+            Item::Of(Thing::Weather) => Page::Weather,
+            Item::Of(Thing::Batteries) => Page::Devices,
+            Item::Of(Thing::Volume) => Page::Sound,
+            Item::Of(_) => Page::Pc,
             Item::Quiet | Item::Sensors => Page::Home,
         }
     }
 }
 
-/// What the user chose and is there to be shown, with the width each needs.
-fn idle_items(g: &Gfx, st: &Island, cfg: &Config, (clock, date, f): (&str, &str, bool)) -> Vec<(Item, f32)> {
-    let mut v = Vec::new();
-    if cfg.time {
-        v.push((Item::Time, g.text_width(clock, Font::Pill)));
-    }
-    if cfg.date {
-        v.push((Item::Date, g.text_width(date, Font::Small)));
-    }
-    if let Some(w) = st.weather.as_ref().filter(|_| cfg.weather) {
-        v.push((Item::Weather, 20.0 + g.text_width(&degrees(w.temp, f), Font::Pill)));
-    }
-    let tags: f32 = tags(st, cfg).iter().map(|d| tag_width(g, d)).sum();
-    if tags > 0.0 {
-        v.push((Item::Batteries, tags - 4.0)); // Each has a gap before it.
-    }
-    // Room for the longest value, so that nothing moves when a value changes.
-    let loads = cfg.loads().map(|l| (Item::Load(l), 20.0 + g.text_width(if l == Load::Net { "999 KB/s" } else { "100%" }, Font::Small)));
-    for l in loads {
-        // The island can only grow so wide.
-        if idle_width(&v) + GAP + l.1 < CANVAS_W - if st.progress.busy() { 180.0 } else { 80.0 } {
-            v.push(l);
-        }
-    }
-    if st.quiet {
-        v.push((Item::Quiet, 12.0));
+/// What the user chose and is there to be shown, with the width each needs. `beside` music or a
+/// timer there is room for less.
+fn items(g: &Gfx, st: &Island, cfg: &Config, (clock, date, f): (&str, &str, bool), beside: bool, now: f64) -> Vec<(Item, f32)> {
+    let mut last = vec![];
+    if st.quiet && !beside {
+        last.push((Item::Quiet, 12.0));
     }
     if dots(st) > 0.0 {
-        v.push((Item::Sensors, dots(st) - 5.0));
+        last.push((Item::Sensors, dots(st) - 5.0));
     }
+    // The island can only grow so wide.
+    let mut room = CANVAS_W - if st.progress.busy() { 180.0 } else { 80.0 } - if beside { 196.0 } else { 0.0 } - last.iter().map(|l| l.1 + GAP).sum::<f32>();
+    let mut v = Vec::new();
+    for i in cfg.items.iter() {
+        let shown = match i.when {
+            When::Always => true,
+            When::Off => false,
+            When::Needed => match i.what {
+                Thing::Time | Thing::Date | Thing::Weather => !beside,
+                Thing::Batteries => true, // `tags` leaves out those that are fine.
+                Thing::Volume => st.audio.out.is_some_and(|o| o.muted || o.at < 0.005),
+                t => t.pressing(&st.stats, now),
+            },
+        };
+        if !shown {
+            continue;
+        }
+        // Room for the longest value, so that nothing moves when a value changes.
+        let w = match i.what {
+            Thing::Time => g.text_width(clock, Font::Pill),
+            Thing::Date => g.text_width(date, Font::Small),
+            Thing::Weather => match &st.weather {
+                Some(w) => 20.0 + g.text_width(&degrees(w.temp, f), Font::Pill),
+                None => continue,
+            },
+            Thing::Batteries => match tags(st, cfg).iter().map(|d| tag_width(g, d)).sum::<f32>() {
+                w if w > 0.0 => w - 4.0, // Each has a gap before it.
+                _ => continue,
+            },
+            Thing::Volume if st.audio.out.is_none() => continue,
+            Thing::Volume => 22.0 + g.text_width("100%", Font::Small),
+            Thing::Network => 20.0 + g.text_width("999 KB/s", Font::Small),
+            Thing::Disk => 20.0 + g.text_width("999 GB", Font::Small),
+            Thing::Processor | Thing::Graphics | Thing::Memory => 20.0 + g.text_width("100%", Font::Small),
+        };
+        if w <= room {
+            room -= w + GAP;
+            v.push((Item::Of(i.what), w));
+        }
+    }
+    v.extend(last);
     v
+}
+
+/// A number that is different when other things are shown, or in another order.
+pub fn lineup(g: &Gfx, st: &Island, cfg: &Config, words: (&str, &str, bool), mode: Mode, now: f64) -> u64 {
+    if !matches!(mode, Mode::Idle | Mode::Activity) {
+        return 0;
+    }
+    items(g, st, cfg, words, mode == Mode::Activity, now).iter().fold(1, |n, i| {
+        n * 13 + match i.0 {
+            Item::Of(t) => t as u64 + 1,
+            Item::Quiet => 11,
+            Item::Sensors => 12,
+        }
+    })
+}
+
+/// Whether something is there that should stay in sight.
+pub fn pinned(st: &Island, cfg: &Config) -> bool {
+    !st.sensors.list.is_empty() || cfg.items.iter().any(|i| i.when == When::Always && (i.what != Thing::Batteries || !tags(st, cfg).is_empty()))
 }
 
 /// Room for the dots of the camera and the microphone, with a gap.
@@ -301,7 +340,8 @@ fn idle_width(v: &[(Item, f32)]) -> f32 {
 
 /// Devices whose level stays on the closed island, this PC last unless it is low.
 pub fn tags<'a>(st: &'a Island, cfg: &Config) -> Vec<&'a Device> {
-    if !cfg.island_batteries {
+    let when = cfg.items.when(Thing::Batteries);
+    if when == When::Off {
         return vec![];
     }
     let low = cfg.low_battery.max(10);
@@ -309,6 +349,9 @@ pub fn tags<'a>(st: &'a Island, cfg: &Config) -> Vec<&'a Device> {
     if let Some(pc) = st.pc.as_ref().filter(|p| !cfg.hidden_devices.contains(&p.id)) {
         let first = !pc.charging && pc.battery.is_some_and(|b| b <= low);
         v.insert(if first { 0 } else { v.len() }, pc);
+    }
+    if when == When::Needed {
+        v.retain(|d| d.charging || d.battery.is_some_and(|b| b <= low));
     }
     v.truncate(MAX_TAGS);
     v
@@ -724,57 +767,81 @@ pub fn device_ring(g: &Gfx, v: &View, d: &Device, x: f32, y: f32, r: f32, grown:
 
 fn idle(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     let r = v.r;
-    let items = idle_items(g, v.st, v.cfg, (v.clock, v.date, v.fahrenheit));
+    let items = items(g, v.st, v.cfg, (v.clock, v.date, v.fahrenheit), false, v.now);
     let count = if v.st.notices.is_empty() { 0.0 } else { COUNT_W };
     // Everything sits in the middle, the count at the right end.
     let mut x = r.x + (r.w - count - idle_width(&items)) / 2.0;
     if v.cfg.notch {
         x = x.min(r.x + r.w - count - 8.0 - idle_width(&items));
     }
-    for (item, w) in items {
-        let area = Rect::new(x - GAP / 2.0, r.y, w + GAP, r.h);
-        if v.cfg.hover && hot(v, area) {
-            g.fill(Rect::new(area.x, r.y + 3.5, area.w, r.h - 7.0), 11.5, v.pal.fg, 0.12 * v.light);
-        }
-        let text = Rect::new(x, r.y, w + 2.0, r.h);
-        match item {
-            Item::Time => g.text(v.clock, Font::Pill, text, v.pal.fg, 0.9, Align::Left),
-            Item::Date => g.text(v.date, Font::Small, Rect { y: r.y + 0.5, ..text }, v.pal.fg, 0.66, Align::Left),
-            Item::Weather => {
-                if let Some(k) = &v.st.weather {
-                    pages::icon(g, v, k.code, k.day, x + 8.0, r.y + r.h / 2.0, 0.86, 0.95);
-                    g.text(&degrees(k.temp, v.fahrenheit), Font::Pill, Rect { x: x + 20.0, w: w - 18.0, ..text }, v.pal.fg, 0.9, Align::Left);
-                }
-            }
-            Item::Batteries => { device_tags(g, v, x + w); }
-            Item::Load(l) => {
-                let now = v.st.stats.now();
-                let part = now.and_then(|r| match l {
-                    Load::Cpu => Some(r.cpu),
-                    Load::Gpu => r.gpu,
-                    Load::Memory => Some(r.memory_part()),
-                    Load::Net => None,
-                });
-                let c = if part.is_some_and(|p| p > 0.9) { v.pal.fix(RED) } else { v.pal.fg };
-                load_sign(g, l, x + 7.0, r.y + r.h / 2.0, c, 0.9);
-                let s = match (l, now) {
-                    (Load::Net, Some(r)) => format!("{}/s", bytes(r.net.0 as f64)),
-                    _ => part.map_or("–".into(), |p| format!("{:.0}%", p * 100.0)),
-                };
-                g.text(&s, Font::Small, Rect { x: x + 18.0, w: w - 16.0, ..text }, c, 0.9, Align::Left);
-            }
-            Item::Sensors => draw_dots(g, v, x, r.y + r.h / 2.0),
-            Item::Quiet => moon(g, x + 6.0, r.y + r.h / 2.0, 6.0, v.pal.accent, 0.95),
-        }
-        hits.push(Hit { r: area, act: Act::Show(item.page()), swipe: None });
-        x += w + GAP;
-    }
+    draw_items(g, v, items, x, hits);
     if count > 0.0 {
         let n = v.st.notices.len();
         let tag = if n > 9 { "9+".to_string() } else { n.to_string() };
         let (cx, cy) = (r.x + r.w - 17.0, r.y + r.h / 2.0);
         g.dot(cx, cy, 8.5, v.pal.accent, 0.22);
         g.text(&tag, Font::Small, Rect::new(cx - 12.0, r.y, 24.0, r.h), v.pal.accent, 1.0, Align::Centre);
+    }
+}
+
+fn draw_items(g: &mut Gfx, v: &View, items: Vec<(Item, f32)>, mut x: f32, hits: &mut Vec<Hit>) {
+    let r = v.r;
+    let cy = r.y + r.h / 2.0;
+    for (item, w) in items {
+        let area = Rect::new(x - GAP / 2.0, r.y, w + GAP, r.h);
+        if v.cfg.hover && hot(v, area) {
+            g.fill(Rect::new(area.x, cy - 11.5, area.w, 23.0), 11.5, v.pal.fg, 0.12 * v.light);
+        }
+        let text = Rect::new(x, r.y, w + 2.0, r.h);
+        let value = Rect { x: x + 18.0, w: w - 16.0, ..text };
+        match item {
+            Item::Of(Thing::Time) => g.text(v.clock, Font::Pill, text, v.pal.fg, 0.9, Align::Left),
+            Item::Of(Thing::Date) => g.text(v.date, Font::Small, Rect { y: r.y + 0.5, ..text }, v.pal.fg, 0.66, Align::Left),
+            Item::Of(Thing::Weather) => {
+                if let Some(k) = &v.st.weather {
+                    pages::icon(g, v, k.code, k.day, x + 8.0, cy, 0.86, 0.95);
+                    g.text(&degrees(k.temp, v.fahrenheit), Font::Pill, Rect { x: x + 20.0, w: w - 18.0, ..text }, v.pal.fg, 0.9, Align::Left);
+                }
+            }
+            Item::Of(Thing::Batteries) => { device_tags(g, v, x + w); }
+            Item::Of(Thing::Volume) => {
+                if let Some(o) = v.st.audio.out {
+                    speaker(g, v, x + 7.0, cy, if o.muted { 0.0 } else { o.at });
+                    let s = if o.muted { "Off".into() } else { format!("{:.0}%", o.at * 100.0) };
+                    g.text(&s, Font::Small, Rect { x: x + 21.0, w: w - 19.0, ..text }, v.pal.fg, 0.9, Align::Left);
+                }
+            }
+            Item::Of(Thing::Disk) => {
+                let d = v.st.stats.now().map(|r| r.disk).filter(|d| d.1 > 0);
+                let c = if d.is_some_and(|d| part(d) >= 0.9) { v.pal.fix(RED) } else { v.pal.fg };
+                g.frame_line(Rect::new(x, cy - 4.5, 14.0, 9.0), 2.4, 1.4, c, 0.9);
+                g.line(&[(x + 3.0, cy + 1.6), (x + 7.4, cy + 1.6)], 1.3, c, 0.9);
+                g.dot(x + 10.6, cy + 1.6, 1.0, c, 0.9);
+                g.text(&d.map_or("–".into(), |d| bytes((d.1 - d.0.min(d.1)) as f64)), Font::Small, value, c, 0.9, Align::Left);
+            }
+            Item::Of(t) => {
+                let now = v.st.stats.now();
+                let part = now.and_then(|r| match t {
+                    Thing::Processor => Some(r.cpu),
+                    Thing::Graphics => r.gpu,
+                    Thing::Memory => Some(r.memory_part()),
+                    _ => None,
+                });
+                let c = if part.is_some_and(|p| p > 0.9) { v.pal.fix(RED) } else { v.pal.fg };
+                if let Some(l) = t.load() {
+                    load_sign(g, l, x + 7.0, cy, c, 0.9);
+                }
+                let s = match (t, now) {
+                    (Thing::Network, Some(r)) => format!("{}/s", bytes(r.net.0 as f64)),
+                    _ => part.map_or("–".into(), |p| format!("{:.0}%", p * 100.0)),
+                };
+                g.text(&s, Font::Small, value, c, 0.9, Align::Left);
+            }
+            Item::Sensors => draw_dots(g, v, x, cy),
+            Item::Quiet => moon(g, x + 6.0, cy, 6.0, v.pal.accent, 0.95),
+        }
+        hits.push(Hit { r: area, act: Act::Show(item.page()), swipe: None });
+        x += w + GAP;
     }
 }
 
@@ -793,16 +860,11 @@ fn bars(g: &mut Gfx, x: f32, cy: f32, v: &View, playing: bool) {
 
 fn activity(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     let (mut r, cy) = (v.r, v.r.y + v.r.h / 2.0);
-    let seen = dots(v.st);
-    if seen > 0.0 {
-        draw_dots(g, v, r.x + r.w - 9.0 - seen, cy);
-        hits.push(Hit { r: Rect::new(r.x + r.w - 12.0 - seen, r.y, seen + 12.0, r.h), act: Act::Show(Page::Home), swipe: None });
-        r.w -= seen + 2.0;
-    }
-    let used = device_tags(g, v, r.x + r.w - 9.0);
-    r.w -= used;
+    let items = items(g, v.st, v.cfg, (v.clock, v.date, v.fahrenheit), true, v.now);
+    let used = idle_width(&items);
     if used > 0.0 {
-        hits.push(Hit { r: Rect::new(r.x + r.w - 5.0, r.y, used + 5.0, r.h), act: Act::Show(Page::Devices), swipe: None });
+        draw_items(g, v, items, r.x + r.w - 13.0 - used, hits);
+        r.w -= used + 12.0;
     }
     if v.st.live_media(v.now) {
         let Some(m) = &v.st.media else { return };
@@ -1035,7 +1097,7 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     link(g, x, cw + 10.0 + dw, Page::Calendar);
     g.text(v.clock, Font::Clock, Rect::new(x, y, cw + 4.0, 28.0), v.pal.fg, 1.0, Align::Left);
     g.text(v.date, Font::Small, Rect::new(x + cw + 10.0, y + 3.0, dw + 2.0, 24.0), v.pal.fg, 0.6, Align::Left);
-    if v.cfg.weather {
+    if v.cfg.weather() {
         let wx = x + cw + dw + 32.0;
         match &v.st.weather {
             Some(k) => {
@@ -1064,7 +1126,7 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     chip(g, b.centre().0, b.centre().1, 1.15, v.pal.fg, 0.85);
     hits.push(Hit { r: b, act: Act::Page(Page::Pc), swipe: None });
     // With a long date there may be no room for the level in words.
-    let taken = x + cw + dw + if v.cfg.weather { 90.0 } else { 20.0 };
+    let taken = x + cw + dw + if v.cfg.weather() { 90.0 } else { 20.0 };
     let m = b;
     if let Some((p, ac)) = v.battery.filter(|_| taken < m.x - 38.0) {
         battery(g, m.x - 36.0, m.centre().1, p, if ac { v.pal.fix(GREEN) } else if p <= 20 { v.pal.fix(RED) } else { v.pal.fg });

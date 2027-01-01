@@ -45,7 +45,7 @@ pub fn part((used, all): (u64, u64)) -> f32 {
     if all == 0 { 0.0 } else { (used as f64 / all as f64) as f32 }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Stats {
     last: VecDeque<(f64, Reading)>,
     /// What the page shows: it runs after the newest reading instead of jumping to it.
@@ -67,6 +67,12 @@ impl Stats {
 
     pub fn now(&self) -> Option<&Reading> {
         self.last.back().map(|l| &l.1)
+    }
+
+    /// Whether two readings in a row since `from` are like this.
+    pub fn held(&self, from: f64, f: impl Fn(&Reading) -> bool) -> bool {
+        let mut before = false;
+        self.last.iter().filter(|l| l.0 >= from).any(|l| std::mem::replace(&mut before, f(&l.1)) && before)
     }
 
     /// Moves the numbers on by `dt` seconds.

@@ -98,7 +98,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 
 ### Wireless devices
 - Battery levels for mice, keyboards, headsets and controllers, over Bluetooth and the USB receivers of more than 80 brands.
-- Up to four levels stay on the closed island, also while music plays. A laptop's own battery is one of them. Switch off any you don't want there under **Settings › Devices**.
+- Up to four levels stay on the closed island, also while music plays. A laptop's own battery is one of them. Switch off any you don't want there under **Settings › Devices**, or show only those that are low or charging.
 - **Battery history**: click a level on the Devices page for a chart of the last day, week or month, how much an hour of use takes and how long the battery still lasts. It is learned from your own use and stays on your PC.
 - Separate icons for mice, keyboards, headphones, earbuds, speakers, controllers, phones, watches, pens and laptops. A low battery moves to the front and turns red; a charging one is green with a bolt.
 - A message when a device connects or disconnects, and a warning at 20%. A mouse that falls asleep is dimmed, not reported as disconnected.
@@ -150,7 +150,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 - **File shelf**: drag files onto the island, and out again wherever you need them. They stay where they are on your PC.
 - **Downloads**: while a browser saves to your Downloads folder, a bubble beside the island shows how much has arrived. Music and everything else stay on the island. Point at it for the name, and click it once the file is complete to find it in its folder.
 - **App and Windows updates**: a bubble pulls away from the island and shows how far they are, while the island carries on as usual. Microsoft Store apps and FlowIsland's own updates show a percentage. Windows and driver updates only show that they are under way, because Windows tells no more.
-- **How busy the PC is**: processor, graphics, memory and network over the last minute, room on the drive and time since the start. Any of these can stay on the closed island.
+- **How busy the PC is**: processor, graphics, memory and network over the last minute, room on the drive and time since the start. Each can stay on the closed island, or come up only when it is busy.
 - **Microphone and camera**: a message when an app begins to use one, and an orange or green dot for as long as it does. The open island names the app.
 - Can slip away while a game, video or presentation is full screen.
 
@@ -201,7 +201,8 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 |---|---|---|---|
 | **Themes** | Theme | Black, White, Match Windows, 16 themes, your own | Black |
 | | Take the colour from | The theme, Music and apps, Windows, No colour | Music and apps |
-| **Island** | Shown while nothing is going on | Time, Date, Weather, Batteries, System load (Processor, Graphics, Memory, Network) | All but the load |
+| **Island** | Time, Date, Weather, Batteries, Processor, Graphics, Memory, Network, Free disk space, Volume, in any order | Always, When needed, Off | Batteries always, time, date and weather when needed |
+| | Music on the island | Always, While it plays, Off | While it plays |
 | | Weather | A town, or this PC's location; Celsius or Fahrenheit | This PC's location, and what is usual in your region |
 | | Shape | Floating, Notch | Floating |
 | | Size | 75% to 150% | 100% |

@@ -1,9 +1,9 @@
 use super::audio::{Profile, MAX_PROFILES};
 use super::files;
+use super::items::{Items, Thing, When};
 use super::keys::Keys;
 use super::rank::Habits;
 use super::rules::{clock, Apps, Quiet, MAX_PEOPLE};
-use super::stats::Load;
 use super::theme::Mix;
 use super::weather::Place;
 use serde::{Deserialize, Serialize};
@@ -73,12 +73,10 @@ pub struct Config {
     /// Solid background. Off: the lower edge fades to glass.
     pub true_black: bool,
     pub pixel_shift: bool,
-    /// What the closed island shows while nothing is going on, with `date`, `weather` and
-    /// `island_batteries`.
-    pub time: bool,
-    pub date: bool,
-    /// Off also stops asking for it.
-    pub weather: bool,
+    /// What the closed island shows. Weather that is off is not asked for either.
+    pub items: Items,
+    /// Whether music shows on the closed island.
+    pub music: When,
     /// None is wherever Windows says this PC is.
     pub place: Option<Place>,
     /// None follows the region Windows is set to.
@@ -95,13 +93,6 @@ pub struct Config {
     pub glow: bool,
     /// Read the batteries of wireless devices.
     pub devices: bool,
-    /// Keep batteries on the closed island.
-    pub island_batteries: bool,
-    /// Keep the processor's load on the closed island, and that of other parts of the PC.
-    pub load: bool,
-    pub load_gpu: bool,
-    pub load_memory: bool,
-    pub load_net: bool,
     /// Devices left off the closed island, by id.
     pub hidden_devices: BTreeSet<String>,
     /// Remember battery levels, for the chart and the time left.
@@ -213,18 +204,8 @@ impl Dial {
 }
 
 impl Config {
-    pub fn load_mut(&mut self, l: Load) -> &mut bool {
-        match l {
-            Load::Cpu => &mut self.load,
-            Load::Gpu => &mut self.load_gpu,
-            Load::Memory => &mut self.load_memory,
-            Load::Net => &mut self.load_net,
-        }
-    }
-
-    /// What of the PC's load stays on the closed island.
-    pub fn loads(&self) -> impl Iterator<Item = Load> {
-        [(self.load, Load::Cpu), (self.load_gpu, Load::Gpu), (self.load_memory, Load::Memory), (self.load_net, Load::Net)].into_iter().filter(|l| l.0).map(|l| l.1)
+    pub fn weather(&self) -> bool {
+        self.items.shows(Thing::Weather)
     }
 }
 
@@ -240,9 +221,8 @@ impl Default for Config {
             mono: false,
             true_black: true,
             pixel_shift: true,
-            time: true,
-            date: true,
-            weather: true,
+            items: Items::default(),
+            music: When::Needed,
             place: None,
             fahrenheit: None,
             hover: true,
@@ -252,7 +232,6 @@ impl Default for Config {
             minimise_fullscreen: false,
             glow: true,
             devices: true,
-            island_batteries: true,
             hidden_devices: BTreeSet::new(),
             connect_alerts: true,
             low_battery: 20,
@@ -263,10 +242,6 @@ impl Default for Config {
             progress: true,
             shelf_on: true,
             shelf: vec![],
-            load: false,
-            load_gpu: false,
-            load_memory: false,
-            load_net: false,
             auto_update: true,
             detailed_log: false,
             failed_update: String::new(),
@@ -292,7 +267,11 @@ impl Default for Config {
 
 impl Config {
     pub fn load(path: &Path) -> Self {
+        let old = std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).filter(|v| v.is_object() && v.get("items").is_none());
         let mut c: Self = files::read(path).unwrap_or_else(|s| s.map_or_else(Self::default, |s| Self::rescue(&s)));
+        if let Some(v) = old {
+            c.items = Items::from_switches(&v);
+        }
         c.scale_percent = c.scale_percent.clamp(75, 150);
         c.low_battery = c.low_battery.min(50);
         for d in Dial::ALL {
@@ -409,12 +388,13 @@ mod tests {
         fs::write(&p, "{ broken").unwrap();
         assert_eq!(Config::load(&p), Config::default());
         assert_eq!(fs::read_to_string(p.with_extension("bad.json")).unwrap(), "{ broken"); // Not lost.
-        fs::write(&p, r#"{"notch":true,"motion":"Warp","idle":"Hide","habits":3}"#).unwrap(); // One odd word.
+        fs::write(&p, r#"{"notch":true,"motion":"Warp","idle":"Hide","habits":3,"load_net":true,"date":false}"#).unwrap(); // One odd word.
         let c = Config::load(&p);
+        assert!(c.items.when(Thing::Network) == When::Always && !c.items.shows(Thing::Date));
         assert!(c.notch && c.idle == IdleMode::Hide && c.motion == Motion::Fluid);
         fs::write(&p, r#"{"notch":true,"scale_percent":9000,"hide_fullscreen":true}"#).unwrap();
         let c = Config::load(&p);
-        assert!(!c.minimise_fullscreen && c.look == Look::Black && !c.mono && c.notch && c.time && c.date && c.weather && c.hover && c.place.is_none() && c.sound && c.glow && c.devices && c.island_batteries && c.auto_update && c.low_battery == 20 && c.scale_percent == 150);
+        assert!(!c.minimise_fullscreen && c.look == Look::Black && !c.mono && c.notch && c.items == Items::default() && c.weather() && c.hover && c.place.is_none() && c.sound && c.glow && c.devices && c.auto_update && c.low_battery == 20 && c.scale_percent == 150);
         assert!(c.theme.is_none() && c.source() == Source::Media && c.gap == 8 && c.motion == Motion::Fluid && c.hover_delay == 80);
         // Colours survive, and a damaged one costs nothing else.
         fs::write(&p, r##"{"notch":true,"theme":{"back":"#0B1020","accent":"oops","second":"#B28DFF"},"gap":900,"hover_delay":0,"keys":{"on":true,"map":{"Fly":{}}},"apps":7,"quiet":{"schedule":true}}"##).unwrap();
