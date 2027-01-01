@@ -4,8 +4,9 @@ use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::install;
 use super::menu::{self, item, Entry, Menu, Sign as Sgn};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{agenda, ask, audio, clips, clock, devices, downloads, film, gear, guard, headset, installs, keep, media, notify, now, pages, quiet, screen, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
+use super::{agenda, ask, audio, clips, clock, devices, downloads, film, gear, guard, headset, installs, keep, lyrics, media, notify, now, pages, quiet, screen, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
 use crate::core::agenda::Entry as Planned;
+use crate::core::lyrics::{Found, Show, Song, Words};
 use crate::core::audio::{Audio, Channel, Level, Profile, KINDS, MAX_PROFILES};
 use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
@@ -239,6 +240,9 @@ struct App {
     weather: Option<Sender<weather::Cmd>>,
     agenda: Option<Sender<agenda::Cmd>>,
     clipboard: Option<clips::Clipboard>,
+    lyrics: Option<Sender<Song>>,
+    /// Since when the lyrics were scrolled by hand. They follow the song again a little later.
+    read_at: f64,
     /// The newest version, once found, and what can be done about it.
     update: Option<UpdateNews>,
     /// Late ones among the moving pictures since the detailed log last told.
@@ -488,7 +492,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, menu_gone: -1.0, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, agenda: None, clipboard: None, update: None, check: settings::Check::Not, coming: None, even: (0, 0), held: None, greeter: Greeter::new(greet::FIRST), came: false, met: false, user: shell::user(), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, menu_gone: -1.0, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, agenda: None, clipboard: None, lyrics: None, read_at: f64::MIN, update: None, check: settings::Check::Not, coming: None, even: (0, 0), held: None, greeter: Greeter::new(greet::FIRST), came: false, met: false, user: shell::user(), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), pod: Spring::new(0.0, 0.8, 0.3), pod_w: Spring::new(34.0, 0.4, 0.1), hangs: true, aside: false, sample: None, installs: None, covers: None, covers_asked: false, quieter: None, quiet: None, quiet_at: f64::MIN, quiet_look: 0.0, content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -741,6 +745,7 @@ impl App {
                     self.wake_up();
                 } else {
                     self.scroll.target -= d * 58.0;
+                    self.read_at = now();
                     self.clamp_scroll();
                     self.wake_up();
                 }
@@ -838,6 +843,7 @@ impl App {
                     self.active_at = t;
                 }
                 self.st.set_media(m, t);
+                self.look_up();
             }
             Msg::Volume(l) => {
                 let was = self.volume.replace(l);
@@ -1009,6 +1015,14 @@ impl App {
                 }
                 agenda::News::Added => self.say("Added. Its meetings are on the calendar page"),
                 agenda::News::Refused(why) => self.say(why),
+            },
+            Msg::Lyrics(s, f) => if self.st.words.song.as_ref().is_some_and(|o| o.same(&s)) {
+                trace::note(|| format!("lyrics: {}", match &f { Found::Timed(v) => format!("{} lines with times", v.len()), Found::Plain(v) => format!("{} lines", v.len()), f => format!("{f:?}") }));
+                self.st.words.found = f;
+                view::lay_words(&self.g, &mut self.st.words);
+                if self.st.page == Page::Lyrics {
+                    self.scroll.snap(self.sung());
+                }
             },
             Msg::Clip(n) => match n {
                 clips::News::New(w) => if self.cfg.clips {
@@ -1591,6 +1605,17 @@ impl App {
                 self.st.clips.drop(id);
                 self.clamp_scroll();
             }
+            Act::SeekTo(p) => {
+                if let Some(m) = self.st.media.as_ref().filter(|m| m.duration > 0.0) {
+                    let f = (p / m.duration) as f32;
+                    self.seek(f);
+                    self.read_at = f64::MIN;
+                }
+            }
+            Act::Lyrics => {
+                self.change(Do::Lyrics(Show::Island));
+                self.look_up();
+            }
             Act::ClearClips => self.st.clips = Default::default(),
             Act::Reveal(name) => {
                 if let Some(d) = downloads::folder() {
@@ -1676,6 +1701,33 @@ impl App {
             self.ask_agenda(agenda::Cmd::Fresh);
         }
         self.scroll.snap(0.0);
+        if p == Page::Lyrics {
+            self.read_at = f64::MIN;
+            self.look_up();
+            self.scroll.snap(self.sung());
+        }
+    }
+
+    /// Asks for the words of what plays, if they are wanted and not there yet.
+    fn look_up(&mut self) {
+        if self.cfg.lyrics == Show::Off {
+            return self.st.words = Default::default();
+        }
+        let song = self.st.media.as_ref().and_then(|m| Song::new(&m.title, &m.artist, m.duration));
+        let w = &mut self.st.words;
+        if !match (&w.song, &song) { (Some(a), Some(b)) => a.same(b), (a, b) => a.is_none() && b.is_none() } {
+            *w = Words { song, ..Default::default() };
+        }
+        let wanted = self.cfg.lyrics == Show::Island && self.st.media.as_ref().is_some_and(|m| m.playing) || self.st.expanded && self.st.page == Page::Lyrics;
+        if let (Some(s), Some(t), true) = (&w.song, &self.lyrics, wanted && w.found == Found::Nothing) {
+            w.found = Found::Looking;
+            let _ = t.send(s.clone());
+        }
+    }
+
+    /// Where the page with the lyrics has to stand for the line that is sung.
+    fn sung(&self) -> f32 {
+        self.st.media.as_ref().map_or(0.0, |m| self.st.words.middle(m.now_at(now())))
     }
 
     /// An app covers the whole display, or no longer does.
@@ -1881,6 +1933,8 @@ impl App {
         } else if self.st.page == Page::Clips {
             let (all, seen) = pages::clips_height(&self.st);
             all - seen
+        } else if self.st.page == Page::Lyrics {
+            pages::lyrics_scroll(&self.st)
         } else if self.st.page == Page::Devices {
             let (all, seen) = pages::devices_height(&self.st);
             all - seen
@@ -2014,7 +2068,11 @@ impl App {
             self.ghost = (1.0, before);
         }
         self.rows = if mode == Mode::Expanded { view::rows(&self.st.groups(&self.cfg.habits, unix())) } else { vec![] };
+        if mode == Mode::Expanded && self.st.page == Page::Lyrics && matches!(self.st.words.found, Found::Timed(_)) && t > self.read_at + READING {
+            self.scroll.target = self.sung();
+        }
         self.clamp_scroll();
+        self.st.words.still = !self.animate;
         if mode != self.mode {
             let growing = matches!(mode, Mode::Expanded | Mode::Peek(_) | Mode::Welcome | Mode::Volume | Mode::Brief | Mode::Opening);
             self.side = 0.0;
@@ -2125,6 +2183,8 @@ impl App {
         if self.press.is_none() {
             moving |= self.slide.step(dt);
         }
+        // One line of a song makes way for the next.
+        moving |= self.line(mode, t).is_some_and(|l| l.0);
         // Words on their way in. After that the sign lives on at the pace of the music bars.
         moving |= self.age(t).is_some_and(|a| a < 2.0) || mode == Mode::Opening && self.came;
         if mode == Mode::Expanded && self.st.page == Page::Pc {
@@ -2132,6 +2192,14 @@ impl App {
         }
         self.timers(mode, t);
         moving
+    }
+
+    /// While lyrics follow a song: whether a line is on its way in, and the seconds until the next.
+    fn line(&self, mode: Mode, t: f64) -> Option<(bool, Option<f64>)> {
+        let page = mode == Mode::Expanded && self.st.page == Page::Lyrics;
+        let m = self.st.media.as_ref().filter(|m| m.playing && (page || mode == Mode::Activity && self.cfg.lyrics == Show::Island))?;
+        let at = m.now_at(t);
+        Some((self.st.words.sung(at).is_some_and(|s| s.1 < 1.0), self.st.words.next(at).map(|n| n / m.rate.max(0.1))))
     }
 
     /// How long the line of a greeting is on, where things may move.
@@ -2203,6 +2271,9 @@ impl App {
             if let Some(r) = self.rests.filter(|_| self.cfg.hover && matches!(mode, Mode::Idle | Mode::Activity | Mode::Brief)) {
                 let r = r + secs(self.cfg.hover_delay);
                 next = Some(next.map_or(r, |n| n.min(r)));
+            }
+            if let Some(n) = self.line(mode, t).and_then(|l| l.1).filter(|_| visible) {
+                next = Some(next.map_or(t + n, |o| o.min(t + n)));
             }
             if mode == Mode::Opening && !self.came {
                 next = Some(t + 0.05);
@@ -2299,7 +2370,7 @@ impl App {
     fn entries(&self) -> (Vec<Entry>, Offer) {
         let c = &self.cfg;
         // Headsets whose settings can be changed.
-        let sets: Vec<&Device> = self.st.devices.present().filter(|d| d.controls()).take(4).collect();
+        let sets: Vec<&Device> = self.st.devices.present().filter(|d| d.controls()).take(3).collect();
         let mut m: Vec<Entry> = vec![];
         let main = |id, text| Entry::Item { id, sign: Some(Sgn::Update), text, kind: menu::Kind::Main };
         match &self.update {
@@ -2323,6 +2394,9 @@ impl App {
         m.push(item(21, Sgn::Shelf, "File shelf"));
         if c.clips {
             m.push(item(25, Sgn::Clips, "Clipboard"));
+        }
+        if self.st.media.is_some() {
+            m.push(item(26, Sgn::Lyrics, "Lyrics"));
         }
         if self.st.devices.present().next().is_some() {
             m.push(item(24, Sgn::Devices, "Batteries"));
@@ -2404,7 +2478,7 @@ impl App {
                 let Some((_, o)) = self.menu.take() else { return };
                 self.left_at = now();
                 self.picked(n, &o);
-                if matches!(n, 13 | 14 | 21 | 23 | 24 | 25 | 140..=149) && self.st.expanded {
+                if matches!(n, 13 | 14 | 21 | 23 | 24 | 25 | 26 | 140..=149) && self.st.expanded {
                     self.reach = now() + REACH;
                 }
                 self.dirty = true;
@@ -2455,6 +2529,7 @@ impl App {
             }
             21 => return self.open(Page::Shelf),
             25 => return self.open(Page::Clips),
+            26 => return self.open(Page::Lyrics),
             81 => Do::Check,
             82 => Do::Update,
             83 => return shell::open(format!("{RELEASES}latest")),
@@ -2597,6 +2672,7 @@ impl App {
             Do::Move(t, to) => c.items.place(t, to),
             Do::Items(s) => c.items.choose(s),
             Do::Music(w) => c.music = w,
+            Do::Lyrics(s) => c.lyrics = s,
             Do::Fahrenheit(f) if f != fahrenheit => c.fahrenheit = Some(f),
             Do::Display(name) => c.display = name,
             Do::Device(id) => {
@@ -2725,6 +2801,7 @@ impl App {
         if let Some(ui) = self.ui.clone().filter(|_| c.shelf_on != before.shelf_on) {
             shelf::accept(self.hwnd, ui, c.shelf_on);
         }
+        let lyrics = c.lyrics != before.lyrics;
         if c.clips != before.clips {
             if let Some(k) = &self.clipboard {
                 k.send(clips::Cmd::On(c.clips));
@@ -2770,6 +2847,9 @@ impl App {
         if (self.cfg.scale_percent, &self.cfg.display) != (before.scale_percent, &before.display) {
             self.display();
         }
+        if lyrics {
+            self.look_up();
+        }
         self.save = true;
         self.left_at = now();
         self.wake_up();
@@ -2791,6 +2871,8 @@ impl App {
 const SAMPLE_ID: u32 = 0xF100_0000;
 /// Seconds to wait for the desktop.
 const PATIENCE: f64 = 10.0;
+/// Seconds after scrolling through lyrics until they follow the song again.
+const READING: f64 = 5.0;
 /// Seconds the island stays open after a shortcut opened it.
 const KEY_OPEN: f64 = 8.0;
 /// The same after the taskbar's menu, unless the pointer arrives.
@@ -2825,6 +2907,11 @@ fn sample_media() -> Media {
         title: "Night Drive".into(), artist: "Sample Artist".into(), playing: true, can_prev: true, can_next: true, can_seek: true,
         position: 74.0, duration: 212.0, rate: 1.0, at: now(), art: Some(std::sync::Arc::new(crate::core::state::Image { w, h, bgra })),
     }
+}
+
+fn sample_words() -> Vec<(f64, String)> {
+    let lines = ["City lights are falling asleep", "Only the road is awake", "One more turn and the sea comes in sight, silver under the last of the moon", "", "Keep the window open", "Let the night drive us home", "Nobody is waiting", "Nobody minds", "Keep the window open", "Let the night drive us home"];
+    lines.iter().enumerate().map(|(i, s)| (62.0 + 4.0 * i as f64, s.to_string())).collect()
 }
 
 fn this_pc(b: Option<(u8, bool)>) -> Option<Device> {
@@ -3068,10 +3155,15 @@ pub fn run() -> Result<()> {
     shelf::accept(hwnd, ui.clone(), app.cfg.shelf_on);
     app.shelf();
     app.clipboard = clips::start(ui.clone(), app.cfg.clips);
+    let words = args.iter().position(|a| a == "--lyrics").and_then(|i| args.get(i + 1).cloned());
+    if !demo || words.is_some() {
+        app.lyrics = Some(lyrics::start(ui.clone(), words));
+    }
     if demo {
         app.quiet = Some(quiet::OFF.into());
         app.st.sync(vec![], &app.cfg, now());
         app.st.set_media(Some(sample_media()), now());
+        app.look_up();
         app.st.audio = sample_audio();
         app.device_news(sample_devices().into_iter().take(2).chain([sample_buds()]).collect(), now());
         app.st.weather = Some(sample_weather());
@@ -3430,6 +3522,9 @@ fn report_text(cfg: &Config) -> String {
     s += &format!("Updates\n  {}\n", update::probe());
     if cfg.weather() {
         s += &format!("Weather service {}\n", weather::check());
+    }
+    if cfg.lyrics != Show::Off {
+        s += &format!("Lyrics {}\n", lyrics::check());
     }
     s
 }
@@ -3944,6 +4039,26 @@ fn snapshot(dir: &str) -> Result<()> {
         app.st.show_hud(Hud::Clipped(true), now() + 60.0);
         shot(&mut app, "934-clipped");
         app.st.close_hud();
+        app.st.expanded = true;
+        app.st.page = Page::Lyrics;
+        app.st.media = Some(sample_media());
+        shot(&mut app, "940-lyrics-off");
+        app.cfg.lyrics = Show::Island;
+        app.look_up();
+        shot(&mut app, "941-lyrics-none");
+        app.msg(Msg::Lyrics(Song::new("Night Drive", "Sample Artist", 212.0).unwrap(), Found::Timed(sample_words())));
+        app.go(Page::Lyrics);
+        app.pointer = Some((CANVAS_W / 2.0, 300.0));
+        shot(&mut app, "942-lyrics");
+        app.pointer = None;
+        app.st.page = Page::Home;
+        shot(&mut app, "943-panel-lyrics");
+        app.st.expanded = false;
+        shot(&mut app, "944-lyrics-closed");
+        app.st.media.as_mut().unwrap().position = 78.0 - 0.06;
+        app.st.media.as_mut().unwrap().at = now();
+        shot(&mut app, "945-lyrics-next");
+        (app.cfg.lyrics, app.st.words) = Default::default();
         app.st.expanded = true;
         app.st.page = Page::Shelf;
     }

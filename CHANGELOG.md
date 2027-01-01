@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.25.0
+
+### Added
+- **Lyrics that follow the song.** The line that is sung takes the place of the title on the closed island. Open the page with all the words with the new button beside the title, and click a line to jump there. Scroll to read ahead; it follows the song again after five seconds.
+- They come from [LRCLIB](https://lrclib.net), a free collection, and are **switched off at first**: to find them, FlowIsland sends it the title, artist and length of what plays. The page has a button to switch them on, and **Settings › Island › Music** has the choice to look them up only when you open the page.
+
+### Changed
+- The position in a song is exact to a fraction of a second.
+
 ## 1.24.0
 
 ### Added
