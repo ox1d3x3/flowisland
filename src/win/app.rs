@@ -647,6 +647,15 @@ impl App {
         match e {
             Ev::Move(x, y) => {
                 let p = (x / s, y / s);
+                // While something moves, the window reaches further than the open island. A pointer out there is
+                // not on it: taking it for that set the light going, which made the window larger, without end.
+                let r = self.rect();
+                if self.st.expanded && self.press.is_none() && self.hit(p).is_none() && !Rect::new(r.x - 12.0, r.y - 12.0, r.w + 24.0, r.h + 24.0).has(p) {
+                    if self.pointer.is_some() {
+                        self.on(Ev::Leave);
+                    }
+                    return;
+                }
                 if self.pointer.is_none() {
                     unsafe {
                         let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
@@ -654,7 +663,6 @@ impl App {
                     }
                 }
                 (self.pointer, self.reach) = (Some(p), 0.0);
-                let r = self.rect();
                 // The window is a little larger than what can be seen. The bubble beside it is no reason to open the island.
                 let on = match self.hit(p) {
                     Some(h) => !matches!(h.act, Act::Updates(_)),
