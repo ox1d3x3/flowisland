@@ -113,6 +113,9 @@ pub struct Config {
     pub shelf_on: bool,
     #[serde(deserialize_with = "or_usual")]
     pub shelf: Vec<String>,
+    /// How often an app was opened from the quick search, by its id.
+    #[serde(deserialize_with = "or_usual")]
+    pub used: std::collections::BTreeMap<String, u32>,
     /// Words of the song that plays.
     pub lyrics: super::lyrics::Show,
     /// Remember what was copied, while the program runs.
@@ -267,6 +270,7 @@ impl Default for Config {
             shelf: vec![],
             clips: true,
             lyrics: Default::default(),
+            used: Default::default(),
             auto_update: true,
             detailed_log: false,
             failed_update: String::new(),

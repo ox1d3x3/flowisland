@@ -12,10 +12,11 @@ pub enum Hotkey {
     Profile,
     Quiet,
     Clipboard,
+    Search,
 }
 
 impl Hotkey {
-    pub const ALL: [Hotkey; 8] = [Hotkey::Island, Hotkey::Open, Hotkey::Dismiss, Hotkey::Mic, Hotkey::Output, Hotkey::Profile, Hotkey::Quiet, Hotkey::Clipboard];
+    pub const ALL: [Hotkey; 9] = [Hotkey::Island, Hotkey::Open, Hotkey::Dismiss, Hotkey::Mic, Hotkey::Output, Hotkey::Profile, Hotkey::Quiet, Hotkey::Clipboard, Hotkey::Search];
     pub fn name(self) -> &'static str {
         match self {
             Hotkey::Island => "Open or close the island",
@@ -26,6 +27,7 @@ impl Hotkey {
             Hotkey::Profile => "Next sound profile",
             Hotkey::Quiet => "Quiet now",
             Hotkey::Clipboard => "Show what was copied",
+            Hotkey::Search => "Quick search",
         }
     }
 }
@@ -95,7 +97,7 @@ fn before() -> usize {
     7
 }
 
-const USUAL: &[u8; 8] = b"INDMOPQC";
+const USUAL: &[u8; 9] = b"INDMOPQC ";
 
 impl Default for Keys {
     fn default() -> Self {
@@ -134,13 +136,13 @@ mod tests {
     #[test]
     fn combinations() {
         let mut k = Keys::default();
-        assert!(k.map.len() == 8 && k.map.values().all(Combo::fits) && !k.on);
+        assert!(k.map.len() == 9 && k.map.values().all(Combo::fits) && !k.on);
         let c = k.map[&Hotkey::Mic];
         assert_eq!(c.to_string(), "Ctrl + Alt + M");
         k.set(Hotkey::Island, Some(c));
         assert!(k.map[&Hotkey::Island] == c && !k.map.contains_key(&Hotkey::Mic));
         k.set(Hotkey::Island, None);
-        assert_eq!(k.map.len(), 6);
+        assert_eq!(k.map.len(), 7);
         let bare = |key| Combo { ctrl: false, alt: false, shift: true, win: false, key };
         assert!(!bare(0x41).fits() && !bare(0x70).fits() && bare(0x7C).fits() && !Combo::usual(0x0D).fits());
         let s = serde_json::to_string(&k).unwrap();
@@ -148,6 +150,6 @@ mod tests {
         // From a version that had seven, with one of them taken away.
         let mut k: Keys = serde_json::from_str(r#"{"on":true,"map":{"Mic":{"ctrl":true,"alt":true,"shift":false,"win":false,"key":77}}}"#).unwrap();
         k.grow();
-        assert_eq!(k.map.keys().copied().collect::<Vec<_>>(), [Hotkey::Mic, Hotkey::Clipboard]);
+        assert_eq!(k.map.keys().copied().collect::<Vec<_>>(), [Hotkey::Mic, Hotkey::Clipboard, Hotkey::Search]);
     }
 }

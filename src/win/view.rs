@@ -107,6 +107,12 @@ pub enum Act {
     ClearClips,
     /// Plays from here, in seconds.
     SeekTo(f64),
+    /// Opens the quick search.
+    Search,
+    /// Opens or does what it found, by its place.
+    Take(usize),
+    /// The settings of the shortcuts.
+    Keys,
     /// Switches the lyrics on.
     Lyrics,
     /// Shows a file of the Downloads folder in Explorer, or the folder for an empty name.
@@ -223,7 +229,7 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
             _ => return (168.0, 40.0),
         },
         Mode::Expanded if st.page == Page::Sound => (WIDE, 52.0 + sound_height(st, cfg).1 + 14.0),
-        Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices | Page::Battery | Page::Pc | Page::Shelf | Page::Clips | Page::Lyrics) => (WIDE, 50.0 + pages::height(st) + 14.0),
+        Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices | Page::Battery | Page::Pc | Page::Shelf | Page::Clips | Page::Lyrics | Page::Search) => (WIDE, 50.0 + pages::height(st) + 14.0),
         Mode::Expanded if st.page == Page::Headset => (WIDE, 52.0 + headset_height(st).1 + 14.0),
         Mode::Expanded => {
             let mut h = 52.0 + sensors_height(st) + st.downloads.active(now).len().min(3) as f32 * SENSOR_H + if meeting(st).is_some() { SENSOR_H } else { 0.0 } + if st.shelf.is_empty() && st.clips.list.is_empty() { 0.0 } else { SENSOR_H };
@@ -1344,6 +1350,7 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         Page::Shelf => return pages::shelf(g, v, hits),
         Page::Clips => return pages::clips(g, v, hits),
         Page::Lyrics => return pages::lyrics(g, v, hits),
+        Page::Search => return pages::search(g, v, hits),
     }
     let r = v.r;
     let (x, right) = (r.x + PAD, r.x + r.w - PAD);
@@ -1390,6 +1397,12 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     }
     chip(g, b.centre().0, b.centre().1, 1.15, v.pal.fg, 0.85);
     hits.push(Hit { r: b, act: Act::Page(Page::Pc), swipe: None });
+    let b = Rect::new(b.x - 32.0, b.y, 28.0, 28.0);
+    if hot(v, b) {
+        g.dot(b.centre().0, b.centre().1, 14.0, v.pal.fg, 0.14);
+    }
+    glass(g, b.centre().0, b.centre().1, 1.0, v.pal.fg, 0.85);
+    hits.push(Hit { r: b, act: Act::Search, swipe: None });
     // With a long date there may be no room for the level in words.
     let taken = x + cw + dw + if v.cfg.weather() { 90.0 } else { 20.0 };
     let m = b;
@@ -2023,6 +2036,13 @@ pub fn moon(g: &Gfx, x: f32, y: f32, r: f32, c: Rgb, a: f32) {
     pages::moon(g, x, y, r / 6.6, c, a);
 }
 
+/// A magnifying glass.
+pub fn glass(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
+    let w = 1.7 * k.sqrt();
+    g.ring(x - 1.2 * k, y - 1.2 * k, 5.0 * k, 1.0, w, c, a);
+    g.line(&[(x + 2.6 * k, y + 2.6 * k), (x + 6.6 * k, y + 6.6 * k)], w * 1.15, c, a);
+}
+
 /// Lines of text and a note.
 pub fn lyrics_sign(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
     let w = 1.6 * k.sqrt();
@@ -2076,7 +2096,7 @@ fn load_sign(g: &Gfx, l: Load, x: f32, y: f32, c: Rgb, a: f32) {
 
 /// A processor, about 14 units wide at `k` 1.
 /// Two sliders, for the settings.
-fn sliders(g: &Gfx, x: f32, y: f32, c: Rgb, a: f32) {
+pub fn sliders(g: &Gfx, x: f32, y: f32, c: Rgb, a: f32) {
     for (y, k) in [(y - 3.6, 2.6), (y + 3.6, -2.6)] {
         for (from, to) in [(-7.0, k - 2.9), (k + 2.9, 7.0)] {
             g.line(&[(x + from, y), (x + to, y)], 1.6, c, a);
@@ -2101,7 +2121,7 @@ fn camera(g: &Gfx, x: f32, cy: f32, c: Rgb) {
     g.poly(&[(x + 5.0, cy - 1.0), (x + 9.0, cy - 4.0), (x + 9.0, cy + 4.0), (x + 5.0, cy + 1.0)], c, 1.0);
 }
 
-fn microphone(g: &Gfx, v: &View, x: f32, cy: f32, muted: bool) {
+pub fn microphone(g: &Gfx, v: &View, x: f32, cy: f32, muted: bool) {
     let a = if muted { 0.5 } else { 0.95 };
     g.fill(Rect::new(x - 2.8, cy - 8.0, 5.6, 10.0), 2.8, v.pal.fg, a);
     let arc: Vec<_> = (0..=8).map(|i| { let q = std::f32::consts::PI * i as f32 / 8.0; (x + 5.6 * q.cos(), cy - 0.5 + 5.2 * q.sin()) }).collect();

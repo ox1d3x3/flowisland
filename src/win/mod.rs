@@ -1,6 +1,7 @@
 mod agenda;
 mod airpods;
 pub mod app;
+mod apps;
 mod ask;
 mod audio;
 mod clips;
@@ -73,6 +74,7 @@ pub enum Msg {
     Weather(weather::News),
     Agenda(agenda::News),
     Clip(clips::News),
+    Apps(apps::News),
     /// The words of this song, or why there are none.
     Lyrics(Song, Found),
     /// The output changed, by us or anyone else.
@@ -121,6 +123,7 @@ impl Msg {
             Msg::Weather(_) => "weather",
             Msg::Agenda(_) => "calendars",
             Msg::Clip(_) => "clipboard",
+            Msg::Apps(_) => "apps",
             Msg::Lyrics(..) => "lyrics",
             Msg::Volume(_) => "volume",
             Msg::Mic(_) => "microphone level",

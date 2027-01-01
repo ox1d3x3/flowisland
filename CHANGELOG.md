@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.26.0
+
+### Added
+- **Quick search.** Press Ctrl + Alt + Space, or the magnifying glass on the open island, and type:
+  - the name of an **app** to open it. Initials and parts of a name work too, such as `vsc`, and what you open often comes first.
+  - a **sum**, such as `15% of 80` or `1,250 * 12`. Enter copies the result.
+  - a **timer** of any length, such as `10 min` or `1h 30`.
+  - something the island does, such as `quiet`, `clipboard` or `lock`.
+- The shortcut works once shortcuts are on under **Settings › Shortcuts**, where you can choose other keys for it.
+
 ## 1.25.0
 
 ### Added

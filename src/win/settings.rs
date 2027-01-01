@@ -1244,6 +1244,7 @@ impl Pen<'_> {
                         _ if i.taken.contains(&h) => "Windows or another app already uses these keys",
                         Hotkey::Open => "Copies the code, if it has one",
                         Hotkey::Clipboard => "One click copies something again",
+                        Hotkey::Search => "Opens apps, works out sums, starts timers",
                         _ => "",
                     };
                     Row { on: c.keys.on, ..row(h.name(), about, Ctl::Buttons(vec![(s, Do::Record(h))])) }

@@ -26,6 +26,7 @@ pub mod receivers;
 pub mod rules;
 pub mod screen;
 pub mod sensors;
+pub mod search;
 pub mod shelf;
 pub mod spring;
 pub mod state;
