@@ -4,9 +4,11 @@
 //! What is offered is what the device tells about itself, and every change is read back. Nothing here
 //! can pair, reset or update a device. What the commands mean comes from the projects in NOTICE.md.
 use super::battery::{exchange, feature, hidpp, razer_call, Port, Reading, LOGITECH, RAZER};
+use super::device::Class;
 use super::headset::{Set, State, Topic};
 
 mod asus;
+mod keyboards;
 mod pulsar;
 mod rapoo;
 
@@ -26,40 +28,47 @@ pub enum Gear {
     Asus { pid: u16 },
     Pulsar { pid: u16 },
     Rapoo { pid: u16 },
+    Keyboard { vid: u16, pid: u16 },
 }
 
 impl Gear {
-    /// Mice that are known by their number alone.
+    /// Mice and keyboards that are known by their number alone.
     pub fn of(vid: u16, pid: u16) -> Option<Gear> {
         match vid {
             ASUS => asus::model(pid).map(|_| Gear::Asus { pid }),
             PULSAR => pulsar::known(pid).then_some(Gear::Pulsar { pid }),
             RAPOO => rapoo::model(pid).map(|_| Gear::Rapoo { pid }),
-            _ => None,
+            _ => keyboards::of(vid, pid).map(|_| Gear::Keyboard { vid, pid }),
         }
     }
 
-    /// Whether this collection of such a mouse takes the commands.
+    pub fn class(&self) -> Class {
+        if matches!(self, Gear::Keyboard { .. }) { Class::Keyboard } else { Class::Mouse }
+    }
+
+    /// Whether this collection of such a device takes the commands.
     pub fn listens_at(&self, page: u16, usage: u16, interface: Option<u8>) -> bool {
         match self {
             Gear::Asus { .. } => page == 0xff01,
             Gear::Pulsar { .. } => interface == Some(3),
             Gear::Rapoo { .. } => page >= 0xff00 && usage == 0x0e,
+            Gear::Keyboard { vid, pid } => keyboards::of(*vid, *pid).is_some_and(|k| k.listens_at(page, usage, interface)),
             _ => false,
         }
     }
 
-    /// The battery, where nothing else can read it.
+    /// The battery, or just that it is there, where nothing else can tell.
     pub fn level(&self, p: &mut dyn Port) -> Reading {
         match self {
             Gear::Rapoo { pid } => rapoo::level(p, *pid),
+            _ if self.read(p).is_some() => Reading::Present,
             _ => Reading::Silent,
         }
     }
 
     pub fn vid(&self) -> u16 {
         match self {
-            Gear::Compx { vid, .. } => *vid,
+            Gear::Compx { vid, .. } | Gear::Keyboard { vid, .. } => *vid,
             Gear::Logitech { .. } => LOGITECH,
             Gear::Razer { .. } => RAZER,
             Gear::Asus { .. } => ASUS,
@@ -77,6 +86,7 @@ impl Gear {
             Gear::Asus { pid } => asus::read(p, *pid),
             Gear::Pulsar { .. } => pulsar::read(p),
             Gear::Rapoo { pid } => rapoo::read(p, *pid),
+            Gear::Keyboard { vid, pid } => keyboards::of(*vid, *pid)?.read(p),
         }
     }
 
@@ -90,6 +100,7 @@ impl Gear {
             Gear::Asus { pid } => asus::set(p, *pid, topic, n),
             Gear::Pulsar { .. } => pulsar::set(p, topic, n),
             Gear::Rapoo { pid } => rapoo::set(p, *pid, topic, n),
+            Gear::Keyboard { vid, pid } => keyboards::of(*vid, *pid).and_then(|k| k.set(p, topic, n)),
         }
         .is_some()
     }
@@ -977,5 +988,81 @@ mod tests {
         assert!(g.set(&mut m, Set::Pick(Topic::Dpi, 1)) && m.dpi[0] == 2 && g.set(&mut m, Set::Pick(Topic::DpiStep, 0)));
         assert_eq!(m.dpi, [vec![2, 3], row(1, 800), row(2, 1500), row(3, 3200)].concat());
         assert!(g.set(&mut m, Set::Pick(Topic::Rate, 3)) && m.rate == 8 && !g.set(&mut m, Set::Pick(Topic::Dpi, 3)));
+    }
+
+    /// A keyboard of each kind, as its answers show it.
+    struct Keys {
+        vid: u16,
+        at: u8,
+        chosen: u8,
+        out: VecDeque<Vec<u8>>,
+    }
+    impl Port for Keys {
+        fn send(&mut self, f: &[u8]) -> bool {
+            self.out.push_back(vec![7; 64]); // Someone types.
+            let mut a = vec![0u8; if self.vid == 0x3434 { 32 } else { 64 }];
+            match self.vid {
+                0x3434 => {
+                    assert!(f.len() == 33 && f[..2] == [0, 0xa9]);
+                    match f[2] { 0x10 => a[2..4].copy_from_slice(&[self.at, 3]), 0x11 => self.at = f[3], c => panic!("{c}") }
+                    a[..2].copy_from_slice(&f[1..3]);
+                }
+                0x41e4 => {
+                    let sum = |b: &[u8]| b.iter().fold(0u8, |a, b| a.wrapping_add(*b));
+                    assert!(f.len() == 65 && f[1] == 0x55 && f[4] == sum(&f[5..]));
+                    match f[2] {
+                        4 => a[8..15].copy_from_slice(&[self.at, 3, 0, 2, 1, 3, 9]),
+                        0x0e => { assert_eq!(f[10..16], [3, 0, 2, 1, 3, 9]); self.at = f[9]; a.copy_from_slice(&f[1..]) }
+                        c => panic!("{c}"),
+                    }
+                    (a[0], a[1], a[4]) = (0xaa, f[2], 56);
+                    a[3] = sum(&a[4..]);
+                }
+                _ => {
+                    let id = keyboards::aula_frame(0x82, 1, &[], 6);
+                    assert!(f != id || f[63] == 0x6c); // As written down from a real one.
+                    a = match f[1] {
+                        0x82 => keyboards::aula_frame(0x82, 1, &[0x12, 0, 0, 0, 0, 0x10], 6),
+                        0x90 => keyboards::aula_frame(0x90, 0, &[self.at], 1),
+                        0x10 => { self.at = f[7]; keyboards::aula_frame(0x10, 0, &[], 0) }
+                        c => panic!("{c}"),
+                    }.to_vec();
+                }
+            }
+            self.out.push_back(a);
+            true
+        }
+        fn read(&mut self, _: u32) -> Option<Vec<u8>> { self.out.pop_front() }
+        fn set_feature(&mut self, f: &[u8]) -> bool {
+            assert!(f.len() == 8 && f[..3] == [1, 0xd1, 0xda]);
+            let mut a = vec![1, 0xd1, 0xda, f[3], 0x88, 0, 0, 0, 0, 0];
+            match f[3] {
+                0x0b => a[7] = self.at,
+                0x37 => a[5] = if f[4] < 4 { 5 } else { 0 },
+                0x21 => {}
+                0x17 => self.chosen = f[4],
+                0x26 => { assert_eq!(f[4], self.chosen); self.at = self.chosen }
+                c => panic!("{c}"),
+            }
+            self.out.push_back(a);
+            true
+        }
+        fn get_feature(&mut self, _: u8, _: usize) -> Option<Vec<u8>> { None }
+        fn pause(&mut self, _: u32) {}
+    }
+
+    #[test]
+    fn keyboard_profiles() {
+        // The MCHOSE one keeps its profiles in the order 1, 3, 2.
+        for (vid, pid, names, now, pick, at) in [(0x3434, 0x0b10, "123", 1, 2, 2), (0x31e3, 0x1322, "1234", 1, 3, 3), (0x41e4, 0x2132, "132", 2, 1, 2), (0x372e, 0x103e, "123", 1, 0, 0)] {
+            let g = Gear::of(vid, pid).unwrap();
+            let mut k = Keys { vid, at: 1, chosen: 0, out: VecDeque::new() };
+            let s = g.read(&mut k).unwrap_or_else(|| panic!("{vid:x}"));
+            assert_eq!(shown(&s, Topic::Profile), (names.chars().map(String::from).collect(), Some(now)));
+            assert_eq!((s.choices.len(), g.level(&mut k), g.class()), (1, Reading::Present, Class::Keyboard));
+            assert!(g.set(&mut k, Set::Pick(Topic::Profile, pick)) && k.at == at, "{vid:x}");
+            assert!(!g.set(&mut k, Set::Pick(Topic::Profile, 6)) && k.at == at);
+        }
+        assert_eq!(Gear::of(0x31e3, 0x1100), None); // The first ones speak differently.
     }
 }

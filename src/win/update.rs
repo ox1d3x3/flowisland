@@ -177,12 +177,15 @@ pub fn swap() -> std::io::Result<()> {
 }
 
 /// Starts the program now in place. Returns false if it was new, failed at once
-/// and the previous version had to come back.
-pub fn restart(updated: bool) -> bool {
+/// and the previous version had to come back. `settings` opens them again.
+pub fn restart(updated: bool, settings: bool) -> bool {
     let Ok(exe) = std::env::current_exe() else { return true };
     let mut c = Command::new(&exe);
     if updated {
         c.arg("--updated");
+    }
+    if settings {
+        c.arg("--settings");
     }
     let ok = match c.spawn() {
         Ok(mut c) => !updated || exit_within(&mut c, 10) != Some(false),

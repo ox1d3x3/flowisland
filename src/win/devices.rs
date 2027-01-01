@@ -141,6 +141,8 @@ struct Watch {
     usb: Vec<Found>,
     read_at: Option<Instant>,
     slots: HashMap<String, (Vec<Slot>, Instant)>,
+    /// How often in a row a device that may have settings didn't answer.
+    mute: HashMap<String, u8>,
     /// By Bluetooth address, while they are connected.
     buds: HashMap<String, Buds>,
     known: Known,
@@ -226,6 +228,7 @@ impl Watch {
             let known = old.iter().find(|f| f.d.id == id);
             let (battery, charging, link) = match r {
                 Reading::Level { percent, charging } => (Some(percent), charging, Link::On),
+                Reading::Present => (None, false, Link::On),
                 Reading::Off => (None, false, Link::Off),
                 // Silence from something never heard means nothing is there.
                 Reading::Silent => match known {
@@ -253,13 +256,23 @@ impl Watch {
                 // Over Bluetooth Windows tells the level itself, except for controllers.
                 if let Some((name, class)) = table.find(n, &present[n].product).filter(|f| !g[0].bluetooth || f.1 == Class::Controller) {
                     let r = table.read(n, pid, &present[n].spots, |i| Some(Box::new(hid::connect(g[i], false)?)));
-                    let gear = Gear::of(vid, pid).filter(|_| class == Class::Mouse && !g[0].bluetooth);
+                    let gear = Gear::of(vid, pid).filter(|w| w.class() == class && !g[0].bluetooth);
                     add(g[0].container.filter(|_| g[0].bluetooth), format!("usb:{name}"), &name, class, gear, r, &old);
                     seen.push((vid, pid));
                 } else if let Some((gear, e)) = Gear::of(vid, pid).filter(|_| !g[0].bluetooth).and_then(|w| g.iter().find(|e| w.listens_at(e.page, e.usage, e.interface)).map(|e| (w, e))) {
-                    let r = hid::connect(e, false).map_or(Reading::Silent, |mut p| gear.level(&mut p));
-                    let name = receivers::name(vid, &present[n].product, Class::Mouse);
-                    add(None, format!("usb:{name}"), &name, Class::Mouse, Some(gear), r, &old);
+                    let class = gear.class();
+                    let name = receivers::name(vid, &present[n].product, class);
+                    let id = format!("usb:{name}");
+                    let known = old.iter().any(|f| f.d.id == id);
+                    let mute = self.mute.entry(e.path.clone()).or_default();
+                    // What never answers has nothing to set, like most keyboards.
+                    if *mute < 3 || known {
+                        let r = hid::connect(e, false).map_or(Reading::Silent, |mut p| gear.level(&mut p));
+                        *mute = if r == Reading::Silent { mute.saturating_add(1) } else { 0 };
+                        if known || r != Reading::Silent {
+                            add(None, id, &name, class, Some(gear), r, &old);
+                        }
+                    }
                     seen.push((vid, pid));
                 }
                 continue;

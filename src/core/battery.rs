@@ -29,6 +29,8 @@ pub enum Reading {
     Level { percent: u8, charging: bool },
     /// The receiver answered that the device is off.
     Off,
+    /// It is there and has no battery, or doesn't tell.
+    Present,
     /// No answer: asleep, out of reach, or busy with its own software.
     Silent,
 }

@@ -38,7 +38,7 @@ impl Line {
             }
             Gear::Logitech { .. } => may.retain(|e| logitech(e)),
             Gear::Razer { pid, .. } => may.retain(|e| e.pid == *pid),
-            Gear::Asus { pid } | Gear::Pulsar { pid } | Gear::Rapoo { pid } => may.retain(|e| e.pid == *pid && gear.listens_at(e.page, e.usage, e.interface)),
+            Gear::Asus { pid } | Gear::Pulsar { pid } | Gear::Rapoo { pid } | Gear::Keyboard { pid, .. } => may.retain(|e| e.pid == *pid && gear.listens_at(e.page, e.usage, e.interface)),
         }
         may.into_iter().find_map(|e| {
             let mut port = hid::connect(e, false)?;

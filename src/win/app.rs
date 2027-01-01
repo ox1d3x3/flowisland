@@ -2581,10 +2581,17 @@ pub fn run() -> Result<()> {
     shell::tray(hwnd, WM_TRAY, true);
     if args.iter().any(|a| a == "--settings") {
         app.open_settings();
+        if let Some(p) = app.panel.as_mut().filter(|_| args.iter().any(|a| a == "--updated")) {
+            p.turn(settings::Tab::About);
+        }
     }
     let end = args.iter().position(|a| a == "--seconds").and_then(|i| args.get(i + 1)?.parse::<f64>().ok());
     let r = main_loop(&mut app, end);
     shell::tray(hwnd, WM_TRAY, false);
+    // Nobody answers its clicks from here on, and after an update this copy stays a while to see
+    // whether the new one runs.
+    let settings = app.panel.take().is_some();
+    watch::at(watch::ASLEEP);
     if app.save {
         keep::write(app.path.clone(), app.cfg.text());
     }
@@ -2597,19 +2604,19 @@ pub fn run() -> Result<()> {
             let _ = ShowWindow(hwnd, SW_HIDE);
             let _ = CloseHandle(lock); // Lets the next copy start.
         }
-        finish_update(&mut app, &v);
+        finish_update(&mut app, &v, settings);
     }
     r
 }
 
-fn finish_update(app: &mut App, v: &str) {
+fn finish_update(app: &mut App, v: &str, settings: bool) {
     let changed = update::swap();
     match &changed {
         Ok(()) => shell::log(&format!("update: {} replaced by {v}", update::VERSION)),
         Err(e) => shell::log(&format!("update: could not replace the program: {e}")),
     }
     let restart = app.leave == Leave::Restart;
-    if changed.is_ok() && (!restart || update::restart(true)) {
+    if changed.is_ok() && (!restart || update::restart(true, settings)) {
         return;
     }
     // Carry on with this version and leave that one alone.
@@ -2617,7 +2624,7 @@ fn finish_update(app: &mut App, v: &str) {
     app.cfg.failed_update = v.into();
     let _ = app.cfg.save(&app.path);
     if restart {
-        update::restart(false);
+        update::restart(false, settings);
     }
 }
 
