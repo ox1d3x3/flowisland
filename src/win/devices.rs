@@ -34,12 +34,16 @@ const MICE: &str = "{4d36e96f-e325-11ce-bfc1-08002be10318}";
 const LOOK: Duration = Duration::from_secs(15);
 const READ: Duration = Duration::from_secs(60);
 /// Empty Logitech slots are tried again this often.
+/// Nobody sees the levels while the display is off. Devices that come and go still tell.
+const DARK: Duration = Duration::from_secs(120);
 const RESCAN: Duration = Duration::from_secs(300);
 
 pub enum Cmd {
     /// Something was plugged in, removed, connected or disconnected.
     Changed,
     Enable(bool),
+    /// The display went off, or on again.
+    Dark(bool),
 }
 
 pub fn start(ui: Ui, enabled: bool) -> Sender<Cmd> {
@@ -48,6 +52,7 @@ pub fn start(ui: Ui, enabled: bool) -> Sender<Cmd> {
         let mut w = Watch::default();
         let mut on = enabled;
         let mut changed = true;
+        let mut dark = false;
         loop {
             if on {
                 // Earbuds take a moment to answer, so show what is known first.
@@ -55,7 +60,7 @@ pub fn start(ui: Ui, enabled: bool) -> Sender<Cmd> {
                     return;
                 }
             }
-            let first = if on { rx.recv_timeout(LOOK) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+            let first = if on { rx.recv_timeout(if dark { DARK } else { LOOK }) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) };
             let mut next = match first {
                 Ok(c) => Some(c),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -66,6 +71,7 @@ pub fn start(ui: Ui, enabled: bool) -> Sender<Cmd> {
             while let Some(c) = next {
                 match c {
                     Cmd::Changed => changed = true,
+                    Cmd::Dark(d) => dark = d,
                     Cmd::Enable(e) => (on, changed) = (e, true),
                 }
                 next = if Instant::now() < limit { rx.recv_timeout(Duration::from_millis(600)).ok() } else { None };

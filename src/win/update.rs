@@ -33,7 +33,7 @@ pub fn start(ui: Ui, auto: bool, failed: String, from: Option<String>) -> Sender
         let mut auto = auto;
         let mut told = String::new();
         let mut early = true;
-        let mut wait = Duration::from_secs(if from.is_some() { 1 } else { 60 });
+        let mut wait = Duration::from_secs(if from.is_some() { 1 } else { 130 }); // By then a new version is trusted.
         let base = from.unwrap_or_else(|| RELEASES.into());
         loop {
             let asked = match rx.recv_timeout(wait) {
@@ -46,7 +46,7 @@ pub fn start(ui: Ui, auto: bool, failed: String, from: Option<String>) -> Sender
                 Err(RecvTimeoutError::Timeout) => false,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
-            if let Ok(exe) = std::env::current_exe() {
+            if let Some(exe) = std::env::current_exe().ok().filter(|_| super::guard::trusted(super::now())) {
                 let _ = std::fs::remove_file(beside(&exe, "old"));
             }
             wait = Duration::from_secs(6 * 3600);

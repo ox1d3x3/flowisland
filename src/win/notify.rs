@@ -14,11 +14,14 @@ use windows::UI::Notifications::*;
 pub enum Cmd {
     Changed,
     Remove(Vec<u32>),
+    /// The display went off, or on again.
+    Dark(bool),
 }
 
-/// `NotificationKinds.Toast`.
 const POLL: Duration = Duration::from_millis(900);
 /// With live events working, polling is only a safety net.
+/// With nobody to see them. They still make their sound soon enough.
+const POLL_DARK: Duration = Duration::from_secs(4);
 const POLL_WITH_EVENTS: Duration = Duration::from_secs(15);
 
 pub fn start(ui: Ui) -> Sender<Cmd> {
@@ -49,16 +52,21 @@ pub fn start(ui: Ui) -> Sender<Cmd> {
             .is_ok();
         super::shell::log(if live { "notifications: live events" } else { "notifications: checking every second" });
         let mut w = Worker { listener, known: HashMap::new(), icons: HashMap::new(), last: None, access: None, ui, failed: false };
+        let mut dark = false;
         loop {
             if !w.refresh() {
                 return;
             }
-            let until = Instant::now() + if live && w.access == Some(true) { POLL_WITH_EVENTS } else { POLL };
+            let until = Instant::now() + if live && w.access == Some(true) { POLL_WITH_EVENTS } else if dark { POLL_DARK } else { POLL };
             loop {
                 match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
                     Ok(Cmd::Changed) => {
                         // Let a burst finish arriving.
                         std::thread::sleep(Duration::from_millis(40));
+                        break;
+                    }
+                    Ok(Cmd::Dark(d)) => {
+                        dark = d;
                         break;
                     }
                     Ok(Cmd::Remove(ids)) => {

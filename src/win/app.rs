@@ -4,7 +4,7 @@ use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::install;
 use super::menu::{self, item, Entry, Menu, Sign as Sgn};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{ask, audio, clock, devices, downloads, film, gear, headset, installs, keep, media, notify, now, pages, quiet, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
+use super::{ask, audio, clock, devices, downloads, film, gear, guard, headset, installs, keep, media, notify, now, pages, quiet, screen, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
 use crate::core::audio::{Audio, Channel, Level, Profile, KINDS, MAX_PROFILES};
 use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
@@ -74,6 +74,8 @@ pub enum Ev {
     /// The display went on or off.
     Lit(bool),
     Taskbar,
+    /// Windows wants to shut down or sign out.
+    Ending,
     Colour,
     Hardware,
     Woke,
@@ -92,7 +94,7 @@ impl Ev {
             Ev::Tick => "the tick",
             Ev::Deadline => "the deadline",
             Ev::Wake => "news",
-            Ev::Display | Ev::Lit(_) | Ev::Taskbar | Ev::Colour | Ev::Hardware | Ev::Woke => "a change of Windows",
+            Ev::Display | Ev::Lit(_) | Ev::Taskbar | Ev::Ending | Ev::Colour | Ev::Hardware | Ev::Woke => "a change of Windows",
             Ev::Panel(_) => "the settings window",
             Ev::Offer(..) => "the menu",
             Ev::Hotkey(_) => "a shortcut",
@@ -145,7 +147,19 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_DEVICECHANGE => { push(Ev::Hardware); return LRESULT(1) }
         WM_WAKE => push(Ev::Wake),
         WM_HOTKEY => push(Ev::Hotkey(wp.0)),
-        WM_CLOSE | WM_ENDSESSION => unsafe { PostQuitMessage(0) },
+        WM_CLOSE => unsafe { PostQuitMessage(0) },
+        // Windows is about to close. Somebody may still say no, so only what must be kept is written now.
+        WM_QUERYENDSESSION => {
+            push(Ev::Ending);
+            unsafe { let _ = PostMessageW(Some(h), WM_WAKE, WPARAM(0), LPARAM(0)); } // The loop may be asleep.
+            return LRESULT(1);
+        }
+        // It also comes when closing was called off, with a zero, and then nothing happened.
+        WM_ENDSESSION => if wp.0 != 0 {
+            guard::ends_well();
+            keep::finish(); // Windows may end the program as soon as this returns.
+            unsafe { PostQuitMessage(0) }
+        },
         _ => {
             if TASKBAR.with(|t| m != 0 && *t.borrow() == m) {
                 push(Ev::Taskbar);
@@ -321,6 +335,11 @@ struct App {
     greeter: Greeter,
     /// What Windows calls the user.
     user: String,
+    /// What was heard about the devices last.
+    told_devices: Vec<Device>,
+    /// When to ask for the graphics card again while drawing goes without it, and how often that was done.
+    card_at: f64,
+    card_tries: u32,
     /// When the detailed log last said how things stand.
     told: f64,
     dirty: bool,
@@ -474,7 +493,7 @@ impl App {
             vol: Spring::new(0.0, 0.22, 0.0), beat: f32::NAN, peak: Default::default(), metering: Default::default(), bars_were: 0, only_bars: false, ghost: (0.0, Rect::default()), lineup: 0, side: 0.0, turned: 0.0, animate: shell::animations(),
             windows_light, panel: None, sliding: None, mode: Mode::Idle, page: Page::Home, accent, accent_to: accent, system_accent: accent, pointer: None, left_at: 0.0, reach: 0.0, rests: None, fahrenheit: uses_fahrenheit(),
             active_at: now(), press: None, clock, date, battery: system::battery(), output: None, volume: None, full: false, foreground: 0,
-            shift: (0, 0), shift_at: now(), shown: false, lit: true, told: 0.0, tint: Default::default(), dirty: true, tick_ms: 0, bars_on: false, place: Default::default(), region: Default::default(), pace: Pace::new(refresh_rate(monitor)), hz: refresh_rate(monitor), demo, cfg,
+            shift: (0, 0), shift_at: now(), shown: false, lit: true, told: 0.0, told_devices: vec![], card_at: 0.0, card_tries: 0, tint: Default::default(), dirty: true, tick_ms: 0, bars_on: false, place: Default::default(), region: Default::default(), pace: Pace::new(refresh_rate(monitor)), hz: refresh_rate(monitor), demo, cfg,
         };
         app.feel();
         Ok(app)
@@ -524,6 +543,7 @@ impl App {
             Ev::Woke => "PC woke up".into(),
             Ev::Lit(on) => format!("display on: {on}"),
             Ev::Taskbar => "taskbar started".into(),
+            Ev::Ending => "Windows wants to close".into(),
             Ev::Hotkey(i) => format!("shortcut {i}"),
             Ev::Offer(_, menu::Ev::Gone) => "menu: a click elsewhere".into(),
             Ev::Offer(..) => "menu: a button or key".into(),
@@ -580,8 +600,8 @@ impl App {
             self.told = t;
             let (m, n) = shell::holds();
             trace::note(|| format!(
-                "state: {:?}, page {:?}, size {:.0}x{:.0}, visible {:.2}, pointer {}, pressed {}, settings {}, full screen {}, display on {}, bars {}, {:.0} Hz, scale {:.2}, {} notifications, {} of {} moving frames late, memory {m} MB, handles {n}",
-                self.mode, self.page, self.w.pos, self.h.pos, self.alpha.pos, self.pointer.is_some(), self.press.is_some(), self.panel.is_some(), self.full, self.lit, self.bars_on, self.hz, self.g.scale, self.st.notices.len(), self.even.0, self.even.1
+                "state: {:?}, page {:?}, size {:.0}x{:.0}, visible {:.2}, pointer {}, pressed {}, settings {}, full screen {}, display on {}, bars {}, {:.0} Hz, scale {:.2}, {} notifications, {} of {} moving frames late, Windows at {:.0} Hz, {} beats passed, memory {m} MB, handles {n}",
+                self.mode, self.page, self.w.pos, self.h.pos, self.alpha.pos, self.pointer.is_some(), self.press.is_some(), self.panel.is_some(), self.full, self.lit, self.bars_on, self.hz, self.g.scale, self.st.notices.len(), self.even.0, self.even.1, clock::windows_rate(), clock::PASSED.load(std::sync::atomic::Ordering::Relaxed)
             ));
             self.even = (0, 0);
         }
@@ -751,6 +771,12 @@ impl App {
             }
             Ev::Lit(on) => {
                 self.lit = on;
+                if let Some(t) = &self.devices {
+                    let _ = t.send(devices::Cmd::Dark(!on));
+                }
+                if let Some(t) = &self.notify {
+                    let _ = t.send(notify::Cmd::Dark(!on));
+                }
                 self.dirty = true;
             }
             Ev::Woke => {
@@ -758,6 +784,15 @@ impl App {
                 self.ask_weather(weather::Cmd::Fresh);
             }
             Ev::Taskbar => shell::tray(self.hwnd, WM_TRAY, true),
+            Ev::Ending => {
+                if !self.demo {
+                    self.save = false;
+                    keep::write(self.path.clone(), self.cfg.text());
+                }
+                if self.cfg.battery_history {
+                    self.keep_history();
+                }
+            }
             Ev::Wake => {
                 while let Ok(m) = self.rx.try_recv() {
                     self.msg(m);
@@ -770,6 +805,12 @@ impl App {
         let t = now();
         // Whether an app covers the display is asked every second.
         trace::note(|| if matches!(m, Msg::Full(f) if f == self.full) { String::new() } else { format!("news: {}", m.name()) });
+        // The same answer as before is nothing to draw.
+        match &m {
+            Msg::Full(f) if (*f && self.cfg.minimise_fullscreen) == self.full => return self.covers_asked = false,
+            Msg::Devices(l) if self.cfg.devices && *l == self.told_devices => return,
+            _ => {}
+        }
         match m {
             Msg::Notices(list) => {
                 self.hush();
@@ -805,6 +846,11 @@ impl App {
                 } else if changed && self.cfg.volume && !self.st.expanded {
                     self.st.show_hud(Hud::Volume { level: l.at, muted: l.muted }, t);
                     self.active_at = t;
+                }
+            }
+            Msg::Card => {
+                if let Err(e) = self.g.rebuild() {
+                    shell::log(&format!("the graphics card: {e}"));
                 }
             }
             Msg::Installed(r) => self.installed(r),
@@ -922,6 +968,7 @@ impl App {
             Msg::Devices(list) => {
                 // A reading that was under way when the feature was switched off.
                 let list = if self.cfg.devices { list } else { vec![] };
+                self.told_devices = list.clone();
                 self.device_news(list, t);
             }
             Msg::Weather(n) => {
@@ -1515,7 +1562,7 @@ impl App {
         }
         if !self.cfg.minimise_fullscreen {
             self.covered(false);
-        } else if let Some(c) = self.covers.as_ref().filter(|_| !self.covers_asked) {
+        } else if let Some(c) = self.covers.as_ref().filter(|_| !self.covers_asked && self.lit) {
             self.covers_asked = c.send((self.hwnd.0 as isize, self.monitor.0 as isize)).is_ok();
         }
         // Another topmost window may have covered the island.
@@ -1555,6 +1602,7 @@ impl App {
             self.quit(Leave::Restart);
         }
         self.check(t);
+        self.look_for_card(t);
         // Follows what is chosen in Windows itself.
         if (self.panel.is_some() || self.cfg.popups_before.is_some()) && t - self.quiet_look > if self.panel.is_some() { 2.0 } else { 60.0 } {
             self.quiet_look = t;
@@ -1566,6 +1614,19 @@ impl App {
         self.greet(t, false);
         if std::mem::take(&mut self.save) {
             keep::write(self.path.clone(), self.cfg.text());
+        }
+    }
+
+    /// Drawing went on without the graphics card, as it was being reset perhaps. Goes back to it when it answers.
+    fn look_for_card(&mut self, t: f64) {
+        if !self.g.direct() || !screen::soft() || self.card_tries >= 20 || t < self.card_at {
+            return;
+        }
+        // Soon at first. Some PCs have no card that can do this, so not for ever.
+        self.card_at = t + if self.card_tries < 3 { 5.0 } else { 60.0 };
+        self.card_tries += 1;
+        if let Some(ui) = self.ui.clone() {
+            std::thread::spawn(move || if screen::card_answers() { ui.send(Msg::Card); });
         }
     }
 
@@ -1643,6 +1704,7 @@ impl App {
             self.region = Default::default();
         }
         self.hz = refresh_rate(m);
+        self.card_tries = 0; // A new driver is announced like this.
         self.pace.refresh(self.hz);
         self.windows_light = shell::windows_is_light();
         self.animate = shell::animations();
@@ -2756,11 +2818,12 @@ pub fn run() -> Result<()> {
         std::process::exit((args.get(i + 1).map(String::as_str) != Some(update::VERSION)) as i32);
     }
     install::name_itself();
+    guard::arm();
     if let Some(code) = install::asked(&args) {
         std::process::exit(code);
     }
     // One copy at a time.
-    let again = args.iter().any(|a| a == shell::AGAIN);
+    let again = args.iter().any(|a| a == shell::AGAIN || a == guard::CRASHED);
     let mut tries = if again { 50 } else { 1 };
     let lock = loop {
         let lock = unsafe { CreateMutexW(None, false, install::LOCK)? };
@@ -2780,8 +2843,23 @@ pub fn run() -> Result<()> {
         return Ok(()); // Switched off since, in Task Manager or elsewhere.
     }
     let path = shell::data_dir().join("settings.json");
-    let cfg = Config::load(&path);
+    let mut cfg = Config::load(&path);
     trace::set(cfg.detailed_log);
+    if !demo {
+        match guard::begin(&args) {
+            guard::Next::Go => {}
+            guard::Next::Stop => return Ok(()),
+            guard::Next::Back => {
+                shell::log(&format!("update: {} does not run here, going back to the version before", update::VERSION));
+                cfg.failed_update = update::VERSION.into();
+                let _ = cfg.save(&path);
+                keep::finish();
+                let _ = unsafe { CloseHandle(lock) }; // Lets that one start.
+                update::restart(false, false);
+                return Ok(());
+            }
+        }
+    }
     let scale = display_for(&cfg.display).2 * cfg.scale_percent as f32 / 100.0;
     let mut g = Gfx::new(CANVAS_W, CANVAS_H, scale, !args.iter().any(|a| a == "--memory"))?;
     let mut hwnd = window(w!("FlowIslandWindow"), g.direct())?;
@@ -2866,6 +2944,7 @@ pub fn run() -> Result<()> {
     let number = |w: &str| args.iter().position(|a| a == w).and_then(|i| args.get(i + 1)?.parse::<f64>().ok());
     let r = main_loop(&mut app, number("--seconds"), number("--fault"));
     shell::tray(hwnd, WM_TRAY, false);
+    guard::ends_well();
     // Nobody answers its clicks from here on, and after an update this copy stays a while to see
     // whether the new one runs.
     let settings = app.panel.take().is_some();
@@ -2960,7 +3039,7 @@ fn main_loop(app: &mut App, end: Option<f64>, fault: Option<f64>) -> Result<()> 
         // One picture for each refresh. Waits first, so that what follows uses the newest input
         // and is shown at the very next one, whatever the monitor's rate.
         watch::at(watch::WAIT);
-        clock::follow(drawn, app.hz);
+        drawn = clock::follow(drawn, app.hz);
         watch::at(watch::MESSAGES);
         // A mouse can send thousands of messages a second. They must not hold up the picture.
         let from = now();
@@ -2985,6 +3064,9 @@ fn main_loop(app: &mut App, end: Option<f64>, fault: Option<f64>) -> Result<()> 
             }
         }
         if fault.is_some_and(|f| now() > f) {
+            if std::env::args().any(|a| a == "--hard") {
+                unsafe { (std::hint::black_box(8usize) as *mut u8).write_volatile(1) } // As a driver would.
+            }
             panic!("asked for, as a test");
         }
         if end.is_some_and(|e| now() > e) {
@@ -2996,7 +3078,6 @@ fn main_loop(app: &mut App, end: Option<f64>, fault: Option<f64>) -> Result<()> 
             continue;
         }
         let t = now();
-        drawn = t;
         let dt = app.pace.step(t);
         if island {
             app.dirty = false;
@@ -3082,10 +3163,14 @@ impl Film {
         let count = |f: &dyn Fn(f32) -> bool| self.gaps.iter().filter(|g| f(**g)).count();
         let (late, early) = (count(&|g| g > 1.5 * p), count(&|g| g < 0.6 * p));
         let worst = self.gaps.iter().fold(0.0f32, |a, b| a.max(*b)) * 1000.0;
+        // The usual distance between two pictures tells how often the screen really shows a new one.
+        let mut all = self.gaps.clone();
+        all.sort_by(f32::total_cmp);
+        let usual = all.get(all.len() / 2).map_or(0.0, |g| 1.0 / g.max(0.0005));
         shell::log(&format!(
-            "{}{} frames, {:.2} ms each, {}x{} {} at {:.0} Hz, {late} late and {early} early of {n} moving frames, longest {worst:.0} ms, {} beats missed{}",
+            "{}{} frames, {:.2} ms each, {}x{} {} at {:.0} Hz, {late} late and {early} early of {n} moving frames, longest {worst:.0} ms, {} beats missed, usually {usual:.0} a second, Windows at {:.0} Hz, {} beats passed{}",
             if end { format!("ran {:.0}s, ", now()) } else { "motion: ".into() },
-            self.frames, self.work * 1000.0 / self.frames.max(1) as f64, app.g.px.0, app.g.px.1, if app.g.direct() { "direct" } else { "through memory" }, app.hz, clock::MISSED.swap(0, std::sync::atomic::Ordering::Relaxed),
+            self.frames, self.work * 1000.0 / self.frames.max(1) as f64, app.g.px.0, app.g.px.1, if app.g.direct() { "direct" } else { "through memory" }, app.hz, clock::MISSED.swap(0, std::sync::atomic::Ordering::Relaxed), clock::windows_rate(), clock::PASSED.swap(0, std::sync::atomic::Ordering::Relaxed),
             if self.side.0 > 0 { format!(", settings {} times, {:.2} ms each", self.side.0, self.side.1 * 1000.0 / self.side.0 as f64) } else { String::new() }
         ));
         *self = Film { told: self.told, ..Film::default() };
