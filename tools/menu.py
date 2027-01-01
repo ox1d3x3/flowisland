@@ -15,9 +15,12 @@ p = subprocess.Popen([sys.argv[1], "--seconds", "45"])
 time.sleep(4)
 w, h = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
 bad = []
+shots = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else ".")
 def check(what, ok):
     print("ok  " if ok else "BAD ", what, flush=True)
-    if not ok: bad.append(what)
+    if not ok:
+        bad.append(what)
+        for name, im in (("closed", closed), ("now", look()), ("screen", ImageGrab.grab())): im.save(shots / f"menu-{len(bad)}-{name}.png")
 def menu():
     m = u.FindWindowW("#32768", None)
     return m if m and u.IsWindowVisible(wintypes.HWND(m)) else None
@@ -49,6 +52,11 @@ check("the menu opens", menu())
 click(200, h - 300)
 time.sleep(0.4)
 check("a click on the desktop closes it", not menu())
+# What the closed island looks like by now: what is behind it can have changed since the start.
+first, closed = closed, look()
+if change := ImageChops.difference(first, closed).getbbox():
+    print("     the closed picture changed since the start, at", change, flush=True)
+    for name, im in (("first", first), ("later", closed)): im.save(shots / f"menu-{name}.png")
 page("This PC"); begin = time.time(); time.sleep(0.5)
 u.SetCursorPos(300, h - 300)
 time.sleep(0.5)
