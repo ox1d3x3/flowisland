@@ -69,6 +69,7 @@ pub fn start(ui: Ui) -> Sender<Want> {
                 }
                 std::thread::sleep(Duration::from_millis(200));
             }
+            let _w = super::watch::work("load");
             let (t, n, at) = (times(), traffic(), Instant::now());
             let mut r = Reading { memory: memory(), disk: disk(), up: unsafe { GetTickCount64() } / 1000, ..Default::default() };
             if let Some((ot, on, oat)) = before {

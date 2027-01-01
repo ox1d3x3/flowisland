@@ -54,9 +54,11 @@ pub fn start(ui: Ui) -> Sender<Cmd> {
         let mut w = Worker { listener, known: HashMap::new(), icons: HashMap::new(), last: None, access: None, ui, failed: false };
         let mut dark = false;
         loop {
+            let work = super::watch::work("notifications");
             if !w.refresh() {
                 return;
             }
+            drop(work);
             let until = Instant::now() + if live && w.access == Some(true) { POLL_WITH_EVENTS } else if dark { POLL_DARK } else { POLL };
             loop {
                 match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
