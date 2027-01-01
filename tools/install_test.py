@@ -75,7 +75,9 @@ check("it is in Windows' list of apps", value(ALL, ENTRY, "DisplayName") == "Flo
 check("it starts with Windows", (value(ME, "Run", "FlowIsland") or "").strip('"') == str(usual))
 check("it starts by name", value(ALL, NAMED) == str(usual))
 check(f"Windows can update it: {jobs()}", all(jobs()))
-apps = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-StartApps FlowIsland).AppID"], capture_output=True, text=True).stdout.strip()
+# Asked of the entry itself: Start's own list only follows after a while.
+ask = f"(New-Object -ComObject Shell.Application).NameSpace('{all_users.parent}').ParseName('FlowIsland.lnk').ExtendedProperty('System.AppUserModel.ID')"
+apps = subprocess.run(["powershell", "-NoProfile", "-Command", ask], capture_output=True, text=True).stdout.strip()
 check(f"Start knows it as {apps}", apps == "Ox1d3x3.FlowIsland")
 remove(ALL, usual)
 shutil.rmtree(loads, ignore_errors=True)
