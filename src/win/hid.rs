@@ -203,6 +203,15 @@ impl Port for Open {
         unsafe { HidD_GetFeature(self.h.0, f.as_mut_ptr() as _, f.len() as u32) != 0 }.then_some(f)
     }
 
+    fn set_output(&mut self, frame: &[u8]) -> bool {
+        if self.e.output == 0 {
+            return false;
+        }
+        let mut f = frame.to_vec();
+        f.resize(self.e.output.max(frame.len()), 0);
+        unsafe { HidD_SetOutputReport(self.h.0, f.as_ptr() as _, f.len() as u32) != 0 }
+    }
+
     fn get_input(&mut self, number: u8, len: usize) -> Option<Vec<u8>> {
         let mut f = vec![0u8; self.e.input.max(len)];
         f[0] = number;

@@ -19,6 +19,8 @@ pub trait Port {
     fn get_feature(&mut self, number: u8, len: usize) -> Option<Vec<u8>>;
     /// The last input report, asked for by number.
     fn get_input(&mut self, _number: u8, _len: usize) -> Option<Vec<u8>> { None }
+    /// An ordinary report over the control channel, which some chips insist on.
+    fn set_output(&mut self, _frame: &[u8]) -> bool { false }
     fn pause(&mut self, ms: u32);
 }
 

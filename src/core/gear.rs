@@ -3,8 +3,16 @@
 //!
 //! What is offered is what the device tells about itself, and every change is read back. Nothing here
 //! can pair, reset or update a device. What the commands mean comes from the projects in NOTICE.md.
-use super::battery::{exchange, feature, hidpp, razer_call, Port, LOGITECH, RAZER};
+use super::battery::{exchange, feature, hidpp, razer_call, Port, Reading, LOGITECH, RAZER};
 use super::headset::{Set, State, Topic};
+
+mod asus;
+mod pulsar;
+mod rapoo;
+
+const ASUS: u16 = 0x0b05;
+const PULSAR: u16 = 0x3710;
+const RAPOO: u16 = 0x24ae;
 
 /// How to speak to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,14 +23,48 @@ pub enum Gear {
     Logitech { device: u8 },
     /// The number each question carries.
     Razer { pid: u16, transaction: u8 },
+    Asus { pid: u16 },
+    Pulsar { pid: u16 },
+    Rapoo { pid: u16 },
 }
 
 impl Gear {
+    /// Mice that are known by their number alone.
+    pub fn of(vid: u16, pid: u16) -> Option<Gear> {
+        match vid {
+            ASUS => asus::model(pid).map(|_| Gear::Asus { pid }),
+            PULSAR => pulsar::known(pid).then_some(Gear::Pulsar { pid }),
+            RAPOO => rapoo::model(pid).map(|_| Gear::Rapoo { pid }),
+            _ => None,
+        }
+    }
+
+    /// Whether this collection of such a mouse takes the commands.
+    pub fn listens_at(&self, page: u16, usage: u16, interface: Option<u8>) -> bool {
+        match self {
+            Gear::Asus { .. } => page == 0xff01,
+            Gear::Pulsar { .. } => interface == Some(3),
+            Gear::Rapoo { .. } => page >= 0xff00 && usage == 0x0e,
+            _ => false,
+        }
+    }
+
+    /// The battery, where nothing else can read it.
+    pub fn level(&self, p: &mut dyn Port) -> Reading {
+        match self {
+            Gear::Rapoo { pid } => rapoo::level(p, *pid),
+            _ => Reading::Silent,
+        }
+    }
+
     pub fn vid(&self) -> u16 {
         match self {
             Gear::Compx { vid, .. } => *vid,
             Gear::Logitech { .. } => LOGITECH,
             Gear::Razer { .. } => RAZER,
+            Gear::Asus { .. } => ASUS,
+            Gear::Pulsar { .. } => PULSAR,
+            Gear::Rapoo { .. } => RAPOO,
         }
     }
 
@@ -32,6 +74,9 @@ impl Gear {
             Gear::Compx { pid, .. } => compx::read(p, *pid),
             Gear::Logitech { device } => logitech::read(p, *device),
             Gear::Razer { transaction, .. } => razer::read(p, *transaction),
+            Gear::Asus { pid } => asus::read(p, *pid),
+            Gear::Pulsar { .. } => pulsar::read(p),
+            Gear::Rapoo { pid } => rapoo::read(p, *pid),
         }
     }
 
@@ -42,6 +87,9 @@ impl Gear {
             Gear::Compx { pid, .. } => compx::set(p, *pid, topic, n),
             Gear::Logitech { device } => logitech::set(p, *device, topic, n),
             Gear::Razer { transaction, .. } => razer::set(p, *transaction, topic, n),
+            Gear::Asus { pid } => asus::set(p, *pid, topic, n),
+            Gear::Pulsar { .. } => pulsar::set(p, topic, n),
+            Gear::Rapoo { pid } => rapoo::set(p, *pid, topic, n),
         }
         .is_some()
     }
@@ -760,5 +808,174 @@ mod tests {
         assert_eq!(shown(&g.read(&mut m).unwrap(), Topic::Dpi).0, ["400", "800", "1200", "1600", "2400", "3200"]);
         assert!(g.set(&mut m, Set::Pick(Topic::Dpi, 5)) && (m.mode, m.dpi) == (2, 3200) && g.set(&mut m, Set::Pick(Topic::DpiStep, 3)) && m.dpi == 3300);
         assert_eq!(logitech::values(&[1, 144, 3, 32, 6, 64, 0, 0]), [400, 800, 1600]);
+    }
+
+    /// A Keris Wireless AimPoint, or a Gladius II with its two values.
+    struct Rog {
+        n: usize,
+        both: bool,
+        dpi: Vec<[u16; 4]>,
+        rate: u16,
+        at: u8,
+        saved: u32,
+        asleep: bool,
+        out: VecDeque<Vec<u8>>,
+    }
+    impl Port for Rog {
+        fn send(&mut self, f: &[u8]) -> bool {
+            assert!(f.len() == 65 && f[0] == 0);
+            let mut a = vec![0u8; 64];
+            a[..2].copy_from_slice(&f[1..3]);
+            let words = |a: &mut Vec<u8>, w: &[u16]| for (i, w) in w.iter().enumerate() { a[4 + 2 * i..6 + 2 * i].copy_from_slice(&w.to_le_bytes()) };
+            match (&f[1..3], f[3]) {
+                _ if self.asleep => {}
+                ([0x12, 0], _) => (a[10], a[11]) = (self.at, 2),
+                ([0x12, 4], 2) => { assert!(self.both); let d = self.dpi[self.at as usize]; words(&mut a, &[d[0], d[0], d[1], d[1], d[2], d[2], d[3], d[3]]) }
+                ([0x12, 4], 0) => { let d = [&self.dpi[self.at as usize][..self.n], &[self.rate, 7, 0]].concat(); words(&mut a, &d) }
+                ([0x50, 2], n) => self.at = n,
+                ([0x50, 3], _) => self.saved += 1,
+                ([0x51, 0x31], n) if (n as usize) < self.n => self.dpi[self.at as usize][n as usize] = u16::from_le_bytes([f[5], f[6]]),
+                ([0x51, 0x31], n) if n as usize == self.n => self.rate = f[5] as u16,
+                c => panic!("{c:?}"),
+            }
+            self.out.extend([vec![0x33; 64], a]);
+            true
+        }
+        fn read(&mut self, _: u32) -> Option<Vec<u8>> { self.out.pop_front() }
+        fn set_feature(&mut self, _: &[u8]) -> bool { false }
+        fn get_feature(&mut self, _: u8, _: usize) -> Option<Vec<u8>> { None }
+        fn pause(&mut self, _: u32) {}
+    }
+
+    #[test]
+    fn asus() {
+        for (pid, n, both, step, profiles) in [(0x1a68, 4, false, 50, 5), (0x1a1a, 4, true, 100, 5), (0x1877, 2, false, 100, 3)] {
+            let g = Gear::of(0x0b05, pid).unwrap();
+            let word = |d: u16| d / step - 1;
+            let mut m = Rog { n, both, dpi: vec![[400, 1600, 3200, 6400].map(word); 5], rate: 3, at: 1, saved: 0, asleep: false, out: VecDeque::new() };
+            let s = g.read(&mut m).unwrap();
+            assert_eq!((shown(&s, Topic::Profile).0.len(), shown(&s, Topic::Profile).1), (profiles, Some(1)));
+            assert_eq!(shown(&s, Topic::Rate), (["125", "250", "500", "1K"].map(String::from).to_vec(), Some(3)));
+            assert_eq!(shown(&s, Topic::Dpi), (["400", "800", "1200", "1600", "2400", "3200"].map(String::from).to_vec(), Some(3)));
+            assert!(g.set(&mut m, Set::Pick(Topic::Dpi, 5)) && m.dpi[1] == [word(400), word(3200), word(3200), word(6400)]);
+            assert!(g.set(&mut m, Set::Pick(Topic::DpiStep, 2)) && m.dpi[1][1] == word(3200) + 1);
+            assert!(g.set(&mut m, Set::Pick(Topic::Rate, 2)) && m.rate == 2 && m.saved == 3);
+            assert!(g.set(&mut m, Set::Pick(Topic::Profile, 0)) && m.at == 0 && !g.set(&mut m, Set::Pick(Topic::Profile, 5)));
+            m.asleep = true;
+            assert!(g.read(&mut m).is_none() && !g.set(&mut m, Set::Pick(Topic::Rate, 0)));
+        }
+        assert_eq!(Gear::of(0x0b05, 0x1ace), None); // Its receiver serves many models.
+    }
+
+    /// A Rapoo VT9 Pro 4K behind its receiver.
+    struct Rap {
+        memory: Vec<u8>,
+        base: u8,
+        busy: u8,
+        out: Vec<u8>,
+    }
+    impl Port for Rap {
+        fn send(&mut self, _: &[u8]) -> bool { panic!("ignored by the mouse") }
+        fn read(&mut self, _: u32) -> Option<Vec<u8>> { None }
+        fn set_feature(&mut self, _: &[u8]) -> bool { false }
+        fn get_feature(&mut self, _: u8, _: usize) -> Option<Vec<u8>> { None }
+        fn set_output(&mut self, f: &[u8]) -> bool {
+            assert!(f.len() == 32 && f[..2] == [0xba, 0xa5]);
+            let (n, at) = (f[3] as usize, u16::from_le_bytes([f[4], f[5]]) as usize);
+            let mut a = vec![1u8, 0, 0, 0];
+            match f[2] - self.base {
+                4 => a.extend_from_slice(&self.memory[at..at + n]),
+                5 => { assert!(n == 4 && at % 4 == 0); self.memory[at..at + 4].copy_from_slice(&f[8..12]) }
+                10 => a[1..3].copy_from_slice(&[1, 66]),
+                c => panic!("command {c}"),
+            }
+            a.resize(32, 0);
+            (self.out, self.busy) = (a, 2);
+            true
+        }
+        fn get_input(&mut self, n: u8, _: usize) -> Option<Vec<u8>> {
+            assert_eq!(n, 0xba);
+            self.busy = self.busy.saturating_sub(1);
+            Some(if self.busy > 0 { vec![2; 32] } else { self.out.clone() })
+        }
+        fn pause(&mut self, _: u32) {}
+    }
+
+    #[test]
+    fn rapoo() {
+        for (pid, base) in [(0x1211, 0xa0), (0x1227, 0xb0)] {
+            let mut memory = vec![0x77u8; 0x900];
+            memory[0x880] = 1;
+            for t in [0x888, 0x8c8] {
+                for (i, d) in [400u16, 800, 1600, 3200].iter().enumerate() {
+                    memory[t + 2 * i..t + 2 * i + 2].copy_from_slice(&d.to_le_bytes());
+                }
+                memory[t + 14] = 3;
+            }
+            memory[0x898] = 2;
+            let mut m = Rap { memory, base, busy: 0, out: vec![] };
+            let g = Gear::of(0x24ae, pid).unwrap();
+            let s = g.read(&mut m).unwrap();
+            assert_eq!(shown(&s, Topic::Dpi), (["400", "800", "1600", "3200"].map(String::from).to_vec(), Some(2)));
+            assert_eq!(shown(&s, Topic::Rate), (["125", "250", "500", "1K", "2K", "4K"].map(String::from).to_vec(), Some(3)));
+            assert!(g.set(&mut m, Set::Pick(Topic::Rate, 5)) && m.memory[0x880..0x884] == [0x82, 0x77, 0x77, 0x77]);
+            assert!(!g.set(&mut m, Set::Pick(Topic::Rate, 6)) && !g.set(&mut m, Set::Pick(Topic::Dpi, 4)));
+            assert!(g.set(&mut m, Set::Pick(Topic::Dpi, 1)) && m.memory[0x898..0x89a] == [1, 0x77]);
+            assert!(g.set(&mut m, Set::Pick(Topic::DpiStep, 3)));
+            assert_eq!(shown(&g.read(&mut m).unwrap(), Topic::Dpi).0, ["400", "900", "1600", "3200"]);
+            assert_eq!(m.memory[0x888..0x890], m.memory[0x8c8..0x8d0]);
+            assert_eq!(g.level(&mut m), Reading::Level { percent: 66, charging: false });
+            m.memory[0x896] = 9; // Not the layout we know: nothing is written.
+            let before = m.memory.clone();
+            assert!(g.read(&mut m).is_none() && !g.set(&mut m, Set::Pick(Topic::Rate, 0)) && m.memory == before);
+        }
+        assert_eq!(Gear::of(0x24ae, 0x1417), None);
+    }
+
+    /// A Pulsar X3 on profile 2.
+    struct Pul {
+        dpi: Vec<u8>,
+        rate: u8,
+        busy: u8,
+        out: [u8; 65],
+    }
+    impl Port for Pul {
+        fn send(&mut self, _: &[u8]) -> bool { false }
+        fn read(&mut self, _: u32) -> Option<Vec<u8>> { None }
+        fn set_feature(&mut self, f: &[u8]) -> bool {
+            assert!(f.len() == 65 && f[1..63].iter().map(|b| *b as u16).sum::<u16>() == u16::from_le_bytes([f[63], f[64]]));
+            let (mut data, mut profile) = (vec![], f[7]);
+            match (f[2], f[3]) {
+                (1, 0x89) => data = vec![self.rate],
+                (1, 9) => self.rate = f[8],
+                (2, 0x86) => (data, profile) = (vec![2], 0),
+                (5, 0x84) => { assert_eq!(profile, 2); data = self.dpi.clone() }
+                (5, 4) => { assert_eq!((profile, f[4]), (2, 0x21)); self.dpi = f[8..8 + 2 + f[9] as usize * 5].to_vec() }
+                c => panic!("{c:?}"),
+            }
+            self.out = pulsar::frame([f[2], f[3]], f[4], profile, &data);
+            self.busy = 2;
+            true
+        }
+        fn get_feature(&mut self, n: u8, _: usize) -> Option<Vec<u8>> {
+            assert_eq!(n, 0);
+            self.busy = self.busy.saturating_sub(1);
+            self.out[1] = if self.busy > 0 { 2 } else { 1 };
+            Some(self.out.to_vec())
+        }
+        fn pause(&mut self, _: u32) {}
+    }
+
+    #[test]
+    fn pulsar() {
+        let row = |n: u8, d: u16| { let [a, b] = d.to_le_bytes(); vec![n, a, b, a, b] };
+        let mut m = Pul { dpi: [vec![1, 3], row(1, 800), row(2, 1600), row(3, 3200)].concat(), rate: 0x20, busy: 0, out: [0; 65] };
+        let g = Gear::of(0x3710, 0x5402).unwrap();
+        let s = g.read(&mut m).unwrap();
+        assert_eq!(shown(&s, Topic::Dpi), (["800", "1600", "3200"].map(String::from).to_vec(), Some(0)));
+        assert_eq!(shown(&s, Topic::Rate).1, Some(5));
+        assert!(g.set(&mut m, Set::Pick(Topic::Dpi, 1)) && m.dpi[0] == 2 && g.set(&mut m, Set::Pick(Topic::DpiStep, 0)));
+        assert_eq!(m.dpi, [vec![2, 3], row(1, 800), row(2, 1500), row(3, 3200)].concat());
+        assert!(g.set(&mut m, Set::Pick(Topic::Rate, 3)) && m.rate == 8 && !g.set(&mut m, Set::Pick(Topic::Dpi, 3)));
     }
 }
