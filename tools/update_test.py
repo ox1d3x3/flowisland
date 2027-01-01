@@ -128,7 +128,7 @@ def from_settings():
     h = wintypes.HWND(windows()[0][2])
     r, o = wintypes.RECT(), wintypes.POINT(0, 0)
     u.GetClientRect(h, ctypes.byref(r)), u.ClientToScreen(h, ctypes.byref(o))
-    for x, y in ((90, 480), (776, 91)):
+    for x, y in ((90, 520), (776, 91)):
         u.SetCursorPos(int(o.x + x * r.right / 880), int(o.y + y * r.right / 880))
         time.sleep(0.3)
         u.mouse_event(2, 0, 0, 0, 0), u.mouse_event(4, 0, 0, 0, 0)
@@ -149,6 +149,50 @@ def from_settings():
         sys.exit("restarting from the settings hangs or does not work")
 
 
+def from_program_files():
+    """Ordinary rights can't write there, and still a new version arrives, or the old one comes back."""
+    import winreg
+    print("-- in Program Files", flush=True)
+    home = pathlib.Path(os.environ["ProgramFiles"], "FlowIsland")
+    exe, key = home / "FlowIsland.exe", r"Software\Microsoft\Windows\CurrentVersion\Uninstall\FlowIsland"
+    log = data / "log.txt"
+
+    def value(name):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as k: return winreg.QueryValueEx(k, name)[0]
+        except OSError: return None
+
+    for name, send, expect, want in (("new", new, f"replaced by {version}", new), ("broken", broken, "staying on", old)):
+        publish(send)
+        if subprocess.run([old, "--install"]).returncode:
+            sys.exit("it could not be installed: " + log.read_text(errors="replace"))
+        server_at = f"http://127.0.0.1:{server.server_port}/"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key, 0, winreg.KEY_SET_VALUE) as k: winreg.SetValueEx(k, "UpdateFrom", 0, winreg.REG_SZ, server_at)
+        (data / "settings.json").write_text('{"welcomed": true, "weather": false}')
+        log.unlink(missing_ok=True)
+        subprocess.run(["runas", "/trustlevel:0x20000", f'"{exe}" --seconds 90 --update-from {server_at}'], check=True)
+        text = ""
+        for _ in range(100):
+            time.sleep(1)
+            text = log.read_text(errors="replace") if log.exists() else ""
+            if expect in text:
+                break
+        time.sleep(3)
+        print(text, "last update:", value("LastUpdate"), "version:", value("DisplayVersion"), "files:", sorted(f.name for f in home.iterdir()), flush=True)
+        if expect not in text or exe.read_bytes() != pathlib.Path(want).read_bytes():
+            sys.exit(f"{name}: updating in Program Files does not work")
+        if name == "new" and value("DisplayVersion") != version:
+            sys.exit("Windows' list shows the wrong version")
+        subprocess.run([exe, "--uninstall", "--quiet"], timeout=60)
+        for _ in range(60):
+            time.sleep(0.5)
+            if not home.exists():
+                break
+        else:
+            sys.exit(f"left behind: {sorted(f.name for f in home.iterdir())}")
+
+
 if not runner:
     from_settings()
+    from_program_files()
 print("updates work")

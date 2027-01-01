@@ -41,6 +41,7 @@ const TILE: (f32, f32) = (148.0, 92.0);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Tab {
+    General,
     Themes,
     Island,
     Behaviour,
@@ -54,7 +55,8 @@ pub enum Tab {
     About,
 }
 
-const TABS: [(Tab, &str); 11] = [
+const TABS: [(Tab, &str); 12] = [
+    (Tab::General, "General"),
     (Tab::Themes, "Themes"),
     (Tab::Island, "Island"),
     (Tab::Behaviour, "Behaviour"),
@@ -176,8 +178,11 @@ pub enum Do {
     Report,
     Folder,
     Update,
-    /// Puts FlowIsland among the installed apps, or takes it away.
-    Install,
+    /// Puts FlowIsland among the installed apps: where it is, in Program Files, or after asking.
+    Install(Option<bool>),
+    /// Back from that question.
+    Never,
+    Show,
     Remove,
     Link(&'static str),
     Close,
@@ -317,6 +322,9 @@ enum Ctl {
     Nothing,
 }
 
+fn folder() -> Option<String> {
+    super::install::here().map(|d| d.to_string_lossy().into_owned())
+}
 fn row(title: impl Into<String>, about: impl Into<String>, ctl: Ctl) -> Row {
     Row { title: title.into(), about: about.into(), ctl, on: true }
 }
@@ -351,7 +359,12 @@ struct State {
     /// The next click on Reset means it.
     armed: bool,
     startup: bool,
-    installed: bool,
+    /// Folder of the installed program, if this is that one.
+    installed: Option<String>,
+    installing: bool,
+    /// Folder that the question where to install is about. It stays while the question fades.
+    place: String,
+    asking: Spring,
     displays: Vec<Display>,
     /// Sample music and sound for the preview.
     demo: Island,
@@ -421,8 +434,8 @@ impl Panel {
 
     fn with(hwnd: HWND, g: Gfx, demo: Island, startup: bool, displays: Vec<Display>) -> Self {
         let s = State {
-            tab: Tab::Themes, scroll: Spring::new(0.0, 0.25, 0.0), full: (0.0, 0.0), enter: Spring::new(0.0, 0.32, 0.0), hits: vec![], pointer: None, press: None,
-            moving: HashMap::new(), lines: HashMap::new(), list: (0.0, vec![]), mark: Spring::new(0.0, 0.3, 0.2), part: Part::Accent, hsv: [0.0; 3], typed: None, recording: None, note: String::new(), armed: false, startup, installed: super::install::here(), displays, demo,
+            tab: Tab::General, scroll: Spring::new(0.0, 0.25, 0.0), full: (0.0, 0.0), enter: Spring::new(0.0, 0.32, 0.0), hits: vec![], pointer: None, press: None,
+            moving: HashMap::new(), lines: HashMap::new(), list: (0.0, vec![]), mark: Spring::new(0.0, 0.3, 0.2), part: Part::Accent, hsv: [0.0; 3], typed: None, recording: None, note: String::new(), armed: false, startup, installed: folder(), installing: false, place: String::new(), asking: Spring::new(0.0, 0.3, 0.1), displays, demo,
         };
         Self { hwnd, g, s, caption: u32::MAX, dirty: true, moving: false }
     }
@@ -466,6 +479,24 @@ impl Panel {
     pub fn refresh(&mut self) {
         self.dirty = true;
     }
+    /// For pictures: the question where to install.
+    pub fn sample(&mut self, ask: bool) {
+        (self.s.installed, self.s.place) = (None, r"D:\Apps\FlowIsland".into());
+        self.s.asking.target = ask as u8 as f32;
+    }
+
+    pub fn ask_where(&mut self, place: String) {
+        (self.s.place, self.s.asking.target) = (place, 1.0);
+        self.dirty = true;
+    }
+
+    /// Installing goes on, or has ended.
+    pub fn install(&mut self, on: bool) {
+        (self.s.installing, self.s.installed) = (on, folder());
+        self.s.asking.target = 0.0;
+        self.dirty = true;
+    }
+
     pub fn set_startup(&mut self, on: bool) {
         self.s.startup = on;
     }
@@ -534,6 +565,7 @@ impl Panel {
                     Do::Type => s.typed = Some(String::new()),
                     Do::Record(h) => s.recording = Some(h),
                     Do::Square(_) | Do::Hue(_) | Do::Slide(..) | Do::Grab(_) => {}
+                    Do::Never => s.asking.target = 0.0,
                     Do::Reset if !s.armed => s.armed = true,
                     a => {
                         s.armed = false;
@@ -545,6 +577,7 @@ impl Panel {
             Ev::Wheel(d) => s.roll(-d * 70.0),
             Ev::Key(key, held) if s.recording.is_some() => return s.record(key, held),
             Ev::Key(key, held) => match key {
+                VK_ESCAPE if s.asking.target > 0.0 => s.asking.target = 0.0,
                 VK_ESCAPE if s.typed.is_some() => s.typed = None,
                 VK_ESCAPE => return Some(Do::Close),
                 VK_DOWN => s.roll(60.0),
@@ -574,7 +607,7 @@ impl Panel {
         let s = &mut self.s;
         let mut moving = false;
         s.enter.target = 1.0;
-        for x in [&mut s.scroll, &mut s.enter, &mut s.mark].into_iter().chain(s.moving.values_mut()).chain(s.lines.values_mut()) {
+        for x in [&mut s.scroll, &mut s.enter, &mut s.mark, &mut s.asking].into_iter().chain(s.moving.values_mut()).chain(s.lines.values_mut()) {
             if !i.animate {
                 x.snap(x.target);
             }
@@ -587,11 +620,12 @@ impl Panel {
         let ok = self.g.frame(|g| {
             let mut p = Pen { g, i, pal, s, hits: vec![] };
             p.window();
+            p.where_to();
             let hits = p.hits;
             s.hits = hits;
         });
         // Switches that were touched have only just been told to move.
-        moving |= s.moving.values().chain(s.lines.values()).any(|x| !x.settled()) || !s.scroll.settled();
+        moving |= s.moving.values().chain(s.lines.values()).any(|x| !x.settled()) || !s.scroll.settled() || !s.asking.settled();
         self.moving = moving;
         self.dirty = ok.is_err();
         if ok.is_ok() && !self.hwnd.is_invalid() {
@@ -929,6 +963,20 @@ impl Pen<'_> {
         let (c, i) = (self.i.cfg, self.i);
         let flag = |on: bool, f: Flag| Ctl::Switch(on, Do::Flag(f));
         match self.s.tab {
+            Tab::General => {
+                self.head(y, "On this PC");
+                let usual = super::install::usual().to_string_lossy().into_owned();
+                self.card(y, vec![match &self.s.installed {
+                    _ if self.s.installing => row("Installing…", "Windows asks for your permission, as it does for every app in Program Files", Ctl::Nothing),
+                    Some(d) => row("FlowIsland is installed", d.clone(), Ctl::Buttons(vec![("Show it".into(), Do::Show), ("Remove…".into(), Do::Remove)])),
+                    None => row("Running without installing", "Installed, it gets a place to stay and an entry in Start", Ctl::Buttons(vec![("Install permanently".into(), Do::Install(None))])),
+                }]);
+                if self.s.installed.is_none() {
+                    self.words(y, &format!("It goes to {usual}, and the download is no longer needed. In a folder of your own, you can choose to keep it there. To remove it, use the button here or Windows' list of apps."));
+                }
+                self.head(y, "With Windows");
+                self.card(y, vec![row("Start with Windows", "", flag(self.s.startup, Flag::Startup))]);
+            }
             Tab::Themes => self.themes(y),
             Tab::Island => {
                 self.things(y);
@@ -980,10 +1028,9 @@ impl Pen<'_> {
                 let mut light = row("Brightness when dimmed", "", Ctl::Dial(Dial::IdleLight));
                 (after.on, light.on) = (c.idle != IdleMode::Bright, c.idle != IdleMode::Bright);
                 self.card(y, vec![row("The island", "", pick(&c.idle, &[("Stays bright", IdleMode::Bright), ("Dims", IdleMode::Dim), ("Hides", IdleMode::Hide)], Do::Idle)), after, light]);
-                self.head(y, "With Windows");
+                self.head(y, "Full screen");
                 self.card(y, vec![
                     row("Minimise in full screen", "Out of the way of games, videos and presentations", flag(c.minimise_fullscreen, Flag::Fullscreen)),
-                    row("Start with Windows", "", flag(self.s.startup, Flag::Startup)),
                 ]);
             }
             Tab::Alerts => {
@@ -1132,12 +1179,6 @@ impl Pen<'_> {
                     row(s, "", Ctl::Buttons(vec![b])),
                     row("Install updates automatically", "While you are not using the island", flag(c.auto_update, Flag::AutoUpdate)),
                 ]);
-                self.head(y, "On this PC");
-                self.card(y, vec![if self.s.installed {
-                    row("FlowIsland is installed", "You find it in Start and in Windows' list of apps", Ctl::Buttons(vec![("Remove…".into(), Do::Remove)]))
-                } else {
-                    row("Install FlowIsland", "With an entry in Start and in Windows' list of apps. Needs no administrator", Ctl::Buttons(vec![("Install".into(), Do::Install)]))
-                }]);
                 self.head(y, "About");
                 self.card(y, vec![
                     row("What's new", "", Ctl::Buttons(vec![("Open".into(), Do::Link(NEWS))])),
@@ -1146,6 +1187,44 @@ impl Pen<'_> {
                 ]);
             }
         }
+    }
+
+    /// The question where to install, over everything else.
+    fn where_to(&mut self) {
+        let a = self.s.asking.pos.clamp(0.0, 1.0);
+        if a < 0.01 {
+            return;
+        }
+        let (pal, at) = (self.pal, std::mem::take(&mut self.s.place));
+        self.hits.clear();
+        self.g.fill(Rect::new(0.0, 0.0, W, H), 0.0, pal.bg, 0.78 * a);
+        self.g.fade = a;
+        self.g.shift(0.0, (1.0 - self.s.asking.pos) * 16.0);
+        let r = Rect::new((W - 520.0) / 2.0, 142.0, 520.0, 318.0);
+        self.g.fill(r, 22.0, pal.bg, 1.0);
+        self.g.fill(r, 22.0, pal.fg, 0.06);
+        self.g.frame_line(r, 22.0, 1.0, pal.fg, 0.10);
+        let (x, w) = (r.x + 24.0, r.w - 48.0);
+        self.text("Where should FlowIsland live?", Font::Title, Rect::new(x, r.y + 20.0, w, 24.0), 1.0);
+        self.text("You can change your mind: remove it and install it again.", Font::Body, Rect::new(x, r.y + 46.0, w, 20.0), 0.6);
+        let usual = super::install::usual().to_string_lossy().into_owned();
+        for (n, (title, place, about, stay)) in [("Program Files", &usual, "Recommended. Windows asks for your permission once", false), ("This folder", &at, "Stays where it is now. Needs no permission", true)].into_iter().enumerate() {
+            let b = Rect::new(x, r.y + 82.0 + n as f32 * 88.0, w, 78.0);
+            let hot = self.hot(b);
+            self.g.fill(b, 14.0, if stay { pal.fg } else { pal.accent }, if hot { 0.20 } else if stay { 0.07 } else { 0.13 });
+            self.g.frame_line(b, 14.0, 1.2, if stay { pal.fg } else { pal.accent }, if stay { 0.10 } else { 0.75 });
+            self.text(title, Font::Title, Rect::new(b.x + 16.0, b.y + 9.0, b.w - 32.0, 20.0), 1.0);
+            self.text(place, Font::Body, Rect::new(b.x + 16.0, b.y + 30.0, b.w - 32.0, 20.0), 0.85);
+            self.text(about, Font::Small, Rect::new(b.x + 16.0, b.y + 50.0, b.w - 32.0, 18.0), 0.6);
+            self.hits.push((b, Do::Install(Some(stay))));
+        }
+        self.button(Rect::new(r.x + r.w - 24.0 - 92.0, r.y + r.h - 50.0, 92.0, 32.0), "Not now", Do::Never);
+        if self.s.asking.target == 0.0 {
+            self.hits.clear();
+        }
+        self.s.place = at;
+        self.g.fade = 1.0;
+        self.g.shift(0.0, 0.0);
     }
 
     fn head(&mut self, y: &mut f32, s: &str) {
@@ -1452,6 +1531,10 @@ fn device(d: &Device, c: &Config) -> Row {
 fn sign(g: &Gfx, t: Tab, x: f32, y: f32, c: Rgb, a: f32) {
     let w = 1.6;
     match t {
+        Tab::General => {
+            g.path(&[(x - 7.0, y - 0.6), (x, y - 6.8), (x + 7.0, y - 0.6)], w, c, a);
+            g.path(&[(x - 4.8, y - 2.0), (x - 4.8, y + 6.2), (x + 4.8, y + 6.2), (x + 4.8, y - 2.0)], w, c, a);
+        }
         Tab::Themes => {
             g.ring(x, y, 7.5, 1.0, w, c, a);
             for (dx, dy) in [(-3.0, -1.5), (0.5, -3.8), (3.6, -0.8)] {

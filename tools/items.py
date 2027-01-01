@@ -21,7 +21,7 @@ def at(x, y): u.SetCursorPos(int(o.x + x * k), int(o.y + y * k))
 def look(name): ImageGrab.grab((o.x, o.y, o.x + r.right, o.y + r.bottom)).save(f"{sys.argv[2]}/screen-items-{name}.png")
 def click(x, y):
     at(x, y); time.sleep(0.2); u.mouse_event(2, 0, 0, 0, 0); u.mouse_event(4, 0, 0, 0, 0); time.sleep(0.8)
-click(90, 120)  # Island
+click(90, 160)  # Island
 line = lambda n: 245 + 54 * n
 at(245, line(0)); time.sleep(0.2)
 u.mouse_event(2, 0, 0, 0, 0)

@@ -3,12 +3,16 @@
 ## 1.17.0
 
 ### Added
-- **FlowIsland can install itself.** One press gives it a place of its own, an entry in Start, one in Windows' list of apps, and lets it start with Windows. It asks once at the start, and **Settings › Updates** has the button too. No administrator is needed.
+- **Settings › General, with "Install permanently".** FlowIsland runs without installing, as before. One press gives it a place to stay, an entry in Start and in Windows' list of apps, and lets it start with Windows.
+  - Opened from Downloads, Desktop, Documents, Pictures or a zip file, it goes to `C:\Program Files\FlowIsland` without asking where. Windows asks for your permission once.
+  - In any other folder it asks: stay there, or go to Program Files.
+- **Updates stay silent in Program Files.** Two jobs in Windows' Task Scheduler put new versions in place, and bring the old one back if a new one doesn't start.
 - **A clean way to remove it**, from Windows' list of apps or its own settings. It gives Windows its pop-ups back, and asks whether to keep your settings.
-- `--install` and `--uninstall --quiet` for scripts.
+- `--install`, `--install --here` and `--uninstall --quiet` for scripts.
 - The report says how FlowIsland is installed, and whether it runs as administrator, which stops files from being dropped on it.
 
 ### Changed
+- **Start with Windows** moved to the General page.
 - Less work each time you switch between apps, so that the island's motion isn't held up.
 
 ### Fixed

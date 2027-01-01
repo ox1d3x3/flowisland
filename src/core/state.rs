@@ -160,8 +160,6 @@ pub struct Island {
     pub timer_len: f64,
     pub expanded: bool,
     pub welcome: bool,
-    /// Asks whether to install FlowIsland. Comes before the welcome.
-    pub offer: bool,
     pub access_denied: bool,
     pub open_group: Option<String>,
     pub page: Page,
@@ -200,11 +198,6 @@ pub struct Island {
 }
 
 impl Island {
-    /// A card that waits for an answer is up.
-    pub fn greeting(&self) -> bool {
-        self.welcome || self.offer
-    }
-
     /// The device whose battery page is open.
     pub fn battery_device(&self) -> Option<&Device> {
         let id = self.battery.as_ref()?;
@@ -329,7 +322,7 @@ impl Island {
         if self.expanded {
             self.queue.clear();
         }
-        while self.peek.is_none() && !self.expanded && !self.greeting() {
+        while self.peek.is_none() && !self.expanded && !self.welcome {
             let Some(id) = self.queue.pop_front() else { break };
             if let Some(n) = self.notice(id) {
                 let mut t = n.kind.show_for();
@@ -353,7 +346,7 @@ impl Island {
     pub fn mode(&self, now: f64) -> Mode {
         if self.expanded {
             Mode::Expanded
-        } else if self.greeting() {
+        } else if self.welcome {
             Mode::Welcome
         } else if self.volume_until.is_some() {
             Mode::Volume
@@ -385,7 +378,7 @@ impl Island {
 
     /// Opens the volume card, which holds more than the small volume message.
     pub fn show_volume(&mut self, now: f64) {
-        if self.audio.out.is_some() && !self.expanded && !self.greeting() {
+        if self.audio.out.is_some() && !self.expanded && !self.welcome {
             self.volume_until = Some(now + 1.6);
             self.hud = None;
         }

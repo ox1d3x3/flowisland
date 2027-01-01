@@ -9,6 +9,7 @@ pub mod files;
 pub mod gear;
 pub mod headset;
 pub mod items;
+pub mod place;
 pub mod privacy;
 pub mod progress;
 pub mod history;

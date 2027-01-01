@@ -27,7 +27,7 @@ def click(x, y):
 first = look("a")
 click(456, 368)  # Sunset
 second = look("b")
-click(90, 240)  # Alerts
+click(90, 280)  # Alerts
 look("c")
 changed = ImageStat.Stat(ImageChops.difference(first, second)).mean
 side = second.getpixel((int(100 * k), int(545 * k)))

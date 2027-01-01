@@ -4,9 +4,9 @@
 //! checksum and started once with `--check`. Only then does it change places
 //! with this one, which Windows allows while a program runs. If the new version
 //! stops with an error right after starting, the previous one comes back.
-use super::{Msg, Ui};
+use super::{install, tasks, Msg, Ui};
 use crate::core::progress::{End, Job, Source};
-use crate::core::update::{hex, newer, safe, UpdateNews, MAX_SIZE, RELEASES};
+use crate::core::update::{hex, newer, safe, Manifest, UpdateNews, MAX_SIZE, RELEASES};
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -85,6 +85,9 @@ fn look(base: &str, failed: &str, ui: &Ui) -> Res<UpdateNews> {
         return Ok(UpdateNews::UpToDate); // Nothing published yet.
     };
     let Some(m) = newer(&json, VERSION, failed)? else { return Ok(UpdateNews::UpToDate) };
+    if install::closed() {
+        return by_windows(m, ui);
+    }
     let sum = m.sha256.to_ascii_lowercase();
     let new = beside(&std::env::current_exe().map_err(|e| e.to_string())?, "new");
     // Kept from an earlier look.
@@ -118,6 +121,53 @@ fn look(base: &str, failed: &str, ui: &Ui) -> Res<UpdateNews> {
     }
     super::log(&format!("update: {} is ready", m.version));
     Ok(UpdateNews::Ready(m.version))
+}
+
+/// Lets Windows put the new version in Program Files. This one goes on until it is restarted.
+fn by_windows(m: Manifest, ui: &Ui) -> Res<UpdateNews> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let there = || std::fs::read(&exe).is_ok_and(|b| sha256(&b) == m.sha256.to_ascii_lowercase());
+    if !there() {
+        let job = Job { id: "FlowIsland".into(), name: format!("FlowIsland {}", m.version), source: Source::FlowIsland, part: None, got: None };
+        ui.send(Msg::Installs(Source::FlowIsland, vec![job], vec![]));
+        let ran = tasks::UPDATE.run(900);
+        let ok = there();
+        ui.send(Msg::Installs(Source::FlowIsland, vec![], if ok { vec![] } else { vec![("FlowIsland".into(), End::Failed)] }));
+        if let Err(e) = ran {
+            super::log(&format!("update: Windows can't install it: {e}"));
+            return Ok(UpdateNews::Out(m.version));
+        }
+        if !ok {
+            return Err(install::last_update());
+        }
+    }
+    super::log(&format!("update: {} is ready", m.version));
+    Ok(UpdateNews::Ready(m.version))
+}
+
+/// What Windows runs for the above, with rights to that folder. Returns the version in place.
+pub fn for_all(exe: &Path, from: Option<String>) -> Res<String> {
+    let base = from.unwrap_or_else(|| RELEASES.into());
+    let json = get(&format!("{base}latest/download/update.json"), 64 << 10, &|_| ())?.ok_or("nothing published")?;
+    let Some(m) = newer(&json, VERSION, "")? else { return Ok(VERSION.into()) };
+    let new = beside(exe, "new");
+    let b = download(&base, &m.version, &m.sha256.to_ascii_lowercase(), &|_| ())?;
+    std::fs::write(&new, b).map_err(|e| e.to_string())?;
+    if let Err(e) = try_out(&new, &m.version).and_then(|_| change(exe).map_err(|e| e.to_string())) {
+        let _ = std::fs::remove_file(&new);
+        return Err(e);
+    }
+    Ok(m.version)
+}
+
+/// The version before comes back.
+pub fn undo(exe: &Path) -> std::io::Result<()> {
+    let (old, bad) = (beside(exe, "old"), beside(exe, "new"));
+    std::fs::metadata(&old)?;
+    rename(exe, &bad)?;
+    rename(&old, exe)?;
+    let _ = std::fs::remove_file(bad);
+    Ok(())
 }
 
 fn download(base: &str, version: &str, sum: &str, far: &dyn Fn(f32)) -> Res<Vec<u8>> {
@@ -166,13 +216,19 @@ fn rename(a: &Path, b: &Path) -> std::io::Result<()> {
 
 /// Puts the downloaded program in this one's place. Changes nothing if it can't.
 pub fn swap() -> std::io::Result<()> {
-    let exe = std::env::current_exe()?;
-    let (old, new) = (beside(&exe, "old"), beside(&exe, "new"));
+    if install::closed() {
+        return Ok(()); // It is there already.
+    }
+    change(&std::env::current_exe()?)
+}
+
+fn change(exe: &Path) -> std::io::Result<()> {
+    let (old, new) = (beside(exe, "old"), beside(exe, "new"));
     std::fs::metadata(&new)?;
     let _ = std::fs::remove_file(&old);
-    rename(&exe, &old)?;
-    rename(&new, &exe).inspect_err(|_| {
-        let _ = rename(&old, &exe);
+    rename(exe, &old)?;
+    rename(&new, exe).inspect_err(|_| {
+        let _ = rename(&old, exe);
     })
 }
 
@@ -197,11 +253,10 @@ pub fn restart(updated: bool, settings: bool) -> bool {
     if ok || !updated {
         return true;
     }
-    let bad = beside(&exe, "new");
-    if let Err(e) = rename(&exe, &bad).and_then(|_| rename(&beside(&exe, "old"), &exe)) {
+    let back = if install::closed() { tasks::UNDO.run(30).map_err(|e| e.to_string()) } else { undo(&exe).map_err(|e| e.to_string()) };
+    if let Err(e) = back {
         super::log(&format!("update: could not go back: {e}"));
     }
-    let _ = std::fs::remove_file(bad);
     false
 }
 

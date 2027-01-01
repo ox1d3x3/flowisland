@@ -775,6 +775,7 @@ impl App {
                     self.active_at = t;
                 }
             }
+            Msg::Installed(r) => self.installed(r),
             Msg::Reported => {
                 self.reporting = false;
                 self.say("Look through the report, then add it to the page in your browser");
@@ -1174,7 +1175,7 @@ impl App {
         trace::note(|| format!("does {}", trace::kind(&a)));
         match a {
             Act::Toggle => {
-                if self.st.greeting() {
+                if self.st.welcome {
                     return;
                 }
                 self.st.expanded = !self.st.expanded;
@@ -1313,10 +1314,6 @@ impl App {
                     if name.is_empty() { shell::open(d.to_string_lossy().into_owned()) } else { shell::reveal(d.join(name)) }
                 }
             }
-            Act::Install => self.install(),
-            Act::NoInstall => {
-                (self.st.offer, self.cfg.offered, self.save) = (false, true, true);
-            }
             Act::SetUp => {
                 self.popups(true);
                 self.act(Act::WelcomeDone);
@@ -1375,7 +1372,7 @@ impl App {
     }
 
     fn open(&mut self, p: Page) {
-        self.st.expanded = !self.st.greeting();
+        self.st.expanded = !self.st.welcome;
         self.st.close_volume();
         self.go(p);
         self.left_at = now();
@@ -1500,14 +1497,37 @@ impl App {
         keep::write(self.path.with_file_name("batteries.json"), self.st.history.text());
     }
 
-    fn install(&mut self) {
+    /// `place`: true to stay in this folder, false for Program Files. Asks where there is a choice.
+    fn install(&mut self, place: Option<bool>) {
         if self.demo {
             return self.say("Not in the demo");
         }
-        (self.st.offer, self.cfg.offered, self.save) = (false, true, true);
-        match install::install() {
-            Ok(_) => self.quit(Leave::Move),
-            Err(e) => {
+        let Some(p) = &mut self.panel else { return };
+        if let Some(stay) = place {
+            p.install(false);
+            if stay {
+                return self.installed(install::stay());
+            }
+        } else if let Some(d) = install::may_stay() {
+            return p.ask_where(d.to_string_lossy().into_owned());
+        }
+        // Windows asks for permission now. The island goes on meanwhile.
+        if let (Some(p), Some(ui)) = (&mut self.panel, self.ui.clone()) {
+            p.install(true);
+            std::thread::spawn(move || ui.send(Msg::Installed(install::to_program_files())));
+        }
+    }
+
+    fn installed(&mut self, r: std::result::Result<(), install::Trouble>) {
+        if let Some(p) = &mut self.panel {
+            p.install(false);
+            p.set_startup(shell::runs_at_startup());
+        }
+        match r {
+            Ok(()) if install::here().is_some() => self.say("Installed. You find FlowIsland in Start"),
+            Ok(()) => self.quit(Leave::Move),
+            Err(install::Trouble::Refused) => self.say("Not installed, as Windows did not get your permission"),
+            Err(install::Trouble::Other(e)) => {
                 shell::log(&format!("install: {e}"));
                 self.say("It could not be installed. The log says why");
             }
@@ -2249,7 +2269,8 @@ impl App {
                 }
             }
             Do::Update => return self.quit(Leave::Restart),
-            Do::Install => return self.install(),
+            Do::Install(place) => return self.install(place),
+            Do::Show => if let Some(p) = install::program() { shell::reveal(p) },
             Do::Remove if !self.demo => return install::ask_to_remove(),
             Do::Link(u) => shell::open(u.into()),
             Do::Close => {
@@ -2550,11 +2571,15 @@ fn window(name: PCWSTR, direct: bool) -> Result<HWND> {
 }
 
 pub fn run() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    // Before anything else: this runs with Windows' own rights, and must not listen to other words.
+    if let Some(code) = install::job(&args) {
+        std::process::exit(code);
+    }
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = windows::Win32::System::Ole::OleInitialize(None); // Files can only be dragged with this.
     }
-    let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--snapshot") {
         return snapshot(args.get(i + 1).map_or(".", |s| s.as_str()));
     }
@@ -2569,16 +2594,8 @@ pub fn run() -> Result<()> {
         std::process::exit((args.get(i + 1).map(String::as_str) != Some(update::VERSION)) as i32);
     }
     install::name_itself();
-    if args.iter().any(|a| a == install::REMOVE) {
-        std::process::exit(install::remove(&args));
-    }
-    if args.iter().any(|a| a == "--install") {
-        // For scripts: no questions, and nothing is started.
-        let r = install::install();
-        if let Err(e) = &r {
-            shell::log(&format!("install: {e}"));
-        }
-        std::process::exit(r.is_err() as i32);
+    if let Some(code) = install::asked(&args) {
+        std::process::exit(code);
     }
     // One copy at a time.
     let again = args.iter().any(|a| a == shell::AGAIN);
@@ -2610,9 +2627,6 @@ pub fn run() -> Result<()> {
     }
     let (tx, rx) = channel();
     let mut app = App::new(hwnd, g, rx, cfg, path, demo)?;
-    // Not while it only runs for a test.
-    let test = args.iter().any(|a| a == "--seconds") && !args.iter().any(|a| a == "--offer");
-    app.st.offer = !demo && !test && !app.cfg.offered && !install::here();
     install::refresh();
     let ui = Ui { tx, hwnd: hwnd.0 as isize };
     app.ui = Some(ui.clone());
@@ -2693,7 +2707,13 @@ pub fn run() -> Result<()> {
             let _ = ShowWindow(hwnd, SW_HIDE);
             let _ = CloseHandle(lock); // Lets the installed copy start.
         }
-        let started = install::program().is_some_and(|p| std::process::Command::new(p).arg(shell::AGAIN).spawn().is_ok());
+        let started = install::program().is_some_and(|p| {
+            let mut c = std::process::Command::new(p);
+            if settings {
+                c.arg("--settings"); // They were open, and now say where it lives.
+            }
+            c.arg(shell::AGAIN).spawn().is_ok()
+        });
         if !started {
             shell::log("install: the installed program does not start");
             update::restart(false, settings);
@@ -3114,9 +3134,6 @@ fn snapshot(dir: &str) -> Result<()> {
     app.cfg.notch = false;
     app.st.welcome = true;
     shot(&mut app, "03-welcome");
-    app.st.offer = true;
-    shot(&mut app, "031-install");
-    app.st.offer = false;
     app.st.welcome = false;
     app.st.sync(samples(), &app.cfg, now());
     shot(&mut app, "04-peek-code");
@@ -3473,7 +3490,7 @@ fn snapshot(dir: &str) -> Result<()> {
     let mut window = settings::Panel::picture(2.0, preview_island())?;
     app.quiet = Some(quiet::OFF.into());
     let shots = [
-        (62, "", Tab::Themes, 0.0, None), (63, "Neon", Tab::Themes, 420.0, Some((300.0, 520.0))), (64, "Aurora", Tab::Island, 0.0, None), (641, "", Tab::Island, 999.0, None), (65, "Lavender", Tab::Behaviour, 0.0, None),
+        (621, "", Tab::General, 0.0, None), (622, "Aurora", Tab::General, 0.0, None), (62, "", Tab::Themes, 0.0, None), (63, "Neon", Tab::Themes, 420.0, Some((300.0, 520.0))), (64, "Aurora", Tab::Island, 0.0, None), (641, "", Tab::Island, 999.0, None), (65, "Lavender", Tab::Behaviour, 0.0, None),
         (66, "Sky", Tab::Alerts, 0.0, None), (67, "Graphite", Tab::Devices, 0.0, None), (68, "Gold", Tab::Advanced, 0.0, None), (69, "Rose", Tab::Themes, 0.0, None), (70, "Ember", Tab::About, 0.0, None),
         (76, "", Tab::Apps, 0.0, None), (77, "Lavender", Tab::Quiet, 0.0, None), (78, "", Tab::Quiet, 999.0, None), (79, "Graphite", Tab::Sound, 0.0, None), (80, "Aurora", Tab::Keys, 0.0, None), (97, "Gold", Tab::Advanced, 999.0, None),
     ];
@@ -3483,6 +3500,7 @@ fn snapshot(dir: &str) -> Result<()> {
             app.step(1.0 / 60.0);
         }
         window.look_at(tab, scroll, pointer);
+        window.sample(n == 622);
         for _ in 0..60 {
             window.draw(&app.info(), 1.0 / 60.0);
         }

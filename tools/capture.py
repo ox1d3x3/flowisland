@@ -29,7 +29,7 @@ def check(what, ok):
 r, o = wintypes.RECT(), wintypes.POINT(0, 0)
 u.GetClientRect(H(wnd), ctypes.byref(r)); u.ClientToScreen(H(wnd), ctypes.byref(o)); k = r.right / 880
 at = lambda x, y: (o.x + x * k, o.y + y * k)
-click(*at(90, 440))  # Advanced
+click(*at(90, 480))  # Advanced
 time.sleep(0.5)
 for name, x, y in (("Quick", 806, 126), ("the edge of Quick", 837, 126), ("below Quick", 806, 141.5), ("nothing at all", 500, 560)):
     click(*at(x, y))
