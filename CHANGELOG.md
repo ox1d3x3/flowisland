@@ -14,6 +14,16 @@
 - The shortcuts work once shortcuts are on under **Settings › Shortcuts**.
 - Windows has no documented way to switch the night light. FlowIsland changes the same setting as Windows' own switch, which a future update of Windows could move.
 
+## 1.27.2
+
+### Fixed
+- **Short stops right after signing in.** Just then Windows can take up to a fifth of a second to find the notification sound or to read a font. Both are now loaded beside the picture instead of holding it up.
+- Something copied while another program held on to the clipboard was missing in the list. Now FlowIsland looks again a little later.
+
+### Changed
+- The log names a part of FlowIsland that gets no answer from Windows or a device for a minute and a half, which was not noticed before.
+- Every version is now tested by opening and closing the island, the menu and the settings many times, to see that no memory or other resources are left behind.
+
 ## 1.27.1
 
 ### Fixed
