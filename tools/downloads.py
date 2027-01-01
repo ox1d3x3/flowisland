@@ -14,6 +14,9 @@ from PIL import ImageChops, ImageGrab
 exe, shots = sys.argv[1:]
 ctypes.windll.user32.SetProcessDPIAware()
 ctypes.windll.user32.SetCursorPos(200, 600)
+# Everything else goes to the taskbar: text that runs through a window behind the island would count as a change.
+ctypes.windll.user32.PostMessageW(ctypes.c_void_p(ctypes.windll.user32.FindWindowW("Shell_TrayWnd", None)), 0x111, 419, 0)
+time.sleep(1)
 folder = pathlib.Path.home() / "Downloads"
 folder.mkdir(exist_ok=True)
 data = pathlib.Path(os.environ["LOCALAPPDATA"], "FlowIsland")
