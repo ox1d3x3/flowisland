@@ -1,7 +1,7 @@
 //! The menu of the taskbar icon and of a notification: a small window in the island's own look.
 use super::gfx::{Align, Font, Gfx, Rect};
 use super::settings::{self, Tab};
-use super::{pages, view};
+use super::{pages, screens, view};
 use crate::core::device::Class;
 use crate::core::spring::Spring;
 use crate::core::theme::{Palette, Rgb};
@@ -30,6 +30,7 @@ pub enum Sign {
     Devices,
     Shelf,
     Clips,
+    Screens,
     Lyrics,
     Search,
     Device(Class),
@@ -482,6 +483,7 @@ fn draw(g: &mut Gfx, s: Sign, x: f32, y: f32, c: Rgb, a: f32) {
         Sign::Search => view::glass(g, x, y, 1.0, c, a),
         Sign::Lyrics => view::lyrics_sign(g, x, y, 1.0, c, a),
         Sign::Clips => view::clip_sign(g, x, y, 1.0, c, a),
+        Sign::Screens => screens::sign(g, x, y, 1.0, c, a),
         Sign::Device(k) => view::device_icon(g, k, x, y, 0.78, c, a),
         Sign::Quiet => view::moon(g, x, y, 7.0, c, a),
         Sign::Weather => pages::puff(g, x, y + 0.5, 0.95, c, a),

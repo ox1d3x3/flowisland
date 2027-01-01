@@ -53,6 +53,7 @@ pub fn start(ui: Ui) -> Sender<Cmd> {
         let mut art: (String, Option<Arc<Image>>) = Default::default();
         let mut switch = true;
         loop {
+            let work = super::watch::work("media");
             if std::mem::take(&mut switch) {
                 if let Some((s, t)) = session.take() {
                     let _ = s.RemoveMediaPropertiesChanged(t[0]);
@@ -68,6 +69,7 @@ pub fn start(ui: Ui) -> Sender<Cmd> {
             if !ui.send(Msg::Media(media)) {
                 return;
             }
+            drop(work);
             let first = if retry { rx.recv_timeout(Duration::from_secs(3)) } else { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) };
             let mut next = match first {
                 Ok(c) => Some(c),

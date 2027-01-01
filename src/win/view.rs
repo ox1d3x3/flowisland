@@ -1,10 +1,11 @@
 //! What each state of the island looks like, and where it can be clicked.
 use super::gfx::{Align, Font, Gfx, Rect};
-use super::pages;
+use super::{pages, screens};
 use crate::core::agenda::{until, Meeting};
 use crate::core::audio::{same_device, Channel, Endpoint, Level, Line};
 use crate::core::config::Config;
 use crate::core::device::{Class, Device, Link};
+use crate::core::display::Dial;
 use crate::core::greet::{Line as Said, Part, Sign};
 use crate::core::headset::{self, Set, State, Status};
 use crate::core::items::{Thing, When};
@@ -19,7 +20,7 @@ use crate::core::weather::degrees;
 use windows::core::Result;
 
 pub const CANVAS_W: f32 = 700.0;
-pub const CANVAS_H: f32 = 660.0;
+pub const CANVAS_H: f32 = 704.0;
 pub const PAD: f32 = 18.0;
 const ROW: f32 = 58.0;
 const MAX_ROWS: f32 = 3.0;
@@ -116,6 +117,18 @@ pub enum Act {
     CopyHit,
     /// One kind of result.
     Only(crate::core::search::Only),
+    /// A slider for a display, by its id, with its left edge and width. No id is for all.
+    Dial(String, Dial, f32, f32),
+    NightLight,
+    /// Opens the page of this display.
+    Screen(String),
+    /// How often this display shows a picture.
+    Rate(String, u32),
+    /// Keeps the new refresh rate, or goes back.
+    KeepRate(bool),
+    /// One of the values a display knows.
+    Choose(String, Dial, u32),
+    Hdr(String),
     /// The settings of the shortcuts.
     Keys,
     /// Switches the lyrics on.
@@ -241,6 +254,7 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
         Mode::Expanded if st.page == Page::Sound => (WIDE, 52.0 + sound_height(st, cfg).1 + 14.0),
         Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices | Page::Battery | Page::Pc | Page::Shelf | Page::Clips | Page::Lyrics) => (WIDE, 50.0 + pages::height(st) + 14.0),
         Mode::Expanded if st.page == Page::Search => (pages::SEARCH_W, pages::search_height(st)),
+        Mode::Expanded if matches!(st.page, Page::Screens | Page::Screen) => (WIDE, 50.0 + screens::height(st).1 + 14.0),
         Mode::Expanded if st.page == Page::Headset => (WIDE, 52.0 + headset_height(st).1 + 14.0),
         Mode::Expanded => {
             let mut h = 52.0 + sensors_height(st) + st.downloads.active(now).len().min(3) as f32 * SENSOR_H + if meeting(st).is_some() { SENSOR_H } else { 0.0 } + if st.shelf.is_empty() && st.clips.list.is_empty() { 0.0 } else { SENSOR_H };
@@ -248,6 +262,9 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
                 h += MEDIA_H;
             }
             if st.audio.out.is_some() {
+                h += 42.0;
+            }
+            if !st.screens.list.is_empty() {
                 h += 42.0;
             }
             if st.devices.present().next().is_some() {
@@ -1164,6 +1181,17 @@ fn hud(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
             moon(g, r.x + 20.0, cy, 7.0, v.pal.accent, if *on { 1.0 } else { 0.4 });
             label(g, if *on { "Quiet" } else { "Quiet is off" }, v.pal.fg);
         }
+        Some(Hud::Light(p)) => {
+            screens::sun(g, r.x + 21.0, cy, 1.0, *p, v.pal.fg, 0.95);
+            let bar = Rect::new(r.x + 40.0, cy - 2.5, r.w - 88.0, 5.0);
+            g.fill(bar, 2.5, v.pal.fg, 0.18);
+            g.sweep(Rect { w: (bar.w * p).max(5.0), ..bar }, 2.5, v.pal.accent, v.pal.second, 1.0);
+            g.text(&format!("{}", (p * 100.0).round()), Font::Small, Rect::new(r.x + r.w - 46.0, r.y, 32.0, r.h), v.pal.fg, 0.8, Align::Right);
+        }
+        Some(Hud::NightLight(on)) => {
+            screens::bulb(g, r.x + 20.0, cy, v.pal.accent, if *on { 1.0 } else { 0.4 });
+            label(g, if *on { "Night light" } else { "Night light off" }, v.pal.fg);
+        }
         Some(Hud::Meeting(e, _)) => {
             hits.push(Hit { r, act: Act::Show(Page::Calendar), swipe: None });
             let left = (e.start - v.unix) as f32;
@@ -1420,6 +1448,7 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         Page::Clips => return pages::clips(g, v, hits),
         Page::Lyrics => return pages::lyrics(g, v, hits),
         Page::Search => return pages::search(g, v, hits),
+        Page::Screens | Page::Screen => return screens::page(g, v, hits),
     }
     let r = v.r;
     let (x, right) = (r.x + PAD, r.x + r.w - PAD);
@@ -1607,6 +1636,10 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         g.dot(c.0, c.1, 15.0, v.pal.fg, if hot(v, b) { 0.22 } else { 0.11 });
         output_icon(g, v, v.st.audio.output().map_or(Class::Headset, |e| e.kind), c.0, c.1);
         hits.push(Hit { r: b, act: Act::Page(Page::Sound), swipe: None });
+        y += 42.0;
+    }
+    if !v.st.screens.list.is_empty() {
+        screens::row(g, v, Rect::new(x, y, w, 32.0), hits);
         y += 42.0;
     }
 
@@ -1881,7 +1914,11 @@ pub fn heading(g: &mut Gfx, v: &View, title: &str, w: f32, hits: &mut Vec<Hit>) 
         g.dot(cx, cy, 14.0, v.pal.fg, 0.14);
     }
     g.path(&[(cx + 2.5, cy - 5.5), (cx - 3.0, cy), (cx + 2.5, cy + 5.5)], 2.0, v.pal.fg, 0.9);
-    let back = if v.st.page == Page::Battery { Page::Devices } else { Page::Home };
+    let back = match v.st.page {
+        Page::Battery => Page::Devices,
+        Page::Screen => Page::Screens,
+        _ => Page::Home,
+    };
     hits.push(Hit { r: Rect { w: 90.0, ..b }, act: Act::Page(back), swipe: None });
     g.text(title, Font::Clock, Rect::new(x + 28.0, r.y + 12.0, w, 28.0), v.pal.fg, 1.0, Align::Left);
 }
@@ -2219,7 +2256,7 @@ fn speaker(g: &mut Gfx, v: &View, x: f32, cy: f32, level: f32) {
     speaker_in(g, v.pal.fg, x, cy, level)
 }
 
-fn speaker_in(g: &mut Gfx, c: Rgb, x: f32, cy: f32, level: f32) {
+pub fn speaker_in(g: &mut Gfx, c: Rgb, x: f32, cy: f32, level: f32) {
     g.poly(&[(x - 7.0, cy - 2.2), (x - 4.0, cy - 2.2), (x - 0.5, cy - 5.2), (x - 0.5, cy + 5.2), (x - 4.0, cy + 2.2), (x - 7.0, cy + 2.2)], c, 0.95);
     if level <= 0.0 {
         g.line(&[(x + 3.5, cy - 3.0), (x + 9.0, cy + 3.0)], 1.6, c, 0.95);

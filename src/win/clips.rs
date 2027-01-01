@@ -61,6 +61,8 @@ struct State {
     secret: [u32; 2],
     may: u32,
     png: u32,
+    /// How often it was found in use by another program since it changed.
+    tries: u32,
 }
 
 thread_local! {
@@ -103,7 +105,7 @@ pub fn start(ui: Ui, on: bool) -> Option<Clipboard> {
         let mut s = State {
             ui, rx, on: false, seen: GetClipboardSequenceNumber(),
             secret: [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("Clipboard Viewer Ignore")].map(|n| RegisterClipboardFormatW(n)),
-            may: RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")), png: RegisterClipboardFormatW(w!("PNG")),
+            may: RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")), png: RegisterClipboardFormatW(w!("PNG")), tries: 0,
         };
         s.does(h, Cmd::On(on));
         STATE.with(|t| *t.borrow_mut() = Some(s));
@@ -199,7 +201,16 @@ impl State {
             if !self.on || n == self.seen || GetClipboardOwner().is_ok_and(ours) {
                 return;
             }
-            let Some(open) = Open::new(h) else { return };
+            let Some(open) = Open::new(h) else {
+                self.tries += 1;
+                if self.tries <= 10 {
+                    SetTimer(Some(h), LOOK, 250 * self.tries, None);
+                } else {
+                    self.tries = 0;
+                }
+                return;
+            };
+            self.tries = 0;
             self.seen = GetClipboardSequenceNumber();
             let there = |f: u32| f != 0 && IsClipboardFormatAvailable(f).is_ok();
             if self.secret.iter().any(|f| there(*f)) || there(self.may) && bytes(self.may, 64).is_some_and(|b| b.iter().take(4).all(|b| *b == 0)) {

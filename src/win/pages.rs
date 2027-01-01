@@ -449,7 +449,7 @@ fn found(g: &mut Gfx, v: &View, h: &Match, b: Rect, at: bool) {
         }
         Match::Do(d) => {
             todo_sign(g, v, *d, sx, cy);
-            let ours = matches!(d, Todo::Settings | Todo::Clipboard | Todo::Calendar | Todo::Weather | Todo::Shelf | Todo::Pc | Todo::Lyrics | Todo::Quiet | Todo::Mic | Todo::StopTimer);
+            let ours = matches!(d, Todo::Settings | Todo::Clipboard | Todo::Calendar | Todo::Weather | Todo::Shelf | Todo::Pc | Todo::Lyrics | Todo::Quiet | Todo::Mic | Todo::StopTimer | Todo::Displays | Todo::Brighter | Todo::Darker | Todo::NightLight);
             (d.name().into(), if at && s.sure { "Press Enter once more. Unsaved work may be lost".into() } else { String::new() }, if ours { "FlowIsland" } else { "This PC" })
         }
     };
@@ -493,6 +493,10 @@ fn todo_sign(g: &mut Gfx, v: &View, d: Todo, sx: f32, cy: f32) {
                 g.fill(Rect::new(sx - 6.5, cy - 1.5, 13.0, 9.5), 2.6, c, 1.0);
                 g.path(&[(sx - 4.0, cy - 1.5), (sx - 4.0, cy - 4.8), (sx - 2.2, cy - 7.4), (sx + 2.2, cy - 7.4), (sx + 4.0, cy - 4.8), (sx + 4.0, cy - 1.5)], 1.8, c, 1.0);
             }
+            Todo::Displays => super::screens::sign(g, sx, cy, 1.1, c, 1.0),
+            Todo::Brighter => super::screens::sun(g, sx, cy, 1.1, 1.0, c, 1.0),
+            Todo::Darker => super::screens::sun(g, sx, cy, 1.1, 0.2, c, 1.0),
+            Todo::NightLight => super::screens::bulb(g, sx, cy, c, 1.0),
             Todo::Sleep => moon(g, sx, cy, 1.15, c, 1.0),
             Todo::Restart => {
                 g.ring(sx, cy, 7.5, 0.8, 2.2, c, 1.0);

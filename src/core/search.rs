@@ -68,10 +68,14 @@ pub enum Todo {
     ShutDown,
     SignOut,
     EmptyBin,
+    Displays,
+    Brighter,
+    Darker,
+    NightLight,
 }
 
 impl Todo {
-    const ALL: [(Todo, &'static str, &'static str); 16] = [
+    const ALL: [(Todo, &'static str, &'static str); 20] = [
         (Todo::Settings, "FlowIsland settings", "options preferences"),
         (Todo::Clipboard, "Clipboard", "copied paste history"),
         (Todo::Calendar, "Calendar", "meetings dates"),
@@ -88,6 +92,10 @@ impl Todo {
         (Todo::ShutDown, "Shut down this PC", "shutdown turn off power"),
         (Todo::SignOut, "Sign out", "log off logout"),
         (Todo::EmptyBin, "Empty the Recycle Bin", "trash delete"),
+        (Todo::Displays, "Displays", "monitor brightness contrast refresh rate hz hdr input"),
+        (Todo::Brighter, "Brighter display", "brightness monitor"),
+        (Todo::Darker, "Darker display", "brightness dim monitor"),
+        (Todo::NightLight, "Night light on or off", "blue warm"),
     ];
 
     pub fn name(self) -> &'static str {
@@ -245,6 +253,8 @@ pub struct Search {
     /// All of the text is marked, so the next letter replaces it.
     pub marked: bool,
     pub only: Only,
+    /// What can't be done on this PC.
+    pub without: Vec<Todo>,
     pub hits: Vec<Hit>,
     /// Beside `hits`.
     pub ways: Vec<Way>,
@@ -509,7 +519,7 @@ impl Search {
         }
         let by = |name: &str, also: &str| rank(q, name).or_else(|| words(q, also).map(|r| r - 20));
         if only == Only::All {
-            all.extend(Todo::ALL.iter().filter_map(|t| Some((by(t.1, t.2)? - 6, Hit::Do(t.0)))));
+            all.extend(Todo::ALL.iter().filter(|t| !self.without.contains(&t.0)).filter_map(|t| Some((by(t.1, t.2)? - 6, Hit::Do(t.0)))));
         }
         if wants(Only::Windows) {
             for w in &self.windows {
@@ -973,6 +983,9 @@ mod tests {
         assert_eq!(names(&mut s, "sound", &used), ["@sound", "Sound Recorder", "the sound of it"]);
         assert_eq!(names(&mut s, "hertz", &used), ["@display-advanced"]);
         assert_eq!(names(&mut s, "reboot", &used), ["Restart this PC"]);
+        assert!(names(&mut s, "night", &used).contains(&"Night light on or off".into()));
+        s.without = vec![Todo::NightLight];
+        assert!(!names(&mut s, "night", &used).contains(&"Night light on or off".into()));
         assert_eq!(names(&mut s, "10 km in miles", &used), ["=6.21371 mi"]);
         assert_eq!(names(&mut s, "255 in hex", &used), ["=0xFF"]);
         assert_eq!(names(&mut s, "github.com/ox1d3x3", &used), ["https://github.com/ox1d3x3"]);

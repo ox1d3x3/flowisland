@@ -7,6 +7,7 @@ mod audio;
 mod clips;
 mod clock;
 mod devices;
+mod display;
 mod downloads;
 mod find;
 mod gfx;
@@ -26,6 +27,7 @@ mod notify;
 mod pages;
 mod pnp;
 mod screen;
+mod screens;
 mod quiet;
 mod sensors;
 mod settings;
@@ -79,6 +81,7 @@ pub enum Msg {
     Clip(clips::News),
     Apps(apps::News),
     Find(find::News),
+    Display(display::News),
     /// The words of this song, or why there are none.
     Lyrics(Song, Found),
     /// The output changed, by us or anyone else.
@@ -129,6 +132,7 @@ impl Msg {
             Msg::Clip(_) => "clipboard",
             Msg::Apps(_) => "apps",
             Msg::Find(_) => "find",
+            Msg::Display(_) => "displays",
             Msg::Lyrics(..) => "lyrics",
             Msg::Volume(_) => "volume",
             Msg::Mic(_) => "microphone level",

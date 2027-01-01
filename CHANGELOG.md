@@ -1,18 +1,42 @@
 # Changelog
 
-## 1.28.0
+## 1.29.0
 
 ### Added
 - **Search everything.** The quick search has grown into one field for the whole PC: apps, files and folders, open windows, the pages of Windows' settings, what you copied, sums, units such as `10 km in miles`, number bases, timers, commands after `>` and the web after `?`. It can also put the PC to sleep, restart it or empty the Recycle Bin. What could cost you work asks once more.
 - **Your own keys for it.** Alt + Space and Ctrl + Space are one click away under **Settings › Search and keys**, and any other keys can be pressed in. The search has its own switch now, so it works without the other shortcuts, and it is on from the start with Ctrl + Alt + Space.
 - **A new look.** A wider panel whose results glide to their places, a mark that follows the arrow keys, the rest of the name shown in grey as you type (Right takes it over), and one kind of result at a time with Tab.
 - **More to do with a result.** Ctrl + Enter starts an app as administrator, shows a file in its folder or closes a window. Ctrl + C copies a path. The foot of the panel shows what works, and can be clicked.
-- Type a path such as `C:\` to walk through folders.
+- Type a path such as `C:\` to walk through folders, and `brighter`, `darker`, `night light` or `displays` for your monitors.
 - The text can be edited anywhere now: arrow keys, Home, End, Delete, and Ctrl + A to mark all of it.
 
 ### Good to know
 - Files are found by name through Windows' own index. Nothing typed leaves the PC, unless you press Enter on a web result, which opens in your browser.
 - PowerToys Run uses Alt + Space as well. Give it other keys or switch it off before you choose those here.
+
+## 1.28.0
+
+### Added
+- **Brightness for every display**, from a slider on the open island or with Ctrl + Alt + Page Up and Page Down. It works for monitors that take commands over their cable (DDC/CI) and for built-in screens.
+- **A page for your displays**, from the button beside that slider or the taskbar icon's menu. Click a display for what else it takes: contrast, colour temperature, red, green and blue, picture mode, its own volume, its input, HDR, and how bright ordinary windows are in HDR.
+- **Refresh rate with one click**, for each display. A rate you have not used before goes back by itself after 15 seconds unless you keep it.
+- **Night light** on and off from the open island or with Ctrl + Alt + L, and its strength on the displays page.
+- **Settings › Island › Displays** chooses whether the slider and the shortcuts change all displays together, and can switch all of this off.
+
+### Good to know
+- What a monitor can do is up to its maker, so the page shows only what yours answers to. If it answers to nothing, look for **DDC/CI** in the monitor's own menu. Televisions seldom have it.
+- The shortcuts work once shortcuts are on under **Settings › Shortcuts**.
+- Windows has no documented way to switch the night light. FlowIsland changes the same setting as Windows' own switch, which a future update of Windows could move.
+
+## 1.27.2
+
+### Fixed
+- **Short stops right after signing in.** Just then Windows can take up to a fifth of a second to find the notification sound or to read a font. Both are now loaded beside the picture instead of holding it up.
+- Something copied while another program held on to the clipboard was missing in the list. Now FlowIsland looks again a little later.
+
+### Changed
+- The log names a part of FlowIsland that gets no answer from Windows or a device for a minute and a half, which was not noticed before.
+- Every version is now tested by opening and closing the island, the menu and the settings many times, to see that no memory or other resources are left behind.
 
 ## 1.27.1
 
