@@ -125,6 +125,8 @@ pub struct Config {
     /// Where the search looks on the web.
     #[serde(deserialize_with = "or_usual")]
     pub engine: super::search::Engine,
+    /// Where the search opens.
+    pub search_in: super::search::Spot,
     /// Words of the song that plays.
     pub lyrics: super::lyrics::Show,
     /// Remember what was copied, while the program runs.
@@ -293,6 +295,7 @@ impl Default for Config {
             shelf: vec![],
             clips: true,
             engine: Default::default(),
+            search_in: Default::default(),
             screens: true,
             light_all: true,
             rates: BTreeSet::new(),

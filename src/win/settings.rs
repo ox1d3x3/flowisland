@@ -10,7 +10,7 @@ use crate::core::audio::{Profile, KINDS, MAX_PROFILES};
 use crate::core::items::{Item, Set, Thing, When};
 use crate::core::games::Gaming;
 use crate::core::lyrics::Show;
-use crate::core::search::Engine;
+use crate::core::search::{Engine, Spot};
 use crate::core::keys::{Combo, Hotkey};
 use crate::core::rules::{clock, Rule, MAX_PEOPLE};
 use crate::core::spring::Spring;
@@ -170,6 +170,7 @@ pub enum Do {
     Music(When),
     Lyrics(Show),
     Engine(Engine),
+    Spot(Spot),
     Fahrenheit(bool),
     Display(String),
     Device(String),
@@ -1268,6 +1269,7 @@ impl Pen<'_> {
                 self.card(y, vec![
                     row("Search from anywhere", "Apps, files, windows, settings, sums and the web", flag(c.keys.search, Flag::Search)),
                     Row { on: c.keys.search, ..row("Opens with", about, Ctl::Pick(keys)) },
+                    row("Where it opens", "The bar comes up on the display the pointer is on", pick(&c.search_in, &[("In the middle", Spot::Middle), ("On the island", Spot::Island)], Do::Spot)),
                     row("Search the web with", "In your browser, and only once you press Enter", Ctl::Pick(Engine::ALL.iter().map(|e| (e.name().into(), *e == c.engine, Do::Engine(*e))).collect())),
                 ]);
                 self.head(y, "More shortcuts");

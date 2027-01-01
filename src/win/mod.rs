@@ -4,6 +4,7 @@ pub mod app;
 mod apps;
 mod ask;
 mod audio;
+mod bar;
 mod clips;
 mod clock;
 mod devices;

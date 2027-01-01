@@ -164,7 +164,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 - [Keyboard shortcuts](#keyboard-shortcuts) that work in every app, with keys of your choice.
 - Timers of 5, 15, 25 and 45 minutes, shown beside music when both run.
 - Laptop battery and charging messages.
-- **Search everything**: one field for apps, files and folders, open windows, Windows' settings, what you copied, sums, units, timers and the web. Press Ctrl + Alt + Space, or choose your own keys such as Alt + Space under **Settings › Search and keys**. [How to use it](#search).
+- **Search everything**: one field for apps, files and folders, open windows, Windows' settings, what you copied, sums, units, timers and the web, in a bar in the middle of the screen or on the island. Press Ctrl + Alt + Space, or choose your own keys such as Alt + Space under **Settings › Search and keys**. [How to use it](#search).
 - **Clipboard**: the last 30 texts and pictures you copied. Click one to copy it again. It leaves out what apps mark as private, as password managers do.
 - **File shelf**: drag files onto the island, and out again wherever you need them. They stay where they are on your PC.
 - **Downloads**: while a browser saves to your Downloads folder, a bubble beside the island shows how much has arrived. Music and everything else stay on the island. Point at it for the name, and click it once the file is complete to find it in its folder.
@@ -196,6 +196,10 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 | Click the icon beside the clock | The menu: the switches you use most, the island's pages, what it shows, Settings and Quit |
 
 ### Search
+
+<p align="center"><img src="docs/search.png" width="560" alt="The search bar in the middle of the screen, with what it found for three letters"></p>
+
+It opens as a bar in the middle of the display the pointer is on. **Settings › Search and keys › Where it opens** moves it to the island at the top instead. Press Down before typing for your most used apps and open windows.
 
 | Type | To get |
 |---|---|
@@ -275,7 +279,7 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 | | What gets through | Calls, security codes, alarms, people by name | All, and nobody by name |
 | **Sound** | Sound profiles | Up to six | None |
 | | What each sound device is | Headset, earbuds, speaker or screen | Recognised |
-| **Search and keys** | Search from anywhere | On or off, any keys, and where it looks on the web | On |
+| **Search and keys** | Search from anywhere | On or off, any keys, in the middle or on the island, and where it looks on the web | On, in the middle |
 | | Keyboard shortcuts | On or off, and any keys | Off |
 | **Devices** | Read wireless devices, and which batteries the island shows | On or off | On |
 | | Remember battery levels, or delete them | On or off | On |

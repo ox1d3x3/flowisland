@@ -112,6 +112,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'lyrics do not follow the song' }
           python tools/search.py target/release/FlowIsland.exe
           if ($LASTEXITCODE) { throw 'the search does not work' }
+          python tools/bar.py target/release/FlowIsland.exe
+          if ($LASTEXITCODE) { throw 'the search bar in the middle of the screen does not work' }
           python tools/displays.py target/release/FlowIsland.exe
           if ($LASTEXITCODE) { throw 'the displays do not follow' }
           python tools/soak.py target/release/FlowIsland.exe

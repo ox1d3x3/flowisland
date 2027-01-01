@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.30.0
+
+### Added
+- **The search has a bar of its own in the middle of the screen.** It opens out of a small drop on the display the pointer is on, shows only the field at first, and unfolds its results as you type. The Down key, or a click on **Suggestions**, shows your most used apps and open windows before you type anything.
+- **Settings › Search and keys › Where it opens** chooses between the middle and the island. Everything the search can do works the same in both places.
+
+### Changed
+- The search now opens in the middle at first. To have it back on the island, choose **On the island** there.
+
 ## 1.29.1
 
 ### Fixed

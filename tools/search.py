@@ -13,7 +13,7 @@ data = pathlib.Path(os.environ["LOCALAPPDATA"], "FlowIsland")
 data.mkdir(exist_ok=True)
 settings, trace = data / "settings.json", data / "trace.txt"
 trace.unlink(missing_ok=True)
-settings.write_text(json.dumps({"welcomed": True, "weather": False, "idle": "Bright", "greet": False, "pixel_shift": False, "detailed_log": True, "keys": {"on": False}}))
+settings.write_text(json.dumps({"welcomed": True, "weather": False, "idle": "Bright", "greet": False, "pixel_shift": False, "detailed_log": True, "keys": {"on": False}, "search_in": "Island"}))
 done = pathlib.Path(os.environ["TEMP"], "zebra-was-here.txt")
 done.unlink(missing_ok=True)
 file = pathlib.Path.home() / "Documents" / "Quokka plan 77.txt"

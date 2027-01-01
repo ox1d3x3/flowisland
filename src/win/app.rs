@@ -1,6 +1,7 @@
 //! The window, input, timing and settings menu. Runs on one thread.
 use super::gfx::{Gfx, Rect};
 use super::settings::{Do, Flag, Info, Panel, Tab};
+use super::bar::{self, Bar, Style};
 use super::install;
 use super::menu::{self, item, Entry, Menu, Sign as Sgn};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
@@ -8,7 +9,7 @@ use super::{agenda, apps, ask, audio, clips, clock, devices, display, downloads,
 use crate::core::agenda::Entry as Planned;
 use crate::core::games::{Cover, Gaming};
 use crate::core::clips::What;
-use crate::core::search::{self, File, Todo};
+use crate::core::search::{self, File, Spot, Todo};
 use crate::core::lyrics::{Found, Show, Song, Words};
 use crate::core::audio::{Audio, Channel, Level, Profile, KINDS, MAX_PROFILES};
 use crate::core::calendar::Date;
@@ -90,6 +91,8 @@ pub enum Ev {
     Panel(settings::Ev),
     /// In the menu that is this window.
     Offer(isize, menu::Ev),
+    /// In the search bar that is this window.
+    Bar(isize, bar::Ev),
     /// A keyboard shortcut, by its place in `Hotkey::ALL`.
     Hotkey(usize),
     /// Typed into the search: a key that is no letter, and whether Ctrl is held.
@@ -110,6 +113,7 @@ impl Ev {
             Ev::Display | Ev::Monitors | Ev::Lit(_) | Ev::Taskbar | Ev::Ending | Ev::Colour | Ev::Hardware | Ev::Woke => "a change of Windows",
             Ev::Panel(_) => "the settings window",
             Ev::Offer(..) => "the menu",
+            Ev::Bar(..) => "the search bar",
             Ev::Hotkey(_) => "a shortcut",
             Ev::Key(..) | Ev::Char(_) | Ev::Unfocused => "the keyboard",
         }
@@ -127,7 +131,25 @@ pub fn push(e: Ev) {
     EVENTS.with(|q| q.borrow_mut().push_back(e));
 }
 
+/// What is typed into a search, on the island or in its own bar. Returns whether the message was that.
+pub fn keyboard(m: u32, wp: WPARAM, lp: LPARAM) -> bool {
+    match m {
+        // Held down, Enter would also answer whether the PC may really restart.
+        WM_KEYDOWN if wp.0 as u16 == VK_RETURN.0 && lp.0 >> 30 & 1 == 1 => {}
+        WM_KEYDOWN => push(Ev::Key(VIRTUAL_KEY(wp.0 as u16), unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0)),
+        WM_CHAR => push(Ev::Char(char::from_u32(wp.0 as u32).unwrap_or('\0'))),
+        // Alt and F4 close the search, not the program.
+        WM_SYSKEYDOWN if wp.0 as u16 == VK_F4.0 => push(Ev::Key(VK_ESCAPE, false)),
+        WM_SYSCOMMAND if wp.0 as u32 & 0xfff0 == SC_KEYMENU => {}
+        _ => return false,
+    }
+    true
+}
+
 extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if keyboard(m, wp, lp) {
+        return LRESULT(0);
+    }
     let xy = || ((lp.0 & 0xffff) as i16 as f32, (lp.0 >> 16 & 0xffff) as i16 as f32);
     match m {
         WM_MOUSEMOVE => push(Ev::Move(xy().0, xy().1)),
@@ -146,13 +168,6 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_RBUTTONUP => push(Ev::Right),
         WM_MOUSEWHEEL => push(Ev::Wheel((wp.0 >> 16 & 0xffff) as i16 as f32 / 120.0, wp.0 & 4 != 0)),
         WM_MBUTTONUP => push(Ev::Middle),
-        // Held down, Enter would also answer whether the PC may really restart.
-        WM_KEYDOWN if wp.0 as u16 == VK_RETURN.0 && lp.0 >> 30 & 1 == 1 => {}
-        WM_KEYDOWN => push(Ev::Key(VIRTUAL_KEY(wp.0 as u16), unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0)),
-        WM_CHAR => push(Ev::Char(char::from_u32(wp.0 as u32).unwrap_or('\0'))),
-        // Alt and F4 close the search, not the program.
-        WM_SYSKEYDOWN if wp.0 as u16 == VK_F4.0 => push(Ev::Key(VK_ESCAPE, false)),
-        WM_SYSCOMMAND if wp.0 as u32 & 0xfff0 == SC_KEYMENU => {}
         WM_ACTIVATE if wp.0 & 0xffff == 0 => push(Ev::Unfocused),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_TIMER => push(if wp.0 == TICK { Ev::Tick } else { Ev::Deadline }),
@@ -271,6 +286,8 @@ struct App {
     apps: Option<Sender<apps::Cmd>>,
     /// While the search has the keyboard: who had it before.
     typing: Option<HWND>,
+    /// The search, where it has a bar of its own, also on its way out.
+    bar: Option<Box<Bar>>,
     finder: Option<Sender<find::Cmd>>,
     /// The files last asked for.
     sought: String,
@@ -539,7 +556,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, menu_gone: -1.0, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, agenda: None, clipboard: None, lyrics: None, screens: None, screens_at: f64::MIN, apps: None, typing: None, finder: None, sought: String::new(), pick: Spring::new(0.0, 0.2, 0.12), through: false, covers_at: f64::MIN, read_at: f64::MIN, update: None, check: settings::Check::Not, coming: None, even: (0, 0), held: None, greeter: Greeter::new(greet::FIRST), came: false, met: false, user: shell::user(), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, menu_gone: -1.0, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, agenda: None, clipboard: None, lyrics: None, screens: None, screens_at: f64::MIN, apps: None, typing: None, bar: None, finder: None, sought: String::new(), pick: Spring::new(0.0, 0.2, 0.12), through: false, covers_at: f64::MIN, read_at: f64::MIN, update: None, check: settings::Check::Not, coming: None, even: (0, 0), held: None, greeter: Greeter::new(greet::FIRST), came: false, met: false, user: shell::user(), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), pod: Spring::new(0.0, 0.8, 0.3), pod_w: Spring::new(34.0, 0.4, 0.1), hangs: true, aside: false, sample: None, installs: None, covers: None, covers_asked: false, quieter: None, quiet: None, quiet_at: f64::MIN, quiet_look: 0.0, content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -581,7 +598,7 @@ impl App {
         use settings::Ev as P;
         let at = |x: &f32, y: &f32| format!("{x:.0},{y:.0}");
         trace::note(|| match e {
-            Ev::Move(..) | Ev::Tick | Ev::Wake | Ev::Char(_) | Ev::Key(..) | Ev::Offer(_, menu::Ev::Move(..) | menu::Ev::Paint) | Ev::Panel(P::Move(..) | P::Paint | P::Char(_)) => String::new(),
+            Ev::Move(..) | Ev::Tick | Ev::Wake | Ev::Char(_) | Ev::Key(..) | Ev::Offer(_, menu::Ev::Move(..) | menu::Ev::Paint) | Ev::Bar(_, bar::Ev::Move(..) | bar::Ev::Paint) | Ev::Panel(P::Move(..) | P::Paint | P::Char(_)) => String::new(),
             Ev::Down(x, y) => format!("island: pressed {} on {}", at(x, y), self.hit((x / self.g.scale, y / self.g.scale)).map_or("nothing".into(), |h| trace::kind(&h.act))),
             Ev::Up(x, y) => format!("island: let go {}", at(x, y)),
             Ev::Leave => "island: pointer left".into(),
@@ -603,6 +620,8 @@ impl App {
             Ev::Unfocused => "island: without the keyboard".into(),
             Ev::Offer(_, menu::Ev::Gone) => "menu: a click elsewhere".into(),
             Ev::Offer(..) => "menu: a button or key".into(),
+            Ev::Bar(_, bar::Ev::Gone) => "search bar: without the keyboard".into(),
+            Ev::Bar(..) => "search bar: a button".into(),
             Ev::Panel(P::Down(x, y)) => format!("settings: pressed {}", at(x, y)),
             Ev::Panel(P::Up(x, y)) => format!("settings: let go {}", at(x, y)),
             Ev::Panel(P::Leave) => "settings: pointer left".into(),
@@ -666,6 +685,9 @@ impl App {
     fn wake_up(&mut self) {
         self.active_at = now();
         self.dirty = true;
+        if let Some(b) = &mut self.bar {
+            b.touch();
+        }
     }
 
     fn on(&mut self, e: Ev) {
@@ -849,6 +871,7 @@ impl App {
                 self.bind_keys();
             }
             Ev::Offer(h, e) => self.offered(h, e),
+            Ev::Bar(h, e) => self.barred(h, e),
             Ev::Hotkey(i) => {
                 if let Some(h) = Hotkey::ALL.get(i) {
                     self.hotkey(*h);
@@ -859,7 +882,7 @@ impl App {
                 self.look(true);
             },
             Ev::Key(..) | Ev::Char(_) => {}
-            Ev::Unfocused => if self.typing.take().is_some() {
+            Ev::Unfocused => if self.bar.is_none() && self.typing.take().is_some() {
                 self.st.expanded &= self.st.page != Page::Search;
                 self.wake_up();
             },
@@ -1389,6 +1412,9 @@ impl App {
                 self.left_at = t + KEY_OPEN;
             }
             Hotkey::Search if !self.full => {
+                if self.typing.is_some() && self.bar.is_some() {
+                    return self.leave_search();
+                }
                 if self.typing.is_some() {
                     return self.act(Act::Toggle);
                 }
@@ -1588,6 +1614,7 @@ impl App {
                 if shell::copy(self.hwnd, &c) {
                     self.st.end_peek();
                     self.st.expanded = false;
+                    self.leave_search();
                     self.st.show_hud(Hud::Copied, t);
                 }
             }
@@ -1748,11 +1775,16 @@ impl App {
             Act::Take(i) => self.take(i, false),
             Act::TakeAlso(i) => self.take(i, true),
             Act::CopyHit => self.key(VK_C, true),
+            Act::Unfold => if let Some(b) = &mut self.bar {
+                b.unfolded = true;
+                self.look(false);
+            },
             Act::Only(o) => {
                 self.st.search.only = o;
                 self.look(true);
             }
             Act::Keys => {
+                self.leave_search();
                 self.open_settings();
                 if let Some(p) = &mut self.panel {
                     p.turn(Tab::Keys);
@@ -2043,7 +2075,14 @@ impl App {
         }
         self.sought.clear();
         self.pick.snap(0.0);
-        self.open(Page::Search);
+        if self.cfg.search_in == Spot::Middle {
+            self.open_bar();
+        } else {
+            self.bar = None;
+        }
+        if self.bar.is_none() {
+            self.open(Page::Search);
+        }
         if let (None, Some(ui)) = (&self.apps, &self.ui) {
             self.apps = Some(apps::start(ui.clone()));
         }
@@ -2056,12 +2095,85 @@ impl App {
         if let Some(t) = &self.finder {
             let _ = t.send(find::Cmd::Windows);
         }
-        let before = unsafe { GetForegroundWindow() };
-        let ours = before == self.hwnd || unsafe { SetForegroundWindow(self.hwnd) }.as_bool();
+        let (before, to) = (unsafe { GetForegroundWindow() }, self.typist());
+        let ours = before == to || unsafe { SetForegroundWindow(to) }.as_bool();
         trace::note(|| format!("search: {}", if ours { "has the keyboard" } else { "without the keyboard" }));
         self.foreground = unsafe { GetForegroundWindow() }.0 as isize;
-        self.typing = Some(if before == self.hwnd { HWND::default() } else { before });
+        self.typing = Some(if before == self.hwnd || before == to { HWND::default() } else { before });
         self.look(true);
+    }
+
+    /// The search bar, new or the one that was just leaving. Without one the search opens on the island.
+    fn open_bar(&mut self) {
+        self.st.expanded = false;
+        if let Some(b) = &mut self.bar {
+            return b.again(now());
+        }
+        let from = now();
+        match Bar::open(self.g.direct(), self.cfg.scale_percent as f32 / 100.0, from) {
+            Ok(b) => self.bar = Some(Box::new(b)),
+            Err(e) => shell::log(&format!("no search bar, so the search is on the island: {e}")),
+        }
+        trace::note(|| format!("search bar: made in {:.0} ms", 1000.0 * (now() - from)));
+    }
+
+    /// The window the search is typed into.
+    fn typist(&self) -> HWND {
+        self.bar.as_ref().map_or(self.hwnd, |b| b.hwnd)
+    }
+
+    /// Something can be typed.
+    fn searching(&self) -> bool {
+        self.bar.as_ref().map_or(self.st.expanded && self.st.page == Page::Search, |b| b.is_open())
+    }
+
+    /// Closes the search, wherever it is.
+    fn leave_search(&mut self) {
+        match &mut self.bar {
+            Some(b) => b.close(),
+            None => self.st.expanded &= self.st.page != Page::Search,
+        }
+        self.wake_up();
+    }
+
+    fn barred(&mut self, h: isize, e: bar::Ev) {
+        let Some(b) = self.bar.as_mut().filter(|b| b.is(h)) else { return };
+        if matches!(e, bar::Ev::Gone) {
+            if b.is_open() {
+                self.typing = None; // Who has the keyboard now keeps it.
+                self.leave_search();
+            }
+            return;
+        }
+        let wheel = matches!(e, bar::Ev::Wheel(_));
+        let act = b.on(e, &self.st);
+        if !b.is_open() {
+            self.dirty = true; // For the keyboard to go back.
+        }
+        if let Some(a) = act {
+            self.act(a);
+        }
+        if wheel {
+            self.pictures();
+        }
+    }
+
+    fn draw_bar(&mut self, dt: f32) {
+        let look = Style { pal: self.palette(), feel: self.cfg.motion.feel(), animate: self.animate };
+        let Some(b) = &mut self.bar else { return };
+        b.draw(&self.st, &self.cfg, &look, dt, now());
+        if b.gone() {
+            self.bar = None;
+            self.dirty = true;
+        }
+    }
+
+    /// Where the list of results is, and the mark on the chosen one.
+    fn marks(&mut self) -> (&mut Spring, &mut Spring) {
+        match &mut self.bar {
+            Some(b) => (&mut b.scroll, &mut b.pick),
+            None => (&mut self.scroll, &mut self.pick),
+        }
     }
 
     /// Looks for what is typed, and for the files and pictures that go with it. Not `typed`: only
@@ -2070,7 +2182,7 @@ impl App {
         let t = now();
         if typed {
             self.st.search.since = t;
-            self.scroll.target = 0.0;
+            self.marks().0.target = 0.0;
             let want = self.st.search.wants_files().map(String::from);
             match want {
                 None => {
@@ -2086,15 +2198,15 @@ impl App {
         }
         self.st.search.look(&self.cfg.used, typed, t);
         self.pictures();
-        self.pick.target = self.st.search.at as f32;
+        self.marks().1.target = self.st.search.at as f32;
         self.wake_up();
     }
 
     /// Asks for the pictures of the results in view.
     fn pictures(&mut self) {
+        let top = (self.marks().0.target / pages::HIT_H) as usize;
         let s = &mut self.st.search;
         let mut others = vec![];
-        let top = (self.scroll.target / pages::HIT_H) as usize;
         for h in s.hits.iter().skip(top).take(pages::IN_VIEW + 1) {
             match h {
                 search::Hit::App(a) => if let Some(t) = &self.apps {
@@ -2114,19 +2226,27 @@ impl App {
 
     fn key(&mut self, k: VIRTUAL_KEY, ctrl: bool) {
         let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+        if k == VK_ESCAPE {
+            return self.leave_search();
+        }
+        if let Some(b) = &mut self.bar {
+            // Nothing shows below the field yet, so nothing can be chosen or opened either.
+            if b.folded(&self.st) && (matches!(k, VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_RETURN | VK_TAB) || ctrl && k == VK_C) {
+                b.unfolded = true;
+                if k != VK_TAB {
+                    return self.look(false);
+                }
+            }
+        }
         let s = &mut self.st.search;
         let mut typed = true;
         match k {
-            VK_ESCAPE => self.st.expanded = false,
             VK_BACK => s.back(ctrl),
             VK_DELETE => s.delete(ctrl),
             VK_V if ctrl => shell::paste(self.hwnd).unwrap_or_default().chars().for_each(|c| { s.add(c); }),
             VK_TAB => s.turn(if shift { -1 } else { 1 }),
             VK_RIGHT if !ctrl && s.complete() => {}
             _ => typed = false,
-        }
-        if k == VK_ESCAPE {
-            return self.wake_up();
         }
         if typed {
             return self.look(true);
@@ -2153,9 +2273,11 @@ impl App {
                     VK_PRIOR => -page.min(at),
                     _ => page.min((last - at).max(0)),
                 });
-                self.pick.target = s.at as f32;
-                let (y, seen) = (s.at as f32 * pages::HIT_H, pages::found_height(&self.st).1);
-                self.scroll.target = self.scroll.target.clamp((y + pages::HIT_H - seen).max(0.0), y);
+                let at = s.at as f32;
+                let (y, seen) = (at * pages::HIT_H, pages::found_height(&self.st).1);
+                let (scroll, pick) = self.marks();
+                pick.target = at;
+                scroll.target = scroll.target.clamp((y + pages::HIT_H - seen).max(0.0), y);
                 self.look(false); // For the pictures of those that come into view.
             }
             VK_RETURN => return self.take(self.st.search.at, ctrl),
@@ -2175,7 +2297,7 @@ impl App {
         // The keyboard goes to what opens.
         let leave = |me: &mut Self| {
             me.typing = None;
-            me.st.expanded = false;
+            me.leave_search();
         };
         match h {
             search::Hit::App(a) => {
@@ -2213,26 +2335,29 @@ impl App {
                 orders::command(c, also);
             }
             search::Hit::Clip(id, _) => {
-                self.st.expanded = false;
+                self.leave_search();
                 self.act(Act::Clip(id));
             }
             search::Hit::Sum(_, s) => self.act(Act::Copy(s)),
             search::Hit::Timer(s) => {
                 (self.st.timer_len, self.st.timer_end) = (s, Some(t + s));
-                self.st.expanded = false;
+                self.leave_search();
             }
-            search::Hit::Do(d) if d.grave() && !self.st.search.agree(i, t) => self.pick.target = i as f32,
+            search::Hit::Do(d) if d.grave() && !self.st.search.agree(i, t) => self.marks().1.target = i as f32,
             search::Hit::Do(d) => match d {
                 Todo::Settings => {
                     leave(self);
                     self.open_settings();
                 }
                 Todo::Clipboard | Todo::Calendar | Todo::Weather | Todo::Shelf | Todo::Pc | Todo::Lyrics | Todo::Displays => {
+                    if self.bar.is_some() {
+                        self.leave_search();
+                    }
                     self.open(match d { Todo::Clipboard => Page::Clips, Todo::Calendar => Page::Calendar, Todo::Weather => Page::Weather, Todo::Shelf => Page::Shelf, Todo::Pc => Page::Pc, Todo::Displays => Page::Screens, _ => Page::Lyrics });
                     self.left_at = t + KEY_OPEN;
                 }
                 _ => {
-                    self.st.expanded = false;
+                    self.leave_search();
                     match d {
                         Todo::Quiet => self.hotkey(Hotkey::Quiet),
                         Todo::Mic => self.hotkey(Hotkey::Mic),
@@ -2313,6 +2438,14 @@ impl App {
     fn tick(&mut self) {
         let t = now();
         self.hush();
+        if let Some(b) = &mut self.bar {
+            b.touch(); // The caret blinks.
+            // Windows doesn't always let the bar have the keyboard, and then says nothing of a click elsewhere.
+            if b.is_open() && b.left(t) {
+                self.typing = None;
+                self.leave_search();
+            }
+        }
         let s = time_strings();
         if (&s.0, &s.1) != (&self.clock, &self.date) {
             (self.clock, self.date) = s;
@@ -2553,16 +2686,16 @@ impl App {
     /// Moves everything forward. Returns true while something is still moving.
     fn step(&mut self, dt: f32) -> bool {
         let t = now();
-        if let Some(before) = self.typing.filter(|_| !self.st.expanded || self.st.page != Page::Search) {
+        if let Some(before) = self.typing.filter(|_| !self.searching()) {
             self.typing = None;
             // Hands the keyboard back to whatever the user was working in.
-            if !before.is_invalid() && unsafe { GetForegroundWindow() } == self.hwnd {
+            if !before.is_invalid() && unsafe { GetForegroundWindow() } == self.typist() {
                 unsafe { let _ = SetForegroundWindow(before); }
                 self.foreground = before.0 as isize;
             }
         }
         let asks = self.st.screens.trial.is_some() && matches!(self.st.page, Page::Screens | Page::Screen);
-        let hold = asks || self.typing.is_some() || self.st.dragged || self.pointer.is_some() || self.press.is_some() || self.menu.is_some();
+        let hold = asks || self.typing.is_some() && self.bar.is_none() || self.st.dragged || self.pointer.is_some() || self.press.is_some() || self.menu.is_some();
         let opening = self.opening(t);
         if !self.full {
             self.st.tick(t, hold);
@@ -2787,7 +2920,7 @@ impl App {
         if mode == Mode::Expanded && self.st.page == Page::Pc {
             self.st.stats.ease(dt);
         }
-        moving |= self.animate && mode == Mode::Expanded && self.st.page == Page::Search && (self.st.search.moving(t) || self.st.search.slow(t));
+        moving |= self.animate && mode == Mode::Expanded && self.bar.is_none() && self.st.page == Page::Search && (self.st.search.moving(t) || self.st.search.slow(t));
         self.timers(mode, t);
         moving
     }
@@ -2839,7 +2972,7 @@ impl App {
     fn timers(&mut self, mode: Mode, t: f64) {
         unsafe {
             let visible = self.alpha.target > 0.0 && self.lit;
-            let fast = visible && (self.st.timer_end.is_some() || mode == Mode::Expanded);
+            let fast = visible && (self.st.timer_end.is_some() || mode == Mode::Expanded) || self.bar.is_some();
             let ms = if fast { 250 } else { 1000 };
             if ms != self.tick_ms {
                 self.tick_ms = ms;
@@ -3281,6 +3414,7 @@ impl App {
             Do::Music(w) => c.music = w,
             Do::Lyrics(s) => c.lyrics = s,
             Do::Engine(e) => c.engine = e,
+            Do::Spot(s) => c.search_in = s,
             Do::Fahrenheit(f) if f != fahrenheit => c.fahrenheit = Some(f),
             Do::Display(name) => c.display = name,
             Do::Device(id) => {
@@ -3932,8 +4066,9 @@ fn main_loop(app: &mut App, end: Option<f64>, fault: Option<f64>) -> Result<()> 
     app.pace.start(now());
     loop {
         let panel = |app: &App| app.panel.as_ref().is_some_and(|p| p.busy());
-    let offer = |app: &App| app.menu.as_ref().is_some_and(|m| m.0.busy());
-        if !moving && !app.dirty && !panel(app) && !offer(app) {
+        let offer = |app: &App| app.menu.as_ref().is_some_and(|m| m.0.busy());
+        let bar = |app: &App| app.bar.as_ref().is_some_and(|b| b.busy());
+        if !moving && !app.dirty && !panel(app) && !offer(app) && !bar(app) {
             watch::at(watch::ASLEEP);
             film.cut(app);
             if app.bars_on {
@@ -3993,8 +4128,8 @@ fn main_loop(app: &mut App, end: Option<f64>, fault: Option<f64>) -> Result<()> 
             film.tell(app, true);
             return Ok(());
         }
-        let (island, settings, menu) = (moving || app.dirty, panel(app), offer(app));
-        if !island && !settings && !menu {
+        let (island, settings, menu, search) = (moving || app.dirty, panel(app), offer(app), bar(app));
+        if !island && !settings && !menu && !search {
             continue;
         }
         let t = now();
@@ -4017,6 +4152,9 @@ fn main_loop(app: &mut App, end: Option<f64>, fault: Option<f64>) -> Result<()> 
         if menu {
             app.draw_menu(dt);
         }
+        if search {
+            app.draw_bar(dt);
+        }
         if settings {
             watch::at(watch::SETTINGS);
             let from = now();
@@ -4032,6 +4170,7 @@ fn next_event() -> Option<Ev> {
         Ev::Move(..) => 1,
         Ev::Panel(settings::Ev::Move(..)) => 2,
         Ev::Offer(_, menu::Ev::Move(..)) => 3,
+        Ev::Bar(_, bar::Ev::Move(..)) => 4,
         _ => 0,
     };
     EVENTS.with(|q| {
@@ -4725,6 +4864,17 @@ fn snapshot(dir: &str) -> Result<()> {
             app.st.search.settle();
             app.st.search.sure = s == "restart";
             shot(&mut app, n);
+        }
+        // The bar in the middle of the screen: as it opens, folded, with suggestions and with results.
+        let bars = [("9493", "", false, Some(0.05)), ("9494", "", false, Some(0.11)), ("9495", "", false, None), ("9496", "", true, None), ("9497", "cal", false, None), ("9498", "restart", false, None)];
+        for (n, s, unfolded, t) in bars {
+            app.st.search.set(s);
+            app.look(true);
+            app.st.search.settle();
+            app.st.search.sure = s == "restart";
+            let look = Style { pal: app.palette(), feel: app.cfg.motion.feel(), animate: true };
+            let (px, all) = Bar::picture(&app.st, &app.cfg, &look, unfolded, t, now())?.pixels();
+            let _ = std::fs::write(format!("{dir}/{n}-bar-{}x{}.bgra", px.0, px.1), all);
         }
         app.cfg.used.clear();
         app.st.expanded = false;

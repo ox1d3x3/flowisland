@@ -57,11 +57,11 @@ def click(x, y):
     u.SetCursorPos(int(o.x + x * k), int(o.y + y * k)); time.sleep(0.2)
     u.mouse_event(2, 0, 0, 0, 0); u.mouse_event(4, 0, 0, 0, 0); time.sleep(0.8)
 click(90, TABS["Search and keys"])
-click(780, 404)  # The first one
+click(780, 458)  # The first one
 press(CTRL, ALT, ord("Q"))  # In use for something else until now.
 s = saved()["keys"]["map"]
 check(f"new keys are taken over: {s}", s.get("Island", {}).get("key") == ord("Q") and s["Island"]["alt"] and "Quiet" not in s)
-click(780, 404)
+click(780, 458)
 press(SHIFT, ord("A"))
 time.sleep(0.3)
 ImageGrab.grab((o.x, o.y, o.x + r.right, o.y + r.bottom)).save(f"{sys.argv[2]}/screen-keys-settings.png")

@@ -191,6 +191,15 @@ impl Only {
     pub const ALL: [(Only, &'static str); 7] = [(Only::All, "All"), (Only::Apps, "Apps"), (Only::Files, "Files"), (Only::Windows, "Windows"), (Only::Settings, "Settings"), (Only::Clips, "Clipboard"), (Only::Web, "Web")];
 }
 
+/// Where the search opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Spot {
+    /// A bar of its own in the middle of the screen.
+    #[default]
+    Middle,
+    Island,
+}
+
 /// Where a search on the web goes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Engine {
@@ -292,6 +301,11 @@ impl Search {
     pub fn set(&mut self, s: &str) {
         self.text = s.chars().filter(|c| !c.is_control()).take(LONGEST).collect();
         (self.caret, self.marked) = (self.len(), false);
+    }
+
+    /// Nothing is typed, and no kind of result is chosen.
+    pub fn idle(&self) -> bool {
+        self.text.is_empty() && self.only == Only::All
     }
 
     /// Starts afresh.
