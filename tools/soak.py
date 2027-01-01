@@ -33,7 +33,7 @@ def until(f, s=3):
 away()
 p = subprocess.Popen([sys.argv[1]])
 here = wintypes.HANDLE(int(p._handle))
-time.sleep(12)
+begun = time.time(); time.sleep(12)
 def holds():
     m = Memory(); m.cb = ctypes.sizeof(m); ps.GetProcessMemoryInfo(here, ctypes.byref(m), m.cb)
     n = wintypes.DWORD(); k.GetProcessHandleCount(here, ctypes.byref(n))
@@ -59,7 +59,8 @@ def round_():
     until(lambda: not find("FlowIslandSettings")); time.sleep(0.2)
 
 for _ in range(6): round_()  # What is kept for later is there after a few.
-time.sleep(4); first = holds()
+# Windows' index of files takes about 110 handles once, some two minutes after it was first asked, and then no more.
+time.sleep(max(4, begun + 210 - time.time())); first = holds()
 print("     after 6 rounds:", show(first), flush=True)
 for _ in range(rounds): round_()
 time.sleep(4); last = holds()
