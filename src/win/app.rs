@@ -2670,7 +2670,7 @@ pub fn run() -> Result<()> {
         let started = install::program().is_some_and(|p| std::process::Command::new(p).arg(shell::AGAIN).spawn().is_ok());
         if !started {
             shell::log("install: the installed program does not start");
-            update::restart(false);
+            update::restart(false, settings);
         }
     } else if let (true, Some(UpdateNews::Ready(v))) = (app.leave != Leave::Nothing, app.update.clone()) {
         unsafe {

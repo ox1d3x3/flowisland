@@ -18,7 +18,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 [![MIT licence](https://img.shields.io/badge/license-MIT-2ea043?style=flat-square)](LICENSE)
 ![Windows 11](https://img.shields.io/badge/Windows%2011-0078D6?style=flat-square)
 ![Built with Rust](https://img.shields.io/badge/built%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white)
-![No installer](https://img.shields.io/badge/no%20installer-2%20MB-555?style=flat-square)
+![Size](https://img.shields.io/badge/one%20file-3%20MB-555?style=flat-square)
 
 ### [Download for Windows 11](https://github.com/ox1d3x3/flowisland/releases/latest/download/FlowIsland-app.zip)
 
@@ -67,18 +67,19 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 
 ## Install
 
-**Needs:** Windows 11. No installer and no administrator rights.
+**Needs:** Windows 11. No administrator rights.
 
-1. Download [`FlowIsland-app.zip`](https://github.com/ox1d3x3/flowisland/releases/latest/download/FlowIsland-app.zip) and unzip it to a folder you can write to, such as one in Documents.
+1. Download [`FlowIsland-app.zip`](https://github.com/ox1d3x3/flowisland/releases/latest/download/FlowIsland-app.zip) and unzip it.
 2. Open `FlowIsland.exe`. It is not code-signed, so Windows may show **Windows protected your PC**. Choose **More info**, then **Run anyway**.
-3. Allow access to notifications if Windows asks.
-4. Press **Set it up** when the island offers it. This turns on **Do not disturb** in Windows, which stops its own pop-ups. Notifications still arrive in the island and in Notification Center. Apps on Windows' priority list may still pop up.
+3. Press **Install**. FlowIsland copies itself to `%LOCALAPPDATA%\Programs\FlowIsland`, appears in Start and in Windows' list of apps, and starts with Windows. You can then delete the download. With **Not now** it runs from where it is, and **Settings › Updates** can install it later.
+4. Allow access to notifications if Windows asks.
+5. Press **Set it up** when the island offers it. This turns on **Do not disturb** in Windows, which stops its own pop-ups. Notifications still arrive in the island and in Notification Center. Apps on Windows' priority list may still pop up.
 
 | To | Do this |
 |---|---|
 | **Update** | FlowIsland does this itself, see [Updates](#updates). To do it by hand, quit, replace the file and open it again. Your settings are kept. |
 | **Start with Windows** | Right-click the island › **Settings** › **Behaviour**. |
-| **Remove** | Turn off **Start with Windows**, quit, then delete the program and `%LOCALAPPDATA%\FlowIsland`. |
+| **Remove** | Windows **Settings** › **Apps** › **Installed apps** › FlowIsland › **Uninstall**. It asks whether to keep your settings. If you never installed it, turn off **Start with Windows**, quit, then delete the program and `%LOCALAPPDATA%\FlowIsland`. |
 
 ## Features
 

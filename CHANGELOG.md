@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.17.0
+
+### Added
+- **FlowIsland can install itself.** One press gives it a place of its own, an entry in Start, one in Windows' list of apps, and lets it start with Windows. It asks once at the start, and **Settings › Updates** has the button too. No administrator is needed.
+- **A clean way to remove it**, from Windows' list of apps or its own settings. It gives Windows its pop-ups back, and asks whether to keep your settings.
+- `--install` and `--uninstall --quiet` for scripts.
+- The report says how FlowIsland is installed, and whether it runs as administrator, which stops files from being dropped on it.
+
+### Fixed
+- Task Manager and the file's properties show the right version.
+
 ## 1.16.0
 
 ### Added
