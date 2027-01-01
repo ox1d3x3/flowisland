@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.21.0
+
+### Added
+- **The island comes in with an animation.** A drop falls from the top of the screen, stretches, and becomes the greeting.
+
+### Changed
+- **The greeting comes right after the start**, and says more: your name, the weather, rain on its way, the emptiest battery, and notifications that wait. If the network isn't there yet, the weather follows as soon as it is.
+- **Sooner there after you sign in.** Windows holds the programs in its startup list back for a while. FlowIsland now also sets up a job in Task Scheduler, for your account only and without administrator rights, that starts it at once. **Start with Windows** and Task Manager still switch it off.
+
+### Fixed
+- Sound, music and notifications were looked for again only after 10 to 30 seconds when Windows wasn't ready yet.
+- Should something go wrong in the first minute, FlowIsland starts once more instead of staying away.
+
 ## 1.20.0
 
 ### Added

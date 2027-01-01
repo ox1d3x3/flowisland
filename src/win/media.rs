@@ -30,6 +30,7 @@ pub fn start(ui: Ui) -> Sender<Cmd> {
         }
         // Right after signing in Windows may not be ready yet.
         let mut told = false;
+        let mut pause = 1;
         let manager = loop {
             match wait(Manager::RequestAsync()) {
                 Ok(m) => break m,
@@ -37,7 +38,8 @@ pub fn start(ui: Ui) -> Sender<Cmd> {
                     if !std::mem::replace(&mut told, true) {
                         super::log(&format!("media controls unavailable: {e}"));
                     }
-                    std::thread::sleep(Duration::from_secs(10));
+                    std::thread::sleep(Duration::from_secs(pause));
+                    pause = (pause * 2).min(10);
                 }
             }
         };

@@ -33,7 +33,7 @@ def dots():
 tell("LastUsedTimeStart", False), tell("LastUsedTimeStop", True)
 data = pathlib.Path(os.environ["LOCALAPPDATA"], "FlowIsland")
 data.mkdir(exist_ok=True)
-(data / "settings.json").write_text('{"welcomed": true}')
+(data / "settings.json").write_text('{"welcomed": true, "greet": false}')
 p = subprocess.Popen([exe, "--seconds", "16"])
 time.sleep(5)
 before = dots()[1]

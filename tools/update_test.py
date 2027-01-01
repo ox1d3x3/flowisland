@@ -62,7 +62,7 @@ def attempt(name, exe, expect, want, checksum=None):
     app = folder / "FlowIsland.exe"
     shutil.copy(old, app)
     data.mkdir(parents=True, exist_ok=True)
-    (data / "settings.json").write_text('{"welcomed": true}')
+    (data / "settings.json").write_text('{"welcomed": true, "greet": false}')
     log = data / "log.txt"
     log.unlink(missing_ok=True)
     # The first copy ends by itself in time, also if nothing happens.
@@ -105,7 +105,7 @@ def from_settings():
     folder.mkdir()
     app = folder / "FlowIsland.exe"
     shutil.copy(old, app)
-    (data / "settings.json").write_text('{"welcomed": true, "weather": false}')
+    (data / "settings.json").write_text('{"welcomed": true, "weather": false, "greet": false}')
     log = data / "log.txt"
     log.unlink(missing_ok=True)
     said = lambda s: log.exists() and s in log.read_text(errors="replace")
@@ -169,7 +169,7 @@ def from_program_files():
             sys.exit("it could not be installed: " + log.read_text(errors="replace"))
         server_at = f"http://127.0.0.1:{server.server_port}/"
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key, 0, winreg.KEY_SET_VALUE) as k: winreg.SetValueEx(k, "UpdateFrom", 0, winreg.REG_SZ, server_at)
-        (data / "settings.json").write_text('{"welcomed": true, "weather": false}')
+        (data / "settings.json").write_text('{"welcomed": true, "weather": false, "greet": false}')
         log.unlink(missing_ok=True)
         subprocess.run(["runas", "/trustlevel:0x20000", f'"{exe}" --seconds 90 --update-from {server_at}'], check=True)
         text = ""

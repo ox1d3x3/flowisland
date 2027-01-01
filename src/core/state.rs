@@ -115,6 +115,8 @@ pub enum Mode {
     Volume,
     /// A greeting or a bit of news, while nothing else goes on.
     Brief,
+    /// The island comes in, right after the start.
+    Opening,
     Welcome,
     Expanded,
 }
@@ -148,6 +150,8 @@ pub struct Group {
 
 const MAX_NOTICES: usize = 100;
 /// The volume card closes this long after the pointer leaves.
+/// How long the island takes to come in.
+pub const OPENING: f64 = 1.5;
 const VOLUME_LINGER: f64 = 0.8;
 const MAX_QUEUE: usize = 6;
 /// A paused player stops counting as a live activity after this many seconds.
@@ -188,6 +192,8 @@ pub struct Island {
     /// Why there is no weather, for its page.
     pub no_weather: Option<&'static str>,
     pub brief: Option<Brief>,
+    /// Since when it comes in. Later than now while the desktop isn't there yet.
+    pub opening: Option<f64>,
     volume_until: Option<f64>,
     peek: Option<(u32, f64)>,
     queue: VecDeque<u32>,
@@ -316,6 +322,9 @@ impl Island {
                 self.volume_until = None;
             }
         }
+        if self.opening.is_some_and(|t| now >= t + OPENING) || self.expanded {
+            self.opening = None;
+        }
         // Anything else that wants the island ends it, and it doesn't come back.
         if self.brief.as_mut().is_some_and(|b| !b.step(now)) || self.mode(now) != Mode::Brief {
             self.brief = None;
@@ -330,7 +339,7 @@ impl Island {
         if self.expanded {
             self.queue.clear();
         }
-        while self.peek.is_none() && !self.expanded && !self.welcome {
+        while self.peek.is_none() && !self.expanded && !self.welcome && self.opening.is_none() {
             let Some(id) = self.queue.pop_front() else { break };
             if let Some(n) = self.notice(id) {
                 let mut t = n.kind.show_for();
@@ -345,7 +354,7 @@ impl Island {
     /// When `tick` next needs to run, if ever.
     pub fn next_deadline(&self, now: f64) -> Option<f64> {
         let pause = self.paused_at.map(|p| p + PAUSED_LINGER).filter(|t| *t > now);
-        [self.peek.map(|p| p.1), self.volume_until, self.hud.as_ref().map(|h| h.1), self.brief.as_ref().map(|b| b.until()), self.timer_end, pause, self.progress.deadline(now)]
+        [self.peek.map(|p| p.1), self.volume_until, self.hud.as_ref().map(|h| h.1), self.brief.as_ref().map(|b| b.until()), self.opening.map(|t| t + OPENING).filter(|t| t.is_finite()), self.timer_end, pause, self.progress.deadline(now)]
             .into_iter()
             .flatten()
             .min_by(f64::total_cmp)
@@ -354,6 +363,8 @@ impl Island {
     pub fn mode(&self, now: f64) -> Mode {
         if self.expanded {
             Mode::Expanded
+        } else if self.opening.is_some() {
+            Mode::Opening
         } else if self.welcome {
             Mode::Welcome
         } else if self.volume_until.is_some() {

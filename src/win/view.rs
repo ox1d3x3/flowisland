@@ -192,13 +192,19 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
         }
         Mode::Brief => {
             let w = st.brief.as_ref().map_or(0.0, |b| g.text_width(&b.line().title, Font::Lead).max(g.text_width(&b.line().about, Font::Small)));
-            ((w + 62.0 + 26.0).clamp(210.0, 460.0), 58.0)
+            ((w + 62.0 + 26.0).clamp(210.0, WIDEST), 58.0)
         }
         Mode::Volume => {
             let n = st.audio.few_outputs(MAX_OUTPUTS).len();
             (CARD_W, 66.0 + if n > 1 { n as f32 * 34.0 + 6.0 } else { 0.0 })
         }
         Mode::Welcome => (WIDE, 158.0),
+        // A drop, that becomes our own sign, and then makes room for what comes next.
+        Mode::Opening => match now - st.opening.unwrap_or(now) {
+            t if t < 0.34 => return (24.0, 24.0),
+            t if t < 1.0 => return (96.0, 36.0),
+            _ => return (168.0, 40.0),
+        },
         Mode::Expanded if st.page == Page::Sound => (WIDE, 52.0 + sound_height(st, cfg).1 + 14.0),
         Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices | Page::Battery | Page::Pc | Page::Shelf) => (WIDE, 50.0 + pages::height(st) + 14.0),
         Mode::Expanded if st.page == Page::Headset => (WIDE, 52.0 + headset_height(st).1 + 14.0),
@@ -627,6 +633,10 @@ pub fn draw(g: &mut Gfx, v: &View) -> Result<Vec<Hit>> {
         let x = r.x + r.w * (1.25 * p * p * (3.0 - 2.0 * p) - 0.12);
         g.glow(&shape, (x, r.y + r.h), 90.0, 46.0, v.pal.accent, 0.55 * soft * (p * std::f32::consts::PI).sin())?;
     }
+    if v.mode == Mode::Opening {
+        let d = drop_at(v, 0.0);
+        g.glow(&shape, (d.0, d.1), 46.0, 34.0, v.pal.accent, 0.55 * soft)?;
+    }
     if let Some(p) = v.pointer {
         g.glow(&shape, p, 110.0, 90.0, v.pal.accent, 0.20 * v.light * soft)?;
     }
@@ -654,6 +664,7 @@ pub fn draw(g: &mut Gfx, v: &View) -> Result<Vec<Hit>> {
             Mode::Brief => brief(g, v, &mut hits),
             Mode::Peek(id) => peek(g, v, id, &mut hits),
             Mode::Volume => volume(g, v, &mut hits),
+            Mode::Opening => opening(g, v),
             Mode::Welcome => welcome(g, v, &mut hits),
             Mode::Expanded => expanded(g, v, &mut hits),
         }
@@ -998,10 +1009,38 @@ fn hud(g: &mut Gfx, v: &View) {
 }
 
 /// 0 to 1 within `long` seconds from `from` on, a little past its end and back.
+/// Where the light is that runs through the island as it comes in, `ago` seconds before now.
+fn drop_at(v: &View, ago: f32) -> (f32, f32) {
+    let t = (v.now - v.st.opening.unwrap_or(v.now)) as f32 - ago;
+    let ease = |from: f32, long: f32| {
+        let k = ((t - from) / long).clamp(0.0, 1.0);
+        k * k * (3.0 - 2.0 * k)
+    };
+    // From the middle to the right, as in our sign, and then to where the greeting has its own.
+    let at = 0.5 + 0.5 * ease(0.30, 0.42) - ease(0.86, 0.50);
+    let (r, half) = (v.r, v.r.h / 2.0);
+    (r.x + half + (r.w - r.h).max(0.0) * at, r.y + half)
+}
+
+fn opening(g: &mut Gfx, v: &View) {
+    g.fade = 1.0;
+    g.shift(0.0, 0.0);
+    let size = v.r.h * 0.21;
+    for i in (0..9).rev() {
+        let (x, y) = drop_at(v, i as f32 * 0.014);
+        let k = 1.0 - i as f32 / 9.0;
+        let c = v.pal.second.mix(v.pal.accent, k);
+        g.dot(x, y, size * (0.45 + 0.55 * k), c, if i == 0 { 1.0 } else { 0.34 * k * k });
+    }
+}
+
 fn pop(t: f32, from: f32, long: f32) -> f32 {
     let x = ((t - from) / long).clamp(0.0, 1.0) - 1.0;
     1.0 + 2.4 * x * x * x + 1.4 * x * x
 }
+
+/// The widest a greeting gets.
+const WIDEST: f32 = 460.0;
 
 /// A greeting or a bit of news: its words rise one after the other beside a living sign.
 fn brief(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
@@ -1011,7 +1050,8 @@ fn brief(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     sign(g, v, l, r.x + 32.0, r.y + r.h / 2.0, t);
     let x = r.x + 62.0;
     let words = Rect::new(x, r.y + 10.0, r.w - 62.0 - 14.0, 21.0);
-    if t > 1.2 || g.text_width(&l.title, Font::Lead) > words.w {
+    // The island may still be growing around it.
+    if t > 1.2 || g.text_width(&l.title, Font::Lead) > WIDEST - 76.0 {
         g.text(&l.title, Font::Lead, words, v.pal.fg, 1.0, Align::Left);
     } else {
         let mut end = 0;

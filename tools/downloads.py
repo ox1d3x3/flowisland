@@ -19,7 +19,7 @@ folder.mkdir(exist_ok=True)
 data = pathlib.Path(os.environ["LOCALAPPDATA"], "FlowIsland")
 data.mkdir(exist_ok=True)
 # The last picture comes about when an unused island would dim.
-(data / "settings.json").write_text('{"welcomed": true, "weather": false, "idle": "Bright"}')
+(data / "settings.json").write_text('{"welcomed": true, "weather": false, "idle": "Bright", "greet": false}')
 
 
 def look(name=None):

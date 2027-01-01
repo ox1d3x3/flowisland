@@ -20,7 +20,7 @@ w = u.GetSystemMetrics(0)
 data = pathlib.Path(os.environ["LOCALAPPDATA"], "FlowIsland")
 data.mkdir(exist_ok=True)
 settings = data / "settings.json"
-settings.write_text('{"welcomed": true, "weather": false}')
+settings.write_text('{"welcomed": true, "weather": false, "greet": false}')
 tmp = pathlib.Path(tempfile.mkdtemp())
 file, got = tmp / "Shelf test.txt", tmp / "got.txt"
 file.write_text("hello")

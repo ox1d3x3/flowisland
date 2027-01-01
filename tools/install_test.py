@@ -47,7 +47,7 @@ def start(folder):
     # Anyone may put a file beside a download. Windows' own must be used, or this would not start.
     (folder / "dwrite.dll").write_bytes(b"not a library")
     data.mkdir(exist_ok=True)
-    (data / "settings.json").write_text(json.dumps({"welcomed": True, "weather": False}))
+    (data / "settings.json").write_text(json.dumps({"welcomed": True, "weather": False, "greet": False}))
     p = subprocess.Popen([folder / "FlowIsland.exe", "--settings", "--seconds", "60"])
     check(f"it runs from {folder}", wait(lambda: window("FlowIslandSettings")))
     time.sleep(2)

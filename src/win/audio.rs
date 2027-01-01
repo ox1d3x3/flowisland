@@ -205,6 +205,7 @@ pub fn start(ui: Ui) -> (Sender<Cmd>, Peak) {
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let mut told = false;
+        let mut pause = 1;
         let en: IMMDeviceEnumerator = loop {
             match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
                 Ok(e) => break e,
@@ -212,7 +213,8 @@ pub fn start(ui: Ui) -> (Sender<Cmd>, Peak) {
                     if !std::mem::replace(&mut told, true) {
                         super::log(&format!("sound controls unavailable: {e}"));
                     }
-                    std::thread::sleep(Duration::from_secs(10));
+                    std::thread::sleep(Duration::from_secs(pause));
+                    pause = (pause * 2).min(10);
                 }
             }
         };

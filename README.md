@@ -71,7 +71,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 
 1. Download [`FlowIsland-app.zip`](https://github.com/ox1d3x3/flowisland/releases/latest/download/FlowIsland-app.zip) and unzip it.
 2. Open `FlowIsland.exe`. It is not code-signed, so Windows may show **Windows protected your PC**. Choose **More info**, then **Run anyway**.
-3. To keep it, press **Install permanently** under **Settings › General**. It then appears in Start and in Windows' list of apps, and starts with Windows.
+3. To keep it, press **Install permanently** under **Settings › General**. It then appears in Start and in Windows' list of apps, and starts with Windows. **Start with Windows**, on the same page, also works without installing. It adds FlowIsland to Windows' startup list and sets up a job in Task Scheduler for your account, as Windows starts its list late.
    - Opened from Downloads, Desktop, Documents, Pictures or a zip file, it goes to `C:\Program Files\FlowIsland`. Windows asks for your permission once. You can then delete the download.
    - In any other folder it asks whether to stay there, which needs no permission, or to go to Program Files.
 4. Allow access to notifications if Windows asks.
@@ -87,7 +87,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 
 ### On the closed island
 - Time, date, weather and batteries, in that order. Choose which to show; the island grows and shrinks to fit.
-- **Greeting and news.** A minute after it starts, the island greets you by name with a short look at the weather. Later it shows one new thing now and then, such as rain on its way or a low battery. Never over music, downloads, full screen or quiet hours. Choose how often, or switch it off, under **Settings › Island**.
+- **Greeting and news.** The island comes in when you sign in and greets you by name, with the weather, rain on its way, the emptiest battery and waiting notifications. Later it shows one new thing now and then, such as rain on its way or a low battery. Never over music, downloads, full screen or quiet hours. Choose how often, or switch it off, under **Settings › Island**.
 - **Open on hover.** Rest the pointer on the island for a moment and it opens. Switch it off if you prefer to click.
 - From the open island, choose the date for a calendar with week numbers, the weather for the next hours and days, or a battery for every device with its level.
 

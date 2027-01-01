@@ -35,7 +35,10 @@ pub const AGAIN: &str = "--again";
 pub fn crashed(what: &str) {
     log(&format!("crash: {what}"));
     super::keep::finish(); // The last lines of the detailed log matter most.
-    if super::now() > 60.0 {
+    // Once more at the start, without the way the island comes in. Not after an update: the version
+    // before looks on, and comes back if this one doesn't stay.
+    let second = std::env::args().any(|a| a == AGAIN || a == "--updated");
+    if super::now() > 60.0 || !second {
         if let Ok(p) = std::env::current_exe() {
             let _ = std::process::Command::new(p).arg(AGAIN).spawn();
         }
@@ -135,6 +138,41 @@ pub fn paste(hwnd: HWND) -> Option<String> {
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const NAME: PCWSTR = w!("FlowIsland");
 
+/// Given by our job at sign-in.
+pub const SIGN_IN: &str = "--sign-in";
+
+/// Whether the user's desktop and taskbar are there.
+pub fn desktop() -> bool {
+    unsafe { !GetShellWindow().is_invalid() && FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|h| IsWindowVisible(h).as_bool()) }
+}
+
+/// How many seconds ago the desktop's program started.
+pub fn desktop_age() -> Option<f64> {
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let mut id = 0;
+        GetWindowThreadProcessId(GetShellWindow(), Some(&mut id));
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).ok()?;
+        let s = age(p);
+        let _ = CloseHandle(p);
+        s
+    }
+}
+
+/// How many seconds ago Windows began to load this program.
+pub fn own_age() -> f64 {
+    age(unsafe { windows::Win32::System::Threading::GetCurrentProcess() }).unwrap_or(0.0)
+}
+
+fn age(p: HANDLE) -> Option<f64> {
+    let [mut from, mut a, mut b, mut c] = [FILETIME::default(); 4];
+    let n = |f: FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64 / 1e7;
+    unsafe {
+        windows::Win32::System::Threading::GetProcessTimes(p, &mut from, &mut a, &mut b, &mut c).ok()?;
+        Some(n(windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime()) - n(from))
+    }
+}
+
 /// Where Windows notes which programs were switched off in Task Manager or its settings.
 const ALLOWED: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
 
@@ -181,6 +219,13 @@ fn always_admin(me: &std::path::Path) -> bool {
 /// Windows keeps starting the path where the program was when this was switched on. After a move
 /// to another folder there is nothing there any more, and Windows doesn't say so.
 pub fn mend_startup() {
+    mend_entry();
+    std::thread::spawn(|| if let (Startup::On, Ok(me)) = (startup(), std::env::current_exe()) {
+        early(&me);
+    });
+}
+
+fn mend_entry() {
     let Some(t) = startup_target() else { return };
     let there = std::path::Path::new(&t).exists();
     if there && (super::install::program().is_some() || super::install::may_stay().is_none()) {
@@ -188,7 +233,7 @@ pub fn mend_startup() {
     }
     let Some(p) = super::install::program().or_else(|| std::env::current_exe().ok()) else { return };
     if !super::install::same(std::path::Path::new(&t), &p) {
-        start_with_windows(&p);
+        enter(&p);
         log(&format!("start with Windows: it pointed to {}, and now to this one", if there { "another copy" } else { "a file that is gone" }));
     }
 }
@@ -243,6 +288,7 @@ pub fn set_startup(on: bool) {
     unsafe {
         if !on {
             let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME);
+            super::tasks::sign_in_gone();
         } else if let Ok(p) = std::env::current_exe() {
             // Asked for here, so a no in Task Manager is out of date.
             let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, ALLOWED, NAME);
@@ -252,6 +298,20 @@ pub fn set_startup(on: bool) {
 }
 
 pub fn start_with_windows(p: &std::path::Path) {
+    enter(p);
+    early(p);
+}
+
+/// Windows holds back the programs in its list for a while after signing in. A job of our own
+/// starts at once. The entry in the list stays: it is what Task Manager shows and can switch off,
+/// it counts for the job as well, and it is there should the job not work.
+fn early(p: &std::path::Path) {
+    if let Err(e) = super::tasks::at_sign_in(p) {
+        log(&format!("start with Windows: only through Windows' own list: {e}"));
+    }
+}
+
+fn enter(p: &std::path::Path) {
     let u: Vec<u16> = format!("\"{}\"", p.display()).encode_utf16().chain([0]).collect();
     unsafe {
         let _ = RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ.0, Some(u.as_ptr() as _), (u.len() * 2) as u32);

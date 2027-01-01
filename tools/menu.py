@@ -11,8 +11,8 @@ u.SendMessageW.restype = ctypes.c_void_p
 data = pathlib.Path(os.environ["LOCALAPPDATA"], "FlowIsland")
 data.mkdir(exist_ok=True)
 (data / "settings.json").write_text(json.dumps({"welcomed": True, "weather": False, "idle": "Bright"}))
-p = subprocess.Popen([sys.argv[1], "--seconds", "50"])
-time.sleep(4)
+p = subprocess.Popen([sys.argv[1], "--seconds", "55"])
+time.sleep(9)  # Until after the greeting.
 w, h = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
 bad = []
 def tell(name, im):

@@ -28,13 +28,15 @@ pub fn start(ui: Ui) -> Sender<Cmd> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
+        let mut pause = 1;
         let listener = loop {
             match UserNotificationListener::Current() {
                 Ok(l) => break l,
                 Err(e) => {
                     super::shell::log(&format!("notification listener unavailable: {e}"));
                     ui.send(Msg::Access(false));
-                    std::thread::sleep(Duration::from_secs(30));
+                    std::thread::sleep(Duration::from_secs(pause));
+                    pause = (pause * 2).min(30);
                 }
             }
         };

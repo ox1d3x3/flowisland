@@ -1,4 +1,4 @@
-//! Two jobs in Windows' Task Scheduler, for the copy in Program Files. That folder is closed to
+//! A job in Windows' Task Scheduler that starts the island at sign-in, and two for the copy in Program Files. That folder is closed to
 //! ordinary programs, as it should be, so new versions are put there by Windows' own account.
 //!
 //! Anyone who uses this PC may start the jobs, but can't tell them anything: the command is fixed,
@@ -14,6 +14,50 @@ use windows::Win32::System::Variant::VARIANT;
 pub const UPDATE: Job = Job { name: "FlowIsland update", word: "--task-update", about: "Keeps FlowIsland up to date. Runs only when FlowIsland asks for it." };
 /// Goes back to the version before. Run by that version, as the new one doesn't start.
 pub const UNDO: Job = Job { name: "FlowIsland undo", word: "--task-undo", about: "Brings back the FlowIsland before, should a new version not start." };
+
+/// The job that starts the island when this user signs in. Everyone has their own.
+fn sign_in() -> (String, String) {
+    use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameSamCompatible};
+    let mut b = [0u16; 256];
+    let mut n = b.len() as u32;
+    unsafe { GetUserNameExW(NameSamCompatible, Some(windows::core::PWSTR(b.as_mut_ptr())), &mut n) };
+    let who = String::from_utf16_lossy(&b[..(n as usize).min(b.len())]);
+    (format!("FlowIsland start ({})", who.rsplit('\\').next().unwrap_or("")), who)
+}
+
+/// Sets that job up, unless it is there and right. Needs no administrator: it is only for the
+/// user's own account, and with the user's own rights.
+pub fn at_sign_in(exe: &Path) -> Result<()> {
+    let (name, who) = sign_in();
+    let (exe, who) = (plain(&exe.to_string_lossy()), plain(&who));
+    let xml = format!(
+        r#"<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+<RegistrationInfo><Author>Ox1d3x3</Author><Description>Starts FlowIsland when you sign in. Switch it off in FlowIsland under Settings, General, or in Task Manager.</Description></RegistrationInfo>
+<Triggers><LogonTrigger><UserId>{who}</UserId></LogonTrigger></Triggers>
+<Principals><Principal id="a"><UserId>{who}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>5</Priority></Settings>
+<Actions Context="a"><Exec><Command>"{exe}"</Command><Arguments>{}</Arguments></Exec></Actions>
+</Task>"#,
+        super::shell::SIGN_IN
+    );
+    let no = VARIANT::default();
+    unsafe {
+        let root = root()?;
+        let has = root.GetTask(&BSTR::from(name.as_str())).and_then(|t| t.Xml()).map_or(String::new(), |x| String::from_utf16_lossy(&x));
+        if !has.contains(&format!("<Command>\"{exe}\"</Command>")) || !has.contains(super::shell::SIGN_IN) {
+            root.RegisterTask(&BSTR::from(name), &BSTR::from(xml), TASK_CREATE_OR_UPDATE.0, &no, &no, TASK_LOGON_INTERACTIVE_TOKEN, &no)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn sign_in_gone() {
+    let _ = root().and_then(|r| unsafe { r.DeleteTask(&BSTR::from(sign_in().0), 0) });
+}
+
+fn plain(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;")
+}
 
 pub struct Job {
     name: &'static str,
@@ -34,7 +78,7 @@ fn root() -> Result<ITaskFolder> {
 impl Job {
     /// Windows' own account runs it, administrators may change it, others only start it.
     pub fn add(&self, exe: &Path) -> Result<()> {
-        let exe = exe.to_string_lossy().replace('&', "&amp;").replace('<', "&lt;");
+        let exe = plain(&exe.to_string_lossy());
         let xml = format!(
             r#"<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
 <RegistrationInfo><Author>Ox1d3x3</Author><Description>{}</Description></RegistrationInfo>
