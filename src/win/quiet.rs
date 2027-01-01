@@ -32,6 +32,7 @@ pub fn start(ui: Ui) -> Sender<Cmd> {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let mut last = None;
         for c in rx {
+            let _w = super::watch::work("Do not disturb");
             let asked = matches!(c, Cmd::Use(_));
             if let Cmd::Use(p) = c {
                 super::log(&match choose(&p) {

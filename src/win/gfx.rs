@@ -87,6 +87,44 @@ fn v(x: f32, y: f32) -> Vector2 {
     Vector2 { x, y }
 }
 
+/// Reads the fonts from the disk, on a thread of its own. Right after signing in that takes
+/// long enough to be seen as a stop in the first words of the island.
+pub fn warm() {
+    std::thread::spawn(|| {
+        let from = std::time::Instant::now();
+        let r = unsafe { touch() };
+        super::trace::note(|| format!("fonts read in {} ms{}", from.elapsed().as_millis(), r.err().map_or(String::new(), |e| format!(": {e}"))));
+    });
+}
+
+unsafe fn touch() -> Result<()> {
+    let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+    let mut all = None;
+    dw.GetSystemFontCollection(&mut all, false)?;
+    let Some(all) = all else { return Ok(()) };
+    let text: Vec<u16> = (' '..='~').chain("°·…–’✓😀".chars()).collect::<String>().encode_utf16().collect();
+    let letters: Vec<u32> = (' ' as u32..='~' as u32).collect();
+    for (_, name, weight, size) in FONTS {
+        // Widths, and where signs come from that the font doesn't have.
+        let f = dw.CreateTextFormat(name, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!(""))?;
+        dw.CreateTextLayout(&text, &f, 4000.0, 100.0)?.GetMetrics(&mut DWRITE_TEXT_METRICS::default())?;
+        // And the outlines.
+        let (mut i, mut there) = (0, windows::core::BOOL(0));
+        all.FindFamilyName(name, &mut i, &mut there)?;
+        if !there.as_bool() {
+            continue;
+        }
+        let face = all.GetFontFamily(i)?.GetFirstMatchingFont(weight, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL)?.CreateFontFace()?;
+        let mut ids = vec![0u16; letters.len()];
+        face.GetGlyphIndices(letters.as_ptr(), letters.len() as u32, ids.as_mut_ptr())?;
+        let mut run = DWRITE_GLYPH_RUN { fontFace: ManuallyDrop::new(Some(face)), fontEmSize: size, glyphCount: ids.len() as u32, glyphIndices: ids.as_ptr(), ..Default::default() };
+        let done = dw.CreateGlyphRunAnalysis(&run, 1.5, None, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, DWRITE_MEASURING_MODE_NATURAL, 0.0, 0.0).and_then(|a| a.GetAlphaTextureBounds(DWRITE_TEXTURE_CLEARTYPE_3x1));
+        ManuallyDrop::drop(&mut run.fontFace);
+        done?;
+    }
+    Ok(())
+}
+
 /// Things worth keeping while they are drawn frame after frame. The flag says
 /// whether the current frame used them; the rest are dropped when it ends.
 type Kept<T> = RefCell<HashMap<u64, (T, bool)>>;

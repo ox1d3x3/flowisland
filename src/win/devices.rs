@@ -55,6 +55,7 @@ pub fn start(ui: Ui, enabled: bool) -> Sender<Cmd> {
         let mut dark = false;
         loop {
             if on {
+                let _w = super::watch::work("devices");
                 // Earbuds take a moment to answer, so show what is known first.
                 if !ui.send(Msg::Devices(w.look(std::mem::take(&mut changed)))) || (w.ask_buds() && !ui.send(Msg::Devices(w.look(false)))) {
                     return;

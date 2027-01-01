@@ -37,12 +37,14 @@ def opened():
     who, name = wintypes.HWND(u.GetOpenClipboardWindow()), ctypes.create_unicode_buffer(64)
     u.GetClassNameW(who, name, 64)
     sys.exit(f"the clipboard doesn't open, {name.value or 'nobody'} has it")
-def copy(*forms):
+def copy(*forms, held=0):
     opened(); u.EmptyClipboard()
     for f, b in forms:
         m = k.GlobalAlloc(2, len(b)); ctypes.memmove(k.GlobalLock(m), b, len(b)); k.GlobalUnlock(m)
         if not u.SetClipboardData(f, m): print("could not put", f)
-    u.CloseClipboard(); rest(0.8)
+    u.CloseClipboard()
+    if held: opened(); rest(held); u.CloseClipboard()  # Nobody else can look at it meanwhile.
+    rest(0.8 + held)
 def text():
     opened()
     m = u.GetClipboardData(13)
@@ -71,10 +73,10 @@ SHOW = (0x11, 0x12, ord("C"))
 u.SetCursorPos(300, h - 200)
 copy(plain("from before the start"))
 bare = look()
-p = subprocess.Popen([sys.argv[1], "--seconds", "34"])
+p = subprocess.Popen([sys.argv[1], "--seconds", "37"])
 rest(5)
 copy(plain("the first text"))
-copy(plain("a second one\nwith two lines"))
+copy(plain("a second one\nwith two lines"), held=1)
 copy(plain("a password"), (u.RegisterClipboardFormatW("ExcludeClipboardContentFromMonitorProcessing"), b"\0\0\0\0"))
 copy(plain("another password"), (u.RegisterClipboardFormatW("CanIncludeInClipboardHistory"), b"\0\0\0\0"))
 head = struct.pack("<IiiHHIIiiII", 40, 64, 32, 1, 32, 0, 64 * 32 * 4, 0, 0, 0, 0)

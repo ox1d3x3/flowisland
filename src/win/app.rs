@@ -39,7 +39,6 @@ use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT, SND_SYSTEM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
 use windows::Win32::System::Shutdown::LockWorkStation;
@@ -887,7 +886,7 @@ impl App {
                 let fresh = self.st.sync(list, &self.cfg, t);
                 let loud = fresh.iter().filter_map(|id| self.st.notice(*id)).any(|n| n.kind != Kind::Promo);
                 if loud && self.cfg.sound && !self.full {
-                    unsafe { let _ = PlaySoundW(w!("Notification.Default"), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT | SND_SYSTEM); }
+                    shell::chime();
                 }
                 if !fresh.is_empty() {
                     self.active_at = t;
@@ -1220,7 +1219,7 @@ impl App {
         self.st.show_hud(Hud::Meeting(e, stage), t);
         self.active_at = t;
         if self.cfg.sound && !self.full {
-            unsafe { let _ = PlaySoundW(w!("Notification.Default"), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT | SND_SYSTEM); }
+            shell::chime();
         }
         self.dirty = true;
     }
@@ -3364,6 +3363,7 @@ pub fn run() -> Result<()> {
             }
         }
     }
+    super::gfx::warm();
     let scale = display_for(&cfg.display).2 * cfg.scale_percent as f32 / 100.0;
     let mut g = Gfx::new(CANVAS_W, CANVAS_H, scale, !args.iter().any(|a| a == "--memory"))?;
     let mut hwnd = window(w!("FlowIslandWindow"), g.direct())?;

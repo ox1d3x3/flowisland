@@ -125,6 +125,12 @@ pub fn paste(hwnd: HWND) -> Option<String> {
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const NAME: PCWSTR = w!("FlowIsland");
 
+/// Windows' sound for a notification. The first one after signing in can take Windows a fifth of a second to find.
+pub fn chime() {
+    use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_NODEFAULT, SND_SYSTEM};
+    std::thread::spawn(|| unsafe { let _ = PlaySoundW(w!("Notification.Default"), None, SND_ALIAS | SND_NODEFAULT | SND_SYSTEM); });
+}
+
 /// Given by our job at sign-in.
 pub const SIGN_IN: &str = "--sign-in";
 
