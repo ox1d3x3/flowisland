@@ -1,6 +1,6 @@
 """The taskbar icon's menu goes away on a click elsewhere, and a page chosen there waits for the pointer:
 python menu.py FlowIsland.exe"""
-import ctypes, json, os, pathlib, subprocess, sys, time
+import base64, ctypes, io, json, os, pathlib, subprocess, sys, time
 from ctypes import wintypes
 from PIL import ImageChops, ImageGrab
 
@@ -15,12 +15,15 @@ p = subprocess.Popen([sys.argv[1], "--seconds", "45"])
 time.sleep(4)
 w, h = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
 bad = []
-shots = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else ".")
+def tell(name, im):
+    """A small picture in the log itself, where it can be looked at without downloading anything."""
+    b = io.BytesIO(); im.save(b, "JPEG", quality=50)
+    print(f"picture {name}: data:image/jpeg;base64,{base64.b64encode(b.getvalue()).decode()}", flush=True)
 def check(what, ok):
     print("ok  " if ok else "BAD ", what, flush=True)
     if not ok:
         bad.append(what)
-        for name, im in (("closed", closed), ("now", look()), ("screen", ImageGrab.grab())): im.save(shots / f"menu-{len(bad)}-{name}.png")
+        tell("closed", closed); tell("now", look()); tell("screen", ImageGrab.grab().convert("RGB").reduce(2))
 def menu():
     m = u.FindWindowW("#32768", None)
     return m if m and u.IsWindowVisible(wintypes.HWND(m)) else None
@@ -56,7 +59,7 @@ check("a click on the desktop closes it", not menu())
 first, closed = closed, look()
 if change := ImageChops.difference(first, closed).getbbox():
     print("     the closed picture changed since the start, at", change, flush=True)
-    for name, im in (("first", first), ("later", closed)): im.save(shots / f"menu-{name}.png")
+    tell("first", first); tell("later", closed)
 page("This PC"); begin = time.time(); time.sleep(0.5)
 u.SetCursorPos(300, h - 300)
 time.sleep(0.5)
@@ -73,4 +76,5 @@ t = until_closed(begin)
 check(f"and closes as always once that left: {t:.1f} s", t < 3)
 p.wait(60)
 (data / "settings.json").unlink()
+if bad: print((data / "log.txt").read_text(errors="replace")[-3000:])
 sys.exit(len(bad))
