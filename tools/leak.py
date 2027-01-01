@@ -33,17 +33,13 @@ def search(s):
     for c in s: press(ord(c)); time.sleep(0.15)
     time.sleep(0.4); press(0x1B); time.sleep(0.4)
 def show(what, a, b): print(f"{what}: {sum(a.values())} -> {sum(b.values())}", {x: b[x] - a[x] for x in b if b[x] != a[x]}, flush=True)
-for what, text, rounds, rest in (("only opened", "", 24, 0), ("nothing with pictures", "QXQX", 24, 0), ("files and pictures", "NO", 24, 0), ("index opened anew", "QXQX", 3, 66)):
-    (data / "settings.json").write_text(json.dumps({"welcomed": True, "weather": False, "greet": False, "sound": False, "pixel_shift": False, "detailed_log": True, "keys": {"on": True}}))
-    (data / "trace.txt").unlink(missing_ok=True)
-    u.SetCursorPos(300, h - 300)
-    p = subprocess.Popen([sys.argv[1]]); time.sleep(10)
-    begin = kinds(p.pid)
-    for _ in range(3): search(text)
-    time.sleep(rest or 3); a = kinds(p.pid); show(what + ", first 3", begin, a)
-    for _ in range(rounds): search(text); time.sleep(rest)
-    time.sleep(3); b = kinds(p.pid); show(f"{what}, {rounds} more", a, b)
-    if not rest:
-        time.sleep(66); show("   a minute later", b, kinds(p.pid))
-    subprocess.run(["taskkill", "/f", "/pid", str(p.pid)], capture_output=True)
-    print(*[l for l in (data / "trace.txt").read_text(errors="replace").splitlines() if " apps in" in l or "index" in l], sep="\n", flush=True)
+often = sys.argv[2] == "often"
+(data / "settings.json").write_text(json.dumps({"welcomed": True, "weather": False, "greet": False, "sound": False, "pixel_shift": False, "detailed_log": True, "keys": {"on": True}}))
+u.SetCursorPos(300, h - 300)
+p = subprocess.Popen([sys.argv[1]]); time.sleep(10); begin = time.time(); a = kinds(p.pid)
+for i in range(16 if often else 9):
+    if often:
+        for _ in range(12): search("QXQX")
+    else:
+        search("QXQX"); time.sleep(66)
+    b = kinds(p.pid); show(f"{time.time() - begin:.0f} s", a, b); a = b

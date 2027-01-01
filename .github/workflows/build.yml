@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   windows:
+    strategy: { matrix: { how: [often, anew] } }
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -14,4 +15,4 @@ jobs:
         run: |
           Set-Service WSearch -StartupType Manual; Start-Service WSearch
           (New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep 1
-          python tools/leak.py target/release/FlowIsland.exe
+          python tools/leak.py target/release/FlowIsland.exe ${{ matrix.how }}
