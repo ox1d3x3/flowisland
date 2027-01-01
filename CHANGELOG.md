@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.23.1
+
+### Fixed
+- **Half a minute without an island after starting it.** It waited for the taskbar to show before it came in. Where the taskbar is hidden or changed by another program, that took 30 seconds each time. It now comes in at once when the desktop is already there.
+
 ## 1.23.0
 
 ### Added

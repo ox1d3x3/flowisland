@@ -48,6 +48,18 @@ check("after a fault while it comes in, it is back", there and box())
 if there:
     pid = ctypes.c_ulong(); u.GetWindowThreadProcessId(there, ctypes.byref(pid))
     subprocess.run(["taskkill", "/f", "/pid", str(pid.value)])
+# A taskbar that is hidden, or belongs to another program, is nothing to wait for.
+bar = u.FindWindowW("Shell_TrayWnd", None)
+u.ShowWindow(bar, 0)
+try:
+    time.sleep(1); bare = look()
+    p = subprocess.Popen([sys.argv[1], "--seconds", "6"])
+    start = time.time()
+    while not box() and time.time() - start < 6: pass
+    check(f"with the taskbar hidden it comes in after {time.time() - start:.2f} s", time.time() - start < 3)
+    p.wait(60)
+finally:
+    u.ShowWindow(bar, 5)
 log = data / "log.txt"
 log.write_text("".join(l for l in log.read_text(errors="replace").splitlines(True) if "as a test" not in l))  # Others look for faults in it.
 (data / "settings.json").unlink()
