@@ -4,6 +4,7 @@
 //! There is no swap chain on purpose. Its pictures stand in a queue, and on some PCs Windows at
 //! times leaves that queue alone for a second. Here the last picture simply counts.
 use std::cell::{Cell, RefCell};
+use std::mem::ManuallyDrop;
 use windows::core::{Interface, Result};
 use windows::Win32::Foundation::{HMODULE, HWND, POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -28,15 +29,16 @@ struct Canvas {
 thread_local! {
     /// The way to the graphics card, one for all windows of a thread. Making it takes many
     /// milliseconds and megabytes, and the island would stand still for it.
-    static CARD: RefCell<Option<(ID3D11Device, IDXGIDevice, ID2D1Device)>> = const { RefCell::new(None) };
-    static FACTORY: RefCell<Option<ID2D1Factory1>> = const { RefCell::new(None) };
+    /// Never given back: at the end of the program Windows' libraries are gone before this would be.
+    static CARD: RefCell<ManuallyDrop<Option<(ID3D11Device, IDXGIDevice, ID2D1Device)>>> = const { RefCell::new(ManuallyDrop::new(None)) };
+    static FACTORY: RefCell<ManuallyDrop<Option<ID2D1Factory1>>> = const { RefCell::new(ManuallyDrop::new(None)) };
 }
 
 /// Everything drawn by one thread comes from the same factory, as Direct2D wants it.
 pub fn factory() -> Result<ID2D1Factory1> {
-    FACTORY.with_borrow_mut(|f| match f {
+    FACTORY.with_borrow_mut(|f| match &mut **f {
         Some(f) => Ok(f.clone()),
-        None => Ok(f.insert(unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? }).clone()),
+        f => Ok(f.insert(unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? }).clone()),
     })
 }
 
@@ -56,7 +58,7 @@ fn card(fresh: bool) -> Result<(IDXGIDevice, ID2D1Device)> {
         let d3d: ID3D11Device = make(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| make(D3D_DRIVER_TYPE_WARP))?;
         let dxgi: IDXGIDevice = d3d.cast()?;
         let d2d = factory()?.CreateDevice(&dxgi)?;
-        *c = Some((d3d, dxgi.clone(), d2d.clone()));
+        **c = Some((d3d, dxgi.clone(), d2d.clone()));
         Ok((dxgi, d2d))
     })
 }
