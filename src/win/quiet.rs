@@ -70,6 +70,14 @@ fn choose(p: &str) -> Result<()> {
     unsafe { open()?.choose(PCWSTR(p.as_ptr())).ok() }
 }
 
+/// For when FlowIsland is removed.
+pub fn put_back(p: &str) {
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    if let Err(e) = choose(p) {
+        super::log(&format!("Do not disturb can't be put back: {e}"));
+    }
+}
+
 /// For the report: what is chosen now.
 pub fn probe() -> String {
     profile().unwrap_or_else(|e| format!("can't be read: {e}"))

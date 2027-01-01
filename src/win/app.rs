@@ -1,9 +1,10 @@
 //! The window, input, timing and settings menu. Runs on one thread.
 use super::gfx::{Gfx, Rect};
 use super::settings::{Do, Flag, Info, Panel, Tab};
+use super::install;
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
 use super::{ask, audio, clock, devices, downloads, film, gear, headset, installs, keep, media, notify, now, pages, quiet, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
-use crate::core::audio::{Audio, Channel, Level, Profile, MAX_PROFILES};
+use crate::core::audio::{Audio, Channel, Level, Profile, KINDS, MAX_PROFILES};
 use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
 use crate::core::device::{Class, Device, Event, Link};
@@ -157,6 +158,8 @@ enum Leave {
     /// The user quit: change the program but don't start it.
     Install,
     Restart,
+    /// Goes on as the copy that was just installed.
+    Move,
 }
 
 struct Press {
@@ -210,6 +213,12 @@ struct App {
     weather: Option<Sender<weather::Cmd>>,
     /// The newest version, once found, and what can be done about it.
     update: Option<UpdateNews>,
+    /// Late ones among the moving pictures since the detailed log last told.
+    even: (u32, u32),
+    /// How the last check ended, for the settings window.
+    check: settings::Check,
+    /// Our own new version on its way: its name, and how far it is.
+    coming: Option<(String, Option<f32>)>,
     leave: Leave,
     monitor: HMONITOR,
     screen: RECT,
@@ -274,6 +283,8 @@ struct App {
     system_accent: Rgb,
     pointer: Option<(f32, f32)>,
     left_at: f64,
+    /// A page chosen in the taskbar's menu stays this long, so that the pointer can get there.
+    reach: f64,
     /// Since when the pointer rests on the closed island. None once that has had its effect.
     rests: Option<f64>,
     /// Windows is set to a region that uses °F.
@@ -439,13 +450,13 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, update: None, check: settings::Check::Not, coming: None, even: (0, 0), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), pod: Spring::new(0.0, 0.8, 0.3), pod_w: Spring::new(34.0, 0.4, 0.1), hangs: true, aside: false, sample: None, installs: None, covers: None, covers_asked: false, quieter: None, quiet: None, quiet_at: f64::MIN, quiet_look: 0.0, content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
             tone: Spring::new(back.is_light() as u8 as f32, 0.45, 0.0), back, second: accent,
             vol: Spring::new(0.0, 0.22, 0.0), beat: f32::NAN, peak: Default::default(), metering: Default::default(), bars_were: 0, only_bars: false, ghost: (0.0, Rect::default()), lineup: 0, side: 0.0, turned: 0.0, animate: shell::animations(),
-            windows_light, panel: None, sliding: None, mode: Mode::Idle, page: Page::Home, accent, accent_to: accent, system_accent: accent, pointer: None, left_at: 0.0, rests: None, fahrenheit: uses_fahrenheit(),
+            windows_light, panel: None, sliding: None, mode: Mode::Idle, page: Page::Home, accent, accent_to: accent, system_accent: accent, pointer: None, left_at: 0.0, reach: 0.0, rests: None, fahrenheit: uses_fahrenheit(),
             active_at: now(), press: None, clock, date, battery: system::battery(), output: None, volume: None, full: false, foreground: 0,
             shift: (0, 0), shift_at: now(), shown: false, lit: true, told: 0.0, tint: Default::default(), dirty: true, tick_ms: 0, bars_on: false, place: Default::default(), region: Default::default(), pace: Pace::new(refresh_rate(monitor)), hz: refresh_rate(monitor), demo, cfg,
         };
@@ -510,6 +521,29 @@ impl App {
     }
 
     /// Every ten seconds, how things stand, and at once if the mouse is held for nothing.
+    /// Whether another window lies over the island.
+    fn behind(&self) -> bool {
+        unsafe {
+            let mut me = RECT::default();
+            if GetWindowRect(self.hwnd, &mut me).is_err() {
+                return true;
+            }
+            let (x, y, a) = (me.left, me.top, self.region);
+            let (mut h, mut left) = (self.hwnd, 200);
+            while let Ok(above) = GetWindow(h, GW_HWNDPREV) {
+                let mut r = RECT::default();
+                if IsWindowVisible(above).as_bool() && GetWindowRect(above, &mut r).is_ok() && r.left < x + a.2 && r.right > x + a.0 && r.top < y + a.3 && r.bottom > y + a.1 {
+                    return true;
+                }
+                (h, left) = (above, left - 1);
+                if left == 0 {
+                    return true;
+                }
+            }
+            false
+        }
+    }
+
     fn check(&mut self, t: f64) {
         unsafe {
             // Tied to one window with no button down, the mouse would be lost to everything else.
@@ -524,9 +558,10 @@ impl App {
             self.told = t;
             let (m, n) = shell::holds();
             trace::note(|| format!(
-                "state: {:?}, page {:?}, size {:.0}x{:.0}, visible {:.2}, pointer {}, pressed {}, settings {}, full screen {}, display on {}, bars {}, {:.0} Hz, scale {:.2}, {} notifications, memory {m} MB, handles {n}",
-                self.mode, self.page, self.w.pos, self.h.pos, self.alpha.pos, self.pointer.is_some(), self.press.is_some(), self.panel.is_some(), self.full, self.lit, self.bars_on, self.hz, self.g.scale, self.st.notices.len()
+                "state: {:?}, page {:?}, size {:.0}x{:.0}, visible {:.2}, pointer {}, pressed {}, settings {}, full screen {}, display on {}, bars {}, {:.0} Hz, scale {:.2}, {} notifications, {} of {} moving frames late, memory {m} MB, handles {n}",
+                self.mode, self.page, self.w.pos, self.h.pos, self.alpha.pos, self.pointer.is_some(), self.press.is_some(), self.panel.is_some(), self.full, self.lit, self.bars_on, self.hz, self.g.scale, self.st.notices.len(), self.even.0, self.even.1
             ));
+            self.even = (0, 0);
         }
     }
 
@@ -550,7 +585,7 @@ impl App {
                 if self.pointer.is_none() {
                     self.rests = Some(now());
                 }
-                self.pointer = Some(p);
+                (self.pointer, self.reach) = (Some(p), 0.0);
                 // The bubble beside the island is no reason to open the island.
                 let aside = matches!(self.hit(p), Some(Hit { act: Act::Updates(_), .. }));
                 if std::mem::replace(&mut self.aside, aside) != aside {
@@ -749,6 +784,7 @@ impl App {
                     self.active_at = t;
                 }
             }
+            Msg::Installed(r) => self.installed(r),
             Msg::Reported => {
                 self.reporting = false;
                 self.say("Look through the report, then add it to the page in your browser");
@@ -757,6 +793,9 @@ impl App {
                 self.left_at = t;
                 if let Some(offer) = self.menu.take() {
                     self.picked(n, offer);
+                    if matches!(n, 13 | 14 | 21 | 140..=149) && self.st.expanded {
+                        self.reach = t + REACH;
+                    }
                 }
             }
             Msg::Mic(_) if self.sliding_volume(Channel::Mic) => {}
@@ -774,6 +813,7 @@ impl App {
                         *l = m;
                     }
                 }
+                a.recognise(&self.st.devices.list, &self.cfg.kinds);
                 let now_on = a.output().map(|e| (e.id.clone(), e.name.clone()));
                 if let Some((id, name)) = now_on {
                     let before = self.output.replace(id.clone());
@@ -847,6 +887,12 @@ impl App {
             }
             Msg::Installs(from, list, ends) => {
                 trace::note(|| format!("installing: {from:?}, {} under way, {} ended otherwise", list.len(), ends.len()));
+                if from == From::FlowIsland {
+                    self.coming = list.first().map(|j| (j.name.clone(), j.part));
+                    if let Some(p) = &mut self.panel {
+                        p.refresh();
+                    }
+                }
                 self.st.progress.sync(from, if self.cfg.progress { list } else { vec![] }, &ends, t);
             }
             Msg::Sensors(list) => {
@@ -902,7 +948,14 @@ impl App {
                     self.update = Some(news.clone());
                 }
                 // Automatic updates stay silent until the new version is running.
-                if asked || matches!(news, UpdateNews::Out(_)) {
+                self.check = match news {
+                    UpdateNews::UpToDate => settings::Check::Latest,
+                    UpdateNews::Failed => settings::Check::Failed,
+                    _ => settings::Check::Not,
+                };
+                // With the settings open, the answer is on their Updates page and not on the island too.
+                let there = self.panel.as_mut().map(|p| if asked { p.answer(&news.text()) } else { p.refresh() }).is_some();
+                if !there && (asked || matches!(news, UpdateNews::Out(_))) {
                     self.st.show_hud(Hud::Update(news), t);
                     self.active_at = t;
                 }
@@ -1087,6 +1140,14 @@ impl App {
         }
     }
 
+    /// The user says what a sound device is. Saying the same as the guess leaves it to the guess again.
+    fn correct(&mut self, name: &str, k: Class) {
+        let Some(e) = self.st.audio.outputs.iter().find(|e| e.name == name) else { return };
+        if e.guess == k { self.cfg.kinds.remove(&name.to_lowercase()) } else { self.cfg.kinds.insert(name.to_lowercase(), k) };
+        self.st.audio.recognise(&self.st.devices.list, &self.cfg.kinds);
+        (self.save, self.dirty) = (true, true);
+    }
+
     fn device_news(&mut self, list: Vec<Device>, t: f64) {
         // One message at a time; the last is the most important.
         let mut news = self.st.devices.sync(list, self.cfg.low_battery);
@@ -1096,6 +1157,7 @@ impl App {
             Event::Low(_) => 2,
             Event::Empty(_) => 3,
         });
+        self.st.audio.recognise(&self.st.devices.list, &self.cfg.kinds);
         for e in news {
             let hud = match e {
                 Event::Connected(d) if self.cfg.connect_alerts => Hud::Device(DeviceNews::Connected, d),
@@ -1196,6 +1258,12 @@ impl App {
                     let on = l.muted;
                     self.sound(audio::Cmd::Mute(c, on));
                 }
+            }
+            Act::Kind(id) => {
+                let Some(e) = self.st.audio.outputs.iter().find(|e| e.id == id) else { return };
+                let at = KINDS.iter().position(|k| k.1 == e.kind).map_or(0, |n| (n + 1) % KINDS.len());
+                let name = e.name.clone();
+                self.correct(&name, KINDS[at].1);
             }
             Act::UseSound(id) => {
                 for list in [&mut self.st.audio.outputs, &mut self.st.audio.inputs] {
@@ -1404,7 +1472,10 @@ impl App {
         if f != self.foreground {
             self.foreground = f;
             self.left_at = self.left_at.min(t); // Opened by key, and now something else is in use.
-            unsafe { let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+            // Windows can take many milliseconds for this while an app opens, so only where it is of use.
+            if self.behind() {
+                unsafe { let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+            }
         }
         // Windows does not always tell when the island shrinks away from under the pointer.
         if self.pointer.is_some() && self.press.is_none() && self.region != Default::default() {
@@ -1467,6 +1538,43 @@ impl App {
         keep::write(self.path.with_file_name("batteries.json"), self.st.history.text());
     }
 
+    /// `place`: true to stay in this folder, false for Program Files. Asks where there is a choice.
+    fn install(&mut self, place: Option<bool>) {
+        if self.demo {
+            return self.say("Not in the demo");
+        }
+        let Some(p) = &mut self.panel else { return };
+        if let Some(stay) = place {
+            p.install(false);
+            if stay {
+                return self.installed(install::stay());
+            }
+        } else if let Some(d) = install::may_stay() {
+            return p.ask_where(d.to_string_lossy().into_owned());
+        }
+        // Windows asks for permission now. The island goes on meanwhile.
+        if let (Some(p), Some(ui)) = (&mut self.panel, self.ui.clone()) {
+            p.install(true);
+            std::thread::spawn(move || ui.send(Msg::Installed(install::to_program_files())));
+        }
+    }
+
+    fn installed(&mut self, r: std::result::Result<(), install::Trouble>) {
+        if let Some(p) = &mut self.panel {
+            p.install(false);
+            p.set_startup(shell::runs_at_startup());
+        }
+        match r {
+            Ok(()) if install::here().is_some() => self.say("Installed. You find FlowIsland in Start"),
+            Ok(()) => self.quit(Leave::Move),
+            Err(install::Trouble::Refused) => self.say("Not installed, as Windows did not get your permission"),
+            Err(install::Trouble::Other(e)) => {
+                shell::log(&format!("install: {e}"));
+                self.say("It could not be installed. The log says why");
+            }
+        }
+    }
+
     fn quit(&mut self, how: Leave) {
         self.leave = how;
         unsafe { PostQuitMessage(0) };
@@ -1523,7 +1631,7 @@ impl App {
         if !self.full {
             self.st.tick(t, hold);
         }
-        if self.st.expanded && !hold && t - self.left_at > secs(self.cfg.close_after) {
+        if self.st.expanded && !hold && t > self.reach && t - self.left_at > secs(self.cfg.close_after) {
             self.st.expanded = false;
         }
         self.st.progress.tidy(t);
@@ -1789,7 +1897,7 @@ impl App {
             self.bars_on = bars || more;
             let mut next = if self.full { None } else { self.st.next_deadline(t) };
             if self.st.expanded && self.pointer.is_none() {
-                let c = self.left_at + secs(self.cfg.close_after);
+                let c = self.reach.max(self.left_at + secs(self.cfg.close_after));
                 next = Some(next.map_or(c, |n| n.min(c)));
             }
             if let Some(r) = self.rests.filter(|_| self.cfg.hover && matches!(mode, Mode::Idle | Mode::Activity)) {
@@ -2011,7 +2119,7 @@ impl App {
     fn info(&self) -> Info<'_> {
         Info {
             cfg: &self.cfg, st: &self.st, back: self.back, accent: self.accent, second: self.second, tone: self.tone.pos, system_accent: self.system_accent,
-            windows_light: self.windows_light, clock: &self.clock, date: &self.date, fahrenheit: self.fahrenheit(), animate: self.animate, update: self.update.as_ref(), quiet: self.quiet.as_deref(), taken: &self.taken,
+            windows_light: self.windows_light, clock: &self.clock, date: &self.date, fahrenheit: self.fahrenheit(), animate: self.animate, update: self.update.as_ref(), check: self.check, coming: self.coming.as_ref(), quiet: self.quiet.as_deref(), taken: &self.taken,
         }
     }
 
@@ -2119,6 +2227,7 @@ impl App {
                     c.hidden_devices.insert(id);
                 }
             }
+            Do::Kind(name, k) => return self.correct(&name, k),
             Do::Rule(id, name, r) => c.apps.set(&id, &name, r),
             Do::Day(d) => c.quiet.days[d] ^= true,
             Do::AddPerson => return self.ask(Ask::Person),
@@ -2199,9 +2308,13 @@ impl App {
             Do::Check => {
                 if let Some(t) = &self.updates {
                     let _ = t.send(update::Cmd::CheckNow);
+                    self.check = settings::Check::Looking;
                 }
             }
             Do::Update => return self.quit(Leave::Restart),
+            Do::Install(place) => return self.install(place),
+            Do::Show => if let Some(p) = install::program() { shell::reveal(p) },
+            Do::Remove if !self.demo => return install::ask_to_remove(),
             Do::Link(u) => shell::open(u.into()),
             Do::Close => {
                 watch::at(watch::CLOSE);
@@ -2312,6 +2425,21 @@ unsafe fn build(all: &[Entry]) -> Result<HMENU> {
     Ok(m)
 }
 
+/// Called while a menu is open. A click or a key outside it closes it. Windows does so by itself,
+/// but only if it let our menu take the keyboard, and it doesn't always.
+unsafe extern "system" fn elsewhere(_: HWND, _: u32, _: usize, _: u32) {
+    // Also true for a press that came and went since the last look.
+    let pressed = |k: VIRTUAL_KEY| GetAsyncKeyState(k.0 as i32) != 0;
+    let click = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].into_iter().filter(|k| pressed(*k)).count() > 0;
+    let mut p = POINT::default();
+    let mut name = [0u16; 16];
+    let _ = GetCursorPos(&mut p);
+    let n = GetClassNameW(WindowFromPoint(p), &mut name) as usize;
+    if pressed(VK_ESCAPE) || click && String::from_utf16_lossy(&name[..n]) != "#32768" {
+        let _ = EndMenu();
+    }
+}
+
 /// Shows a menu and waits for the choice, 0 for none.
 fn track(all: &[Entry], p: POINT) -> usize {
     unsafe {
@@ -2319,8 +2447,15 @@ fn track(all: &[Entry], p: POINT) -> usize {
         let Ok(owner) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), PCWSTR::null(), WS_POPUP, p.x, p.y, 0, 0, None, None, None, None) else { return 0 };
         // Without this the menu does not close when clicking elsewhere.
         let before = GetForegroundWindow();
-        let _ = SetForegroundWindow(owner);
+        let ours = SetForegroundWindow(owner).as_bool();
+        trace::note(|| format!("menu: {}", if ours { "has the keyboard" } else { "without the keyboard" }));
+        // The press that opened it is over.
+        for k in [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_ESCAPE] {
+            GetAsyncKeyState(k.0 as i32);
+        }
+        SetTimer(Some(owner), 1, 40, Some(elsewhere));
         let r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, None, owner, None);
+        let _ = KillTimer(Some(owner), 1);
         let _ = DestroyMenu(m);
         // Hand the keyboard back to whatever the user was working in.
         if !before.is_invalid() && GetForegroundWindow() == owner {
@@ -2334,6 +2469,8 @@ fn track(all: &[Entry], p: POINT) -> usize {
 const SAMPLE_ID: u32 = 0xF100_0000;
 /// Seconds the island stays open after a shortcut opened it.
 const KEY_OPEN: f64 = 8.0;
+/// The same after the taskbar's menu, unless the pointer arrives.
+const REACH: f64 = 5.0;
 
 fn samples() -> Vec<Raw> {
     let t = unix();
@@ -2466,7 +2603,7 @@ fn preview_island() -> Island {
 
 fn sample_audio() -> Audio {
     use crate::core::audio::{AppSound, Endpoint};
-    let e = |id: &str, name: &str, kind, default| Endpoint { id: id.into(), name: name.into(), kind, default };
+    let e = |id: &str, name: &str, kind, default| Endpoint { id: id.into(), name: name.into(), full: name.into(), form: kind, guess: kind, kind, default };
     let l = |at, muted| Level { at, muted };
     Audio {
         outputs: vec![e("1", "Speakers", Class::Speaker, false), e("2", "Arctis Nova 7", Class::Headset, true), e("3", "DELL U2723QE", Class::Display, false)],
@@ -2501,11 +2638,15 @@ fn window(name: PCWSTR, direct: bool) -> Result<HWND> {
 }
 
 pub fn run() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    // Before anything else: this runs with Windows' own rights, and must not listen to other words.
+    if let Some(code) = install::job(&args) {
+        std::process::exit(code);
+    }
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = windows::Win32::System::Ole::OleInitialize(None); // Files can only be dragged with this.
     }
-    let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--snapshot") {
         return snapshot(args.get(i + 1).map_or(".", |s| s.as_str()));
     }
@@ -2519,11 +2660,15 @@ pub fn run() -> Result<()> {
         // Asked by the version before this one: does this start, and is it the right one?
         std::process::exit((args.get(i + 1).map(String::as_str) != Some(update::VERSION)) as i32);
     }
+    install::name_itself();
+    if let Some(code) = install::asked(&args) {
+        std::process::exit(code);
+    }
     // One copy at a time.
     let again = args.iter().any(|a| a == shell::AGAIN);
     let mut tries = if again { 50 } else { 1 };
     let lock = loop {
-        let lock = unsafe { CreateMutexW(None, false, w!("FlowIsland.single"))? };
+        let lock = unsafe { CreateMutexW(None, false, install::LOCK)? };
         if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
             break lock;
         }
@@ -2549,6 +2694,7 @@ pub fn run() -> Result<()> {
     }
     let (tx, rx) = channel();
     let mut app = App::new(hwnd, g, rx, cfg, path, demo)?;
+    install::refresh();
     let ui = Ui { tx, hwnd: hwnd.0 as isize };
     app.ui = Some(ui.clone());
     app.bind_keys();
@@ -2623,7 +2769,23 @@ pub fn run() -> Result<()> {
         app.keep_history();
     }
     keep::finish();
-    if let (true, Some(UpdateNews::Ready(v))) = (app.leave != Leave::Nothing, app.update.clone()) {
+    if app.leave == Leave::Move {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            let _ = CloseHandle(lock); // Lets the installed copy start.
+        }
+        let started = install::program().is_some_and(|p| {
+            let mut c = std::process::Command::new(p);
+            if settings {
+                c.arg("--settings"); // They were open, and now say where it lives.
+            }
+            c.arg(shell::AGAIN).spawn().is_ok()
+        });
+        if !started {
+            shell::log("install: the installed program does not start");
+            update::restart(false, settings);
+        }
+    } else if let (true, Some(UpdateNews::Ready(v))) = (app.leave != Leave::Nothing, app.update.clone()) {
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
             let _ = CloseHandle(lock); // Lets the next copy start.
@@ -2731,17 +2893,19 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
             app.g.still = !moving;
             watch::at(watch::DRAW);
             app.draw();
-            film.shot(t, now() - t, moving);
+            let late = film.shot(t, now() - t, moving, app.hz);
+            app.even = (app.even.0 + late as u32, app.even.1 + moving as u32);
             // Its preview follows the island, but not the beat of the music.
-            // Sixty times a second is plenty there, and leaves the time to the island.
-            if let Some(p) = app.panel.as_mut().filter(|_| if moving { t - previewed > 0.0155 } else { !app.bars_on }) {
+            if let Some(p) = app.panel.as_mut().filter(|p| if moving { t - previewed > p.pace() } else { !app.bars_on }) {
                 previewed = t;
                 p.refresh();
             }
         }
         if settings {
             watch::at(watch::SETTINGS);
+            let from = now();
             app.draw_panel(dt);
+            film.side = (film.side.0 + 1, film.side.1 + now() - from);
         }
     }
 }
@@ -2771,16 +2935,21 @@ struct Film {
     frames: u64,
     work: f64,
     told: Option<f64>,
+    /// Pictures of the settings window, and how long they took.
+    side: (u64, f64),
 }
 
 impl Film {
-    fn shot(&mut self, t: f64, work: f64, moving: bool) {
+    /// Returns whether this picture came late.
+    fn shot(&mut self, t: f64, work: f64, moving: bool, hz: f64) -> bool {
         self.frames += 1;
         self.work += work;
         if let Some(l) = self.last.filter(|_| self.gaps.len() < 20_000) {
             self.gaps.push((t - l) as f32);
         }
+        let late = self.last.is_some_and(|l| t - l > 1.5 / hz.max(20.0));
         self.last = moving.then_some(t);
+        late
     }
 
     /// Everything stands still. Writes a line now and then.
@@ -2798,9 +2967,10 @@ impl Film {
         let (late, early) = (count(&|g| g > 1.5 * p), count(&|g| g < 0.6 * p));
         let worst = self.gaps.iter().fold(0.0f32, |a, b| a.max(*b)) * 1000.0;
         shell::log(&format!(
-            "{}{} frames, {:.2} ms each, {}x{} {} at {:.0} Hz, {late} late and {early} early of {n} moving frames, longest {worst:.0} ms, {} beats missed",
+            "{}{} frames, {:.2} ms each, {}x{} {} at {:.0} Hz, {late} late and {early} early of {n} moving frames, longest {worst:.0} ms, {} beats missed{}",
             if end { format!("ran {:.0}s, ", now()) } else { "motion: ".into() },
-            self.frames, self.work * 1000.0 / self.frames.max(1) as f64, app.g.px.0, app.g.px.1, if app.g.direct() { "direct" } else { "through memory" }, app.hz, clock::MISSED.swap(0, std::sync::atomic::Ordering::Relaxed)
+            self.frames, self.work * 1000.0 / self.frames.max(1) as f64, app.g.px.0, app.g.px.1, if app.g.direct() { "direct" } else { "through memory" }, app.hz, clock::MISSED.swap(0, std::sync::atomic::Ordering::Relaxed),
+            if self.side.0 > 0 { format!(", settings {} times, {:.2} ms each", self.side.0, self.side.1 * 1000.0 / self.side.0 as f64) } else { String::new() }
         ));
         *self = Film { told: self.told, ..Film::default() };
     }
@@ -2872,6 +3042,7 @@ fn report_text(cfg: &Config) -> String {
         None => "  music bars: only the loudness is known\n".into(),
     };
     s += &format!("Do not disturb\n  {}\n", quiet::probe());
+    s += &format!("Installed\n  {}\n", install::probe());
     s += &format!("Updates\n  {}\n", update::probe());
     if cfg.weather() {
         s += &format!("Weather service {}\n", weather::check());
@@ -3394,8 +3565,8 @@ fn snapshot(dir: &str) -> Result<()> {
     let mut window = settings::Panel::picture(2.0, preview_island())?;
     app.quiet = Some(quiet::OFF.into());
     let shots = [
-        (62, "", Tab::Themes, 0.0, None), (63, "Neon", Tab::Themes, 420.0, Some((300.0, 520.0))), (64, "Aurora", Tab::Island, 0.0, None), (641, "", Tab::Island, 999.0, None), (65, "Lavender", Tab::Behaviour, 0.0, None),
-        (66, "Sky", Tab::Alerts, 0.0, None), (67, "Graphite", Tab::Devices, 0.0, None), (68, "Gold", Tab::Advanced, 0.0, None), (69, "Rose", Tab::Themes, 0.0, None), (70, "Ember", Tab::About, 0.0, None),
+        (621, "", Tab::General, 0.0, None), (622, "Aurora", Tab::General, 0.0, None), (62, "", Tab::Themes, 0.0, None), (63, "Neon", Tab::Themes, 420.0, Some((300.0, 520.0))), (64, "Aurora", Tab::Island, 0.0, None), (641, "", Tab::Island, 999.0, None), (65, "Lavender", Tab::Behaviour, 0.0, None),
+        (66, "Sky", Tab::Alerts, 0.0, None), (67, "Graphite", Tab::Devices, 0.0, None), (68, "Gold", Tab::Advanced, 0.0, None), (69, "Rose", Tab::Themes, 0.0, None), (70, "Ember", Tab::About, 0.0, None), (701, "Ember", Tab::About, 0.0, None), (702, "Ember", Tab::Sound, 0.0, None),
         (76, "", Tab::Apps, 0.0, None), (77, "Lavender", Tab::Quiet, 0.0, None), (78, "", Tab::Quiet, 999.0, None), (79, "Graphite", Tab::Sound, 0.0, None), (80, "Aurora", Tab::Keys, 0.0, None), (97, "Gold", Tab::Advanced, 999.0, None),
     ];
     for (n, theme, tab, scroll, pointer) in shots {
@@ -3404,6 +3575,12 @@ fn snapshot(dir: &str) -> Result<()> {
             app.step(1.0 / 60.0);
         }
         window.look_at(tab, scroll, pointer);
+        window.sample(n == 622);
+        app.check = settings::Check::Latest;
+        if n == 702 {
+            app.st.audio = sample_audio();
+        }
+        app.coming = (n == 701).then(|| ("FlowIsland 9.9.9".into(), Some(0.62)));
         for _ in 0..60 {
             window.draw(&app.info(), 1.0 / 60.0);
         }

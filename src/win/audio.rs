@@ -331,7 +331,7 @@ impl Mixer {
                 Some(f) if f == DigitalAudioDisplayDevice => Class::Display,
                 _ => Class::Speaker,
             };
-            v.push(Endpoint { kind: kind.refine(&name), default: id == default, name: if name.is_empty() { "Sound device".into() } else { name }, id });
+            v.push(Endpoint { form: kind, kind, guess: kind, full: name.clone(), default: id == default, name: if name.is_empty() { "Sound device".into() } else { name }, id });
         }
         // Two devices may shorten to the same word; those keep their full names.
         let short: Vec<String> = v.iter().map(|e| short_name(&e.name).to_string()).collect();

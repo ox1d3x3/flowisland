@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.19.0
+
+### Added
+- **Settings › General, with "Install permanently".** FlowIsland runs without installing, as before. One press gives it a place to stay, an entry in Start and in Windows' list of apps, and lets it start with Windows.
+  - Opened from Downloads, Desktop, Documents, Pictures or a zip file, it goes to `C:\Program Files\FlowIsland` without asking where. Windows asks for your permission once.
+  - In any other folder it asks: stay there, or go to Program Files.
+- **Updates stay silent in Program Files.** Two jobs in Windows' Task Scheduler put new versions in place, and bring the old one back if a new one doesn't start.
+- **A clean way to remove it**, from Windows' list of apps or its own settings. It gives Windows its pop-ups back, and asks whether to keep your settings.
+- `--install`, `--install --here` and `--uninstall --quiet` for scripts.
+- The report says how FlowIsland is installed, and whether it runs as administrator, which stops files from being dropped on it.
+- **Say what a sound device is.** If its picture is wrong, click the picture on the Sound page, or choose under **Settings › Sound**. FlowIsland remembers it, on any port.
+
+### Changed
+- **Start with Windows** moved to the General page.
+- Less work each time you switch between apps, so that the island's motion isn't held up.
+- **Check now answers where you asked.** With the settings open, "Up to date" shows on their Updates page and no longer on the island. A download shows there as well, with its progress. Chosen from the taskbar icon's menu, the answer is on the island as before.
+- **Sound devices are recognised from several clues**, not only the words in their name: the same device over Bluetooth or its receiver, its own name, what Windows takes it for, and whether it comes with a microphone. More headsets, earbuds and speakers are known by name.
+- **The open settings leave the island more time.** Beside a moving island they take less than half the processor time they did, which matters most on fast displays.
+- **The settings need half the memory**, as both windows now share one way to the graphics card.
+- The detailed log counts late pictures every ten seconds, so that a stutter can be traced to what was going on.
+
+### Fixed
+- Task Manager and the file's properties show the right version.
+- **The taskbar icon's menu closes when you click anywhere else**, also when Windows keeps the keyboard with another app.
+- **A page chosen in that menu waits five seconds for your pointer**, instead of closing before you get there.
+- A headset that Windows calls "Headset Earphone", such as HyperX ones, no longer shows earbuds.
+
 ## 1.16.0
 
 ### Added

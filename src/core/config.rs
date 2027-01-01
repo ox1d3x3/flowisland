@@ -1,4 +1,5 @@
 use super::audio::{Profile, MAX_PROFILES};
+use super::device::Class;
 use super::files;
 use super::items::{Items, Thing, When};
 use super::keys::Keys;
@@ -8,7 +9,7 @@ use super::theme::Mix;
 use super::weather::Place;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeSet, io, path::Path};
+use std::{collections::{BTreeMap, BTreeSet}, io, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IdleMode {
@@ -95,6 +96,8 @@ pub struct Config {
     pub devices: bool,
     /// Devices left off the closed island, by id.
     pub hidden_devices: BTreeSet<String>,
+    /// What sound devices are, where the user knows better. By name, in lower case.
+    pub kinds: BTreeMap<String, Class>,
     /// Remember battery levels, for the chart and the time left.
     pub battery_history: bool,
     pub connect_alerts: bool,
@@ -233,6 +236,7 @@ impl Default for Config {
             glow: true,
             devices: true,
             hidden_devices: BTreeSet::new(),
+            kinds: BTreeMap::new(),
             connect_alerts: true,
             low_battery: 20,
             battery_history: true,

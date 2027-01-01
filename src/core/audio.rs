@@ -1,13 +1,53 @@
 //! Sound devices and levels, as shown on the volume card and the Sound page.
-use super::device::Class;
+use super::device::{class_from_name, Class, Device};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Endpoint {
     pub id: String,
     pub name: String,
+    /// All that Windows calls it, such as "Headset Earphone (HyperX Virtual Surround Sound)".
+    pub full: String,
+    /// What Windows takes it for.
+    pub form: Class,
+    /// What it is, as far as all clues tell, or as the user says.
     pub kind: Class,
+    /// The same without the user.
+    pub guess: Class,
     pub default: bool,
+}
+
+/// The kinds to choose from, by hand.
+pub const KINDS: [(&str, Class); 4] = [("Headset", Class::Headset), ("Earbuds", Class::Earbuds), ("Speaker", Class::Speaker), ("Screen", Class::Display)];
+
+/// What a sound device is. Windows often only knows that something makes sound, and calls a headset
+/// a speaker or an earphone. So, from the surest clue to the vaguest: the same thing among the wireless
+/// devices, what its own name says, what Windows calls it, and whether it comes with a microphone.
+fn guess(e: &Endpoint, inputs: &[Endpoint], devices: &[Device]) -> Class {
+    let heard = |c: &Class| c.worn() || *c == Class::Speaker;
+    if let Some(d) = devices.iter().find(|d| heard(&d.class) && same_device(&e.name, &d.name)) {
+        return match class_from_name(&d.name) {
+            c if heard(&c) => c,
+            _ => d.class,
+        };
+    }
+    if e.form == Class::Display {
+        return e.form;
+    }
+    let own = class_from_name(&e.name);
+    if heard(&own) {
+        return own;
+    }
+    let windows = class_from_name(&e.full);
+    if windows.worn() {
+        return windows;
+    }
+    // Sound cards have a microphone socket of the same name, and a device for meetings stands on the table.
+    let n = e.full.to_lowercase();
+    let boxes = ["realtek", "high definition", "sound blaster", "usb audio", "interface", "scarlett", "focusrite", "steinberg", "codec", "array", "virtual", "voicemeeter", "cable", "webcam", "conference", "dock", "line"];
+    let mic = inputs.iter().any(|i| i.name == e.name) && !boxes.iter().any(|b| n.contains(b));
+    if e.form == Class::Speaker && mic { Class::Headset } else { e.form }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -82,6 +122,16 @@ impl Line {
 }
 
 impl Audio {
+    /// Finds out what each output is. `said` is what the user corrected, by name, so that it holds on any port.
+    pub fn recognise(&mut self, devices: &[Device], said: &BTreeMap<String, Class>) {
+        for n in 0..self.outputs.len() {
+            let e = &self.outputs[n];
+            let g = guess(e, &self.inputs, devices);
+            let kind = said.get(&e.name.to_lowercase()).copied().unwrap_or(g);
+            (self.outputs[n].guess, self.outputs[n].kind) = (g, kind);
+        }
+    }
+
     pub fn output(&self) -> Option<&Endpoint> {
         self.outputs.iter().find(|e| e.default)
     }
@@ -209,6 +259,32 @@ mod tests {
         assert!(same_device("WH-1000XM5 Stereo", "WH-1000XM5"));
         assert!(!same_device("Speakers", "WH-1000XM5"));
         assert!(!same_device("PRO X Wireless Gaming Headset", "Arctis Nova Wireless Headset"));
+    }
+    #[test]
+    fn what_it_is() {
+        let e = |full: &str, form| Endpoint { name: short_name(full).into(), full: full.into(), form, ..Default::default() };
+        let kind = |full: &str, form, mic: bool, d: &[Device]| {
+            let mut a = Audio { outputs: vec![e(full, form)], inputs: if mic { vec![e(&format!("Microphone ({})", short_name(full)), Class::Other)] } else { vec![] }, ..Default::default() };
+            a.recognise(d, &BTreeMap::new());
+            a.outputs[0].kind
+        };
+        use Class::*;
+        assert_eq!(kind("Headset Earphone (HyperX Virtual Surround Sound)", Headset, true, &[]), Headset);
+        assert_eq!(kind("Speakers (HyperX Virtual Surround Sound)", Speaker, true, &[]), Headset);
+        assert_eq!(kind("Headset Earphone (USB Gadget X1)", Headset, true, &[]), Headset);
+        assert_eq!(kind("Headphones (Ear (2)( Stereo ))", Headset, false, &[]), Earbuds);
+        assert_eq!(kind("Speakers (Acme Q7)", Speaker, true, &[]), Headset);
+        assert_eq!(kind("Speakers (Acme Q7)", Speaker, false, &[]), Speaker);
+        assert_eq!(kind("Speakers (Realtek(R) Audio)", Speaker, true, &[]), Speaker);
+        assert_eq!(kind("Speakers (Scarlett Solo USB)", Speaker, true, &[]), Speaker);
+        assert_eq!(kind("Headphones (CX31993+MAX97220 HiFiAudio)", Headset, false, &[]), Headset);
+        assert_eq!(kind("DELL U2723QE (NVIDIA High Definition Audio)", Display, false, &[]), Display);
+        let d = |name: &str, class| Device { name: name.into(), class, ..Default::default() };
+        // Bluetooth knows it is a speaker, Windows says headphones.
+        assert_eq!(kind("Headphones (Acme Boom)", Headset, false, &[d("Acme Boom", Speaker)]), Speaker);
+        let mut a = Audio { outputs: vec![e("Speakers (Acme Q7)", Speaker)], ..Default::default() };
+        a.recognise(&[], &BTreeMap::from([("acme q7".to_string(), Earbuds)]));
+        assert_eq!((a.outputs[0].kind, a.outputs[0].guess), (Earbuds, Speaker));
     }
     #[test]
     fn choosing_outputs() {

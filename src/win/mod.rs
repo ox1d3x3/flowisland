@@ -9,6 +9,7 @@ mod gfx;
 mod gear;
 mod headset;
 mod hid;
+mod install;
 mod installs;
 mod keep;
 mod listen;
@@ -25,6 +26,7 @@ mod shell;
 mod stats;
 mod store;
 mod system;
+mod tasks;
 mod trace;
 mod update;
 mod view;
@@ -90,6 +92,8 @@ pub enum Msg {
     Typed(Ask, Option<String>),
     /// What was chosen in the menu, or 0.
     Menu(usize),
+    /// Installing ended, or what went wrong.
+    Installed(std::result::Result<(), install::Trouble>),
     /// The report for sending is written.
     Reported,
     /// `asked` when the user chose to check.
@@ -120,6 +124,7 @@ impl Msg {
             Msg::Headset(..) => "headset",
             Msg::Typed(..) => "typed",
             Msg::Menu(_) => "menu closed",
+            Msg::Installed(_) => "installed",
             Msg::Reported => "report written",
             Msg::Update { .. } => "update",
         }

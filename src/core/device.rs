@@ -1,9 +1,10 @@
 //! Wireless devices: what is connected, how full it is, and when to say so.
 use super::gear::Gear;
 use super::headset::{Brand, Powers};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Class {
     Mouse,
     Keyboard,
@@ -156,16 +157,19 @@ impl Devices {
 pub fn class_from_name(name: &str) -> Class {
     let n = name.to_lowercase();
     let has = |w: &[&str]| w.iter().any(|w| n.contains(w));
-    let buds = ["buds", "airpods", "airdots", "earphone", "earbud", "wf-1000", "wf-c", "enco", "freeclip", "liberty", "in-ear", "ear ("];
+    let buds = ["buds", "airpods", "airdots", "earbud", "wf-1000", "wf-c", "wf-l", "wf-sp", "linkbuds", "enco", "freeclip", "liberty", "in-ear", "ear (", "nothing ear", "soundcore p", "soundcore life p", "tune beam", "momentum true"];
     if has(&["controller", "gamepad", "dualsense", "dualshock", "joy-con", "8bitdo"]) {
         Class::Controller
     } else if has(&["keyboard", "keys", "keychron", "blackwidow"]) {
         Class::Keyboard
-    } else if has(&["headset", "headphone", "wh-1000", "wh-ch", "arctis", "cloud", "quietcomfort", "beats studio", "beats solo", "jabra evolve", "momentum"]) && !has(&buds) {
+    } else if has(&["headset", "headphone", "wh-1000", "wh-ch", "wh-ult", "arctis", "cloud", "quietcomfort", "beats studio", "beats solo", "jabra evolve", "momentum",
+        // Gaming headsets, which seldom say so.
+        "virtual surround", "kraken", "blackshark", "barracuda", "razer nari", "virtuoso", "corsair void", "hs80", "hs70", "hs65", "astro a", "recon 70", "recon 200", "stealth 600", "stealth 700", "stealth pro", "g733", "g735", "g535", "g435", "g935", "pulse 3d", "pulse elite", "inzone h", "audeze", "maxwell", "jbl quantum", "rog delta", "rog fusion", "edifier w8", "mchose v9"]) && !has(&buds) {
         Class::Headset
-    } else if has(&buds) {
+    } else if has(&buds) || has(&["earphone"]) {
+        // The last one only now: Windows says "Headset Earphone" for what is heard on any headset.
         Class::Earbuds
-    } else if has(&["speaker", "soundlink", "jbl flip", "jbl charge", "jbl go", "boombox", "soundbar", "homepod", "soundcore motion", "wonderboom"]) {
+    } else if has(&["speaker", "soundlink", "jbl flip", "jbl charge", "jbl go", "boombox", "soundbar", "homepod", "soundcore motion", "wonderboom", "megaboom", "sonos", "speakerphone", "jabra speak", "pebble", "echo dot", "edifier r", "edifier mr", "edifier g"]) {
         Class::Speaker
     } else if has(&["watch", " band "]) {
         Class::Watch
@@ -271,6 +275,11 @@ mod tests {
         assert_eq!(class_from_name("Xbox Wireless Controller"), Class::Controller);
         assert_eq!(class_from_name("ABC"), Class::Other);
         assert_eq!(class_from_cod(0x240414), Class::Speaker);
+        assert_eq!(class_from_name("Headset Earphone (HyperX Virtual Surround Sound)"), Class::Headset);
+        assert_eq!(class_from_name("Headset Earphone (Galaxy Buds3 Pro)"), Class::Earbuds);
+        assert_eq!(class_from_name("Baseus Earphone"), Class::Earbuds);
+        assert_eq!(class_from_name("PRO X SUPERLIGHT 2"), Class::Mouse);
+        assert_eq!(class_from_name("HyperX Alloy keyboard"), Class::Keyboard);
         assert_eq!(Class::Headset.refine("AirPods Pro"), Class::Earbuds);
         assert_eq!(Class::Headset.refine("Ear (2)"), Class::Earbuds);
         assert_eq!(Class::Headset.refine("Cloud Buds"), Class::Earbuds);

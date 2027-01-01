@@ -18,7 +18,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 [![MIT licence](https://img.shields.io/badge/license-MIT-2ea043?style=flat-square)](LICENSE)
 ![Windows 11](https://img.shields.io/badge/Windows%2011-0078D6?style=flat-square)
 ![Built with Rust](https://img.shields.io/badge/built%20with-Rust-B7410E?style=flat-square&logo=rust&logoColor=white)
-![No installer](https://img.shields.io/badge/no%20installer-2%20MB-555?style=flat-square)
+![Size](https://img.shields.io/badge/one%20file-3%20MB-555?style=flat-square)
 
 ### [Download for Windows 11](https://github.com/ox1d3x3/flowisland/releases/latest/download/FlowIsland-app.zip)
 
@@ -67,18 +67,21 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 
 ## Install
 
-**Needs:** Windows 11. No installer and no administrator rights.
+**Needs:** Windows 11. It runs without installing, and without administrator rights.
 
-1. Download [`FlowIsland-app.zip`](https://github.com/ox1d3x3/flowisland/releases/latest/download/FlowIsland-app.zip) and unzip it to a folder you can write to, such as one in Documents.
+1. Download [`FlowIsland-app.zip`](https://github.com/ox1d3x3/flowisland/releases/latest/download/FlowIsland-app.zip) and unzip it.
 2. Open `FlowIsland.exe`. It is not code-signed, so Windows may show **Windows protected your PC**. Choose **More info**, then **Run anyway**.
-3. Allow access to notifications if Windows asks.
-4. Press **Set it up** when the island offers it. This turns on **Do not disturb** in Windows, which stops its own pop-ups. Notifications still arrive in the island and in Notification Center. Apps on Windows' priority list may still pop up.
+3. To keep it, press **Install permanently** under **Settings › General**. It then appears in Start and in Windows' list of apps, and starts with Windows.
+   - Opened from Downloads, Desktop, Documents, Pictures or a zip file, it goes to `C:\Program Files\FlowIsland`. Windows asks for your permission once. You can then delete the download.
+   - In any other folder it asks whether to stay there, which needs no permission, or to go to Program Files.
+4. Allow access to notifications if Windows asks.
+5. Press **Set it up** when the island offers it. This turns on **Do not disturb** in Windows, which stops its own pop-ups. Notifications still arrive in the island and in Notification Center. Apps on Windows' priority list may still pop up.
 
 | To | Do this |
 |---|---|
 | **Update** | FlowIsland does this itself, see [Updates](#updates). To do it by hand, quit, replace the file and open it again. Your settings are kept. |
-| **Start with Windows** | Right-click the island › **Settings** › **Behaviour**. |
-| **Remove** | Turn off **Start with Windows**, quit, then delete the program and `%LOCALAPPDATA%\FlowIsland`. |
+| **Start with Windows** | Right-click the island › **Settings** › **General**. |
+| **Remove** | Windows **Settings** › **Apps** › **Installed apps** › FlowIsland › **Uninstall**. It asks whether to keep your settings. If you never installed it, turn off **Start with Windows**, quit, then delete the program and `%LOCALAPPDATA%\FlowIsland`. |
 
 ## Features
 
@@ -199,6 +202,7 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 
 | Page | Setting | Choices | At first |
 |---|---|---|---|
+| **General** | Start with Windows | On or off | Off until you install it |
 | **Themes** | Theme | Black, White, Match Windows, 16 themes, your own | Black |
 | | Take the colour from | The theme, Music and apps, Windows, No colour | Music and apps |
 | **Island** | Time, Date, Weather, Batteries, Processor, Graphics, Memory, Network, Free disk space, Volume, in any order | Always, When needed, Off | Batteries always, time, date and weather when needed |
@@ -212,7 +216,6 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 | | Close after the pointer leaves | 0.2 to 3 seconds | 0.7 seconds |
 | | When idle | Stays bright, Dims, Hides; after 5 to 120 seconds; how bright | Dims to 42% after 20 seconds |
 | | Minimise in full screen | On or off | Off |
-| | Start with Windows | On or off | Off |
 | **Alerts** | Notification sound, volume changes, apps using the microphone or camera, downloads, app and Windows updates, devices connecting | On or off | On |
 | | Warn when a battery is below | Never, or 5% to 50% | 20% |
 | **Apps** | A rule for each app that has sent something | Smart, Always show, Silent, Block | Smart |
@@ -220,6 +223,7 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 | | On a schedule | From, until and the days it starts on | Off, 22:00 to 07:00 every day |
 | | What gets through | Calls, security codes, alarms, people by name | All, and nobody by name |
 | **Sound** | Sound profiles | Up to six | None |
+| | What each sound device is | Headset, earbuds, speaker or screen | Recognised |
 | **Shortcuts** | Keyboard shortcuts | On or off, and any keys | Off |
 | **Devices** | Read wireless devices, and which batteries the island shows | On or off | On |
 | | Remember battery levels, or delete them | On or off | On |
@@ -243,7 +247,7 @@ FlowIsland looks for a new release on GitHub a minute after it starts and every 
 
 If the new version stops with an error in its first ten seconds, the previous one comes back and that version is not tried again. The checksum catches damaged downloads. The program is not code-signed, so trust in an update rests on this GitHub repository.
 
-**Settings › Updates** has **Check now**, **What's new** and the switch for automatic updates. If the program is in a folder it can't write to, such as Program Files, it tells you about new versions instead.
+**Settings › Updates** has **Check now**, **What's new** and the switch for automatic updates. Installed in Program Files, which is closed to ordinary programs, updates are just as quiet: installing adds two jobs to Windows' Task Scheduler. One fetches the newest release from this page, checks it and puts it in place. The other brings the version before back if a new one doesn't start. Both run as Windows' own account, only when FlowIsland starts them, take no instructions, and go when you remove FlowIsland. Without installing, in a folder it can't write to, it tells you about new versions instead.
 
 ## Supported devices
 

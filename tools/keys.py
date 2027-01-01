@@ -55,7 +55,7 @@ k = r.right / 880
 def click(x, y):
     u.SetCursorPos(int(o.x + x * k), int(o.y + y * k)); time.sleep(0.2)
     u.mouse_event(2, 0, 0, 0, 0); u.mouse_event(4, 0, 0, 0, 0); time.sleep(0.8)
-click(90, 360)  # Shortcuts
+click(90, 400)  # Shortcuts
 click(780, 192)  # The first one
 press(CTRL, ALT, ord("Q"))  # In use for something else until now.
 s = saved()["keys"]["map"]
@@ -66,10 +66,10 @@ time.sleep(0.3)
 ImageGrab.grab((o.x, o.y, o.x + r.right, o.y + r.bottom)).save(f"{sys.argv[2]}/screen-keys-settings.png")
 press(0x08)
 check("Backspace removes them", "Island" not in saved()["keys"]["map"])
-click(90, 280)  # Quiet hours
+click(90, 320)  # Quiet hours
 click(810, 97)
 check("quiet by the switch", saved()["quiet"]["now"])
-click(90, 320)  # Sound
+click(90, 360)  # Sound
 click(790, 144)
 check("a sound profile is saved", [q["name"] for q in saved()["profiles"]] == ["Arctis Nova 7"])
 p.wait(40)

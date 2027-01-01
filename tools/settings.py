@@ -24,6 +24,7 @@ def click(x, y):
     u.mouse_event(2, 0, 0, 0, 0)
     u.mouse_event(4, 0, 0, 0, 0)
     time.sleep(1.2)
+click(90, 120)  # Themes
 first = look("a")
 click(456, 368)  # Sunset
 second = look("b")
