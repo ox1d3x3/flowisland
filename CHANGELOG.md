@@ -8,6 +8,9 @@
 - `--install` and `--uninstall --quiet` for scripts.
 - The report says how FlowIsland is installed, and whether it runs as administrator, which stops files from being dropped on it.
 
+### Changed
+- Less work each time you switch between apps, so that the island's motion isn't held up.
+
 ### Fixed
 - Task Manager and the file's properties show the right version.
 

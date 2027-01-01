@@ -513,6 +513,29 @@ impl App {
     }
 
     /// Every ten seconds, how things stand, and at once if the mouse is held for nothing.
+    /// Whether another window lies over the island.
+    fn behind(&self) -> bool {
+        unsafe {
+            let mut me = RECT::default();
+            if GetWindowRect(self.hwnd, &mut me).is_err() {
+                return true;
+            }
+            let (x, y, a) = (me.left, me.top, self.region);
+            let (mut h, mut left) = (self.hwnd, 200);
+            while let Ok(above) = GetWindow(h, GW_HWNDPREV) {
+                let mut r = RECT::default();
+                if IsWindowVisible(above).as_bool() && GetWindowRect(above, &mut r).is_ok() && r.left < x + a.2 && r.right > x + a.0 && r.top < y + a.3 && r.bottom > y + a.1 {
+                    return true;
+                }
+                (h, left) = (above, left - 1);
+                if left == 0 {
+                    return true;
+                }
+            }
+            false
+        }
+    }
+
     fn check(&mut self, t: f64) {
         unsafe {
             // Tied to one window with no button down, the mouse would be lost to everything else.
@@ -1411,7 +1434,10 @@ impl App {
         if f != self.foreground {
             self.foreground = f;
             self.left_at = self.left_at.min(t); // Opened by key, and now something else is in use.
-            unsafe { let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+            // Windows can take many milliseconds for this while an app opens, so only where it is of use.
+            if self.behind() {
+                unsafe { let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+            }
         }
         // Windows does not always tell when the island shrinks away from under the pointer.
         if self.pointer.is_some() && self.press.is_none() && self.region != Default::default() {
