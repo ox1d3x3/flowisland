@@ -34,6 +34,11 @@ pub const HIT_H: f32 = 46.0;
 /// Results in view. The half one tells that there are more.
 pub const IN_VIEW: usize = 7;
 pub const SEARCH_W: f32 = 600.0;
+/// The bar in the middle of the screen.
+pub const BAR_W: f32 = 700.0;
+/// Its height with nothing typed.
+const BAR_H: f32 = 64.0;
+const BAR_TOP: f32 = 108.0;
 const SEARCH_TOP: f32 = 96.0;
 const SEARCH_FOOT: f32 = 40.0;
 
@@ -249,40 +254,79 @@ pub fn search_height(st: &Island) -> f32 {
     SEARCH_TOP + found_height(st).1 + SEARCH_FOOT
 }
 
-/// Something to type, and what was found for it.
-pub fn search(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
+pub fn bar_height(st: &Island, folded: bool) -> f32 {
+    if folded { BAR_H } else { BAR_TOP + found_height(st).1 + SEARCH_FOOT }
+}
+
+/// Its height with as many results as it can show.
+pub fn bar_most() -> f32 {
+    BAR_TOP + (IN_VIEW as f32 + 0.5) * HIT_H + SEARCH_FOOT
+}
+
+/// Something to type, and what was found for it. `bar` is the one in the middle of the screen, which
+/// has more room, and shows only the field while it is folded.
+pub fn search(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>, bar: bool) {
     let (r, s, fg) = (v.r, &v.st.search, v.pal.fg);
     let (x, w) = (r.x + PAD, r.w - 2.0 * PAD);
     hits.push(Hit { r, act: Act::Nothing, swipe: None });
-    glass(g, x + 8.0, r.y + 27.0, 1.25, v.pal.accent, 1.0);
-    let field = Rect::new(x + 30.0, r.y + 10.0, w - 30.0, 34.0);
+    let (font, space, head, chips) = if bar { (Font::Field, 6.4, BAR_TOP, BAR_H) } else { (Font::Clock, 5.6, SEARCH_TOP, 52.0) };
+    let field = if bar {
+        glass(g, x + 12.0, r.y + BAR_H / 2.0, 1.55, v.pal.accent, 1.0);
+        Rect::new(x + 40.0, r.y + 12.0, w - 40.0, 40.0)
+    } else {
+        glass(g, x + 8.0, r.y + 27.0, 1.25, v.pal.accent, 1.0);
+        Rect::new(x + 30.0, r.y + 10.0, w - 30.0, 34.0)
+    };
+    let my = field.centre().1;
     if s.text.is_empty() {
-        g.text("Apps, files, windows, settings, sums…", Font::Clock, Rect { x: field.x + 4.0, ..field }, fg, 0.32, Align::Left);
+        g.text("Apps, files, windows, settings, sums…", font, Rect { x: field.x + 4.0, ..field }, fg, 0.32, Align::Left);
     }
     // Spaces at the end of a text have no width of their own.
-    let wide = |t: &str| g.text_width(t.trim_end(), Font::Clock) + (t.len() - t.trim_end().len()) as f32 * 5.6;
+    let wide = |t: &str| g.text_width(t.trim_end(), font) + (t.len() - t.trim_end().len()) as f32 * space;
     let (tw, cw) = (wide(&s.text), wide(&s.text.chars().take(s.caret).collect::<String>()));
     let ghost = s.rest();
     // The caret stays in view.
     let over = (cw + 24.0 - field.w).max(0.0);
     g.clip_rect(field, |g| {
         if s.marked {
-            g.fill(Rect::new(field.x - over - 2.0, field.y + 4.0, tw + 4.0, 26.0), 5.0, v.pal.accent, 0.35);
+            g.fill(Rect::new(field.x - over - 2.0, my - 13.0, tw + 4.0, 26.0), 5.0, v.pal.accent, 0.35);
         }
-        g.text(&s.text, Font::Clock, Rect { x: field.x - over, w: tw + 12.0, ..field }, fg, 1.0, Align::Left);
+        g.text(&s.text, font, Rect { x: field.x - over, w: tw + 12.0, ..field }, fg, 1.0, Align::Left);
         if let Some(t) = &ghost {
             let lead = t.len() - t.trim_start().len();
-            g.text(t.trim_start(), Font::Clock, Rect { x: field.x - over + tw + 0.5 + lead as f32 * 5.6, ..field }, fg, 0.3, Align::Left);
+            g.text(t.trim_start(), font, Rect { x: field.x - over + tw + 0.5 + lead as f32 * space, ..field }, fg, 0.3, Align::Left);
         }
         if !s.marked && (v.now - s.since).rem_euclid(1.0) < 0.55 {
-            g.fill(Rect::new(field.x - over + cw + 0.5, field.y + 6.0, 2.0, 22.0), 1.0, v.pal.accent, 1.0);
+            g.fill(Rect::new(field.x - over + cw + 0.5, my - if bar { 13.0 } else { 11.0 }, 2.0, if bar { 26.0 } else { 22.0 }), 1.0, v.pal.accent, 1.0);
         }
     });
+
+    // How far it is unfolded. What is below the field comes in with that.
+    let shown = if bar { ((r.h - BAR_H) / 70.0).clamp(0.0, 1.0) } else { 1.0 };
+    let whole = g.fade;
+    if shown < 1.0 && s.text.is_empty() {
+        g.fade = whole * (1.0 - shown);
+        let t = "Suggestions";
+        let tw = g.text_width(t, Font::Small);
+        let b = Rect::new(x + w - tw - 38.0, my - 13.0, tw + 42.0, 26.0);
+        let a = if hot(v, b) { 1.0 } else { 0.5 };
+        g.fill(Rect::new(b.x + 2.0, my - 10.0, 22.0, 20.0), 6.0, fg, if a == 1.0 { 0.16 } else { 0.09 });
+        g.path(&[(b.x + 9.0, my - 2.0), (b.x + 13.0, my + 2.0), (b.x + 17.0, my - 2.0)], 1.6, fg, 0.75);
+        g.text(t, Font::Small, Rect { x: b.x + 31.0, w: tw + 6.0, ..b }, fg, a, Align::Left);
+        if shown < 0.5 {
+            hits.push(Hit { r: b, act: Act::Unfold, swipe: None });
+        }
+    }
+    if shown <= 0.02 {
+        g.fade = whole;
+        return;
+    }
+    g.fade = whole * shown;
 
     // One kind only.
     let mut cx = x - 2.0;
     for (o, name) in Only::ALL {
-        let b = Rect::new(cx, r.y + 52.0, g.text_width(name, Font::Pill) + 22.0, 26.0);
+        let b = Rect::new(cx, r.y + chips, g.text_width(name, Font::Pill) + 22.0, 26.0);
         let (on, over) = (o == s.only, hot(v, b));
         g.fill(b, 13.0, if on { v.pal.accent } else { fg }, if on { 0.24 } else if over { 0.12 } else { 0.06 });
         g.text(name, Font::Pill, b, fg, if on { 1.0 } else { 0.66 }, Align::Centre);
@@ -290,7 +334,7 @@ pub fn search(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         cx += b.w + 6.0;
     }
     let (full, seen) = found_height(v.st);
-    let y = r.y + SEARCH_TOP - 8.0;
+    let y = r.y + head - 8.0;
     if s.slow(v.now) {
         // A small light that goes to and fro while files are looked for.
         let at = if v.still { 0.5 } else { 0.5 - 0.5 * (v.now as f32 * 3.0).cos() };
@@ -370,6 +414,7 @@ pub fn search(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         g.text(&t, Font::Small, b, if hot(v, b) { fg } else { c }, if hot(v, b) { 0.9 } else { a }, Align::Right);
         hits.push(Hit { r: b, act: Act::Keys, swipe: None });
     }
+    g.fade = whole;
 }
 
 /// One thing that was found: its picture, its name and what it is.

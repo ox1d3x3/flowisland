@@ -115,6 +115,8 @@ pub enum Act {
     /// The other thing that can be done with it.
     TakeAlso(usize),
     CopyHit,
+    /// Shows what the search bar has before anything is typed.
+    Unfold,
     /// One kind of result.
     Only(crate::core::search::Only),
     /// A slider for a display, by its id, with its left edge and width. No id is for all.
@@ -1447,7 +1449,7 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         Page::Shelf => return pages::shelf(g, v, hits),
         Page::Clips => return pages::clips(g, v, hits),
         Page::Lyrics => return pages::lyrics(g, v, hits),
-        Page::Search => return pages::search(g, v, hits),
+        Page::Search => return pages::search(g, v, hits, false),
         Page::Screens | Page::Screen => return screens::page(g, v, hits),
     }
     let r = v.r;
