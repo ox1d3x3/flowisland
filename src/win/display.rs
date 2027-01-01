@@ -8,7 +8,7 @@ use super::{app, Msg, Ui};
 use crate::core::display::{night, rates, same, Dial, Display, Level, Night};
 use std::collections::BTreeMap;
 use std::mem::size_of;
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use windows::core::{w, Result, BSTR, HSTRING, PCWSTR};
 use windows::Win32::Devices::Display::*;
@@ -21,9 +21,8 @@ use windows::Win32::System::Wmi::*;
 
 #[derive(Debug, PartialEq)]
 pub enum Cmd {
-    /// Finds the displays and their brightness. `true` after Windows changed something about them,
-    /// which comes in several steps.
-    Look(bool),
+    /// Finds the displays and their brightness.
+    Look(Why),
     /// Everything this display can be told.
     More(String),
     Set(String, Dial, u32),
@@ -34,6 +33,23 @@ pub enum Cmd {
     Night(bool),
     /// The strength, and whether the slider is still being held.
     Warmth(f32, bool),
+}
+
+/// Asking a monitor can make the graphics driver miss a picture, so it waits until nothing moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Why {
+    /// The island is coming in.
+    Started,
+    /// The island is opening.
+    Opened,
+    /// Windows changed something about them, which comes in several steps.
+    Changed,
+}
+
+impl Why {
+    fn wait(self) -> Duration {
+        Duration::from_millis(match self { Why::Started => 5000, Why::Opened => 700, Why::Changed => 1500 })
+    }
 }
 
 pub enum News {
@@ -51,13 +67,37 @@ pub fn start(ui: Ui) -> Sender<Cmd> {
     std::thread::spawn(move || {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let mut w = Worker::default();
-        while let Ok(first) = rx.recv() {
-            if first == Cmd::Look(true) {
-                std::thread::sleep(Duration::from_millis(1500));
+        // When to look at them. What the user does goes first.
+        let mut due: Option<Instant> = None;
+        loop {
+            let got = match due {
+                Some(d) => rx.recv_timeout(d.saturating_duration_since(Instant::now())),
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            let mut all = vec![];
+            let now = got == Err(RecvTimeoutError::Timeout);
+            match got {
+                Ok(c) => {
+                    if c == Cmd::Look(Why::Changed) {
+                        std::thread::sleep(Why::Changed.wait()); // What was known before is no longer true.
+                    }
+                    all.push(c);
+                    all.extend(rx.try_iter());
+                }
+                Err(RecvTimeoutError::Timeout) => all.push(Cmd::Look(Why::Opened)),
+                Err(RecvTimeoutError::Disconnected) => return,
             }
-            let mut all = vec![first];
-            all.extend(rx.try_iter());
+            let _work = super::watch::work("displays");
             for c in newest(all) {
+                match c {
+                    Cmd::Look(why) if why != Why::Changed && !now => {
+                        let at = Instant::now() + why.wait();
+                        due = Some(due.map_or(at, |d| d.min(at)));
+                        continue;
+                    }
+                    Cmd::Look(_) => due = None,
+                    _ => {}
+                }
                 if let Some(n) = w.run(c) {
                     if !ui.send(Msg::Display(n)) {
                         return;
@@ -73,7 +113,9 @@ pub fn start(ui: Ui) -> Sender<Cmd> {
 fn newest(all: Vec<Cmd>) -> Vec<Cmd> {
     let same = |a: &Cmd, b: &Cmd| match (a, b) {
         (Cmd::Set(a, x, _), Cmd::Set(b, y, _)) => (a, x) == (b, y),
-        (Cmd::Warmth(..), Cmd::Warmth(..)) | (Cmd::Look(_), Cmd::Look(_)) | (Cmd::NightLook, Cmd::NightLook) | (Cmd::Night(_), Cmd::Night(_)) => true,
+        (Cmd::Warmth(..), Cmd::Warmth(..)) | (Cmd::NightLook, Cmd::NightLook) | (Cmd::Night(_), Cmd::Night(_)) => true,
+        // A change counts even if the island opens right after it.
+        (Cmd::Look(a), Cmd::Look(b)) => a == b,
         _ => false,
     };
     let mut v: Vec<Cmd> = vec![];
@@ -106,12 +148,27 @@ struct Worker {
     physical: Vec<PHYSICAL_MONITOR>,
     wmi: Option<IWbemServices>,
     warmed: Option<Instant>,
+    /// Nothing is built in, so there is no need to ask again until something changes.
+    no_panel: bool,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.let_go();
+    }
 }
 
 impl Worker {
+    fn let_go(&mut self) {
+        for p in self.physical.drain(..) {
+            unsafe { let _ = DestroyPhysicalMonitor(p.hPhysicalMonitor); }
+        }
+    }
+
     fn run(&mut self, c: Cmd) -> Option<News> {
         match c {
-            Cmd::Look(_) => {
+            Cmd::Look(why) => {
+                self.no_panel &= why != Why::Changed;
                 self.look();
                 Some(News::Found(self.all.iter().map(|k| k.d.clone()).collect()))
             }
@@ -216,15 +273,13 @@ impl Worker {
 
     fn look(&mut self) {
         let old: BTreeMap<String, Display> = self.all.drain(..).map(|k| (k.d.id.clone(), k.d)).collect();
-        for p in self.physical.drain(..) {
-            unsafe { let _ = DestroyPhysicalMonitor(p.hPhysicalMonitor); }
-        }
+        self.let_go();
         let paths = paths();
-        let panels = self.wmi().and_then(panels);
-        if panels.is_err() {
-            self.wmi = None; // Most often there is just no panel.
+        let panels = if self.no_panel { vec![] } else { self.wmi().and_then(panels).unwrap_or_default() };
+        if panels.is_empty() {
+            // One that is built in may only not be ready yet.
+            (self.wmi, self.no_panel) = (None, !paths.iter().any(|p| p.inside));
         }
-        let panels = panels.unwrap_or_default();
         for s in app::displays() {
             let mine = unsafe { physical(s.monitor) };
             let found: Vec<&Path> = paths.iter().filter(|p| p.gdi == s.name).collect();
@@ -566,4 +621,17 @@ pub fn report() -> String {
     }
     let there = |k| if value(k).is_some() { "there" } else { "not there yet" };
     s + &format!("  night light {:?}, state {}, settings {}\n", night_now(), there(STATE), there(SETTINGS))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_last_word() {
+        let set = |v| Cmd::Set("a".into(), Dial::Brightness, v);
+        assert_eq!(newest(vec![set(1), Cmd::NightLook, set(2), set(3)]), [Cmd::NightLook, set(3)]);
+        let (c, o) = (Cmd::Look(Why::Changed), Cmd::Look(Why::Opened));
+        assert_eq!(newest(vec![Cmd::Look(Why::Changed), Cmd::Look(Why::Opened), Cmd::Look(Why::Opened)]), [c, o]);
+    }
 }
