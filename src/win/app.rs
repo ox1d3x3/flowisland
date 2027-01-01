@@ -2368,7 +2368,7 @@ impl App {
     fn entries(&self) -> (Vec<Entry>, Offer) {
         let c = &self.cfg;
         // Headsets whose settings can be changed.
-        let sets: Vec<&Device> = self.st.devices.present().filter(|d| d.controls()).take(4).collect();
+        let sets: Vec<&Device> = self.st.devices.present().filter(|d| d.controls()).take(3).collect();
         let mut m: Vec<Entry> = vec![];
         let main = |id, text| Entry::Item { id, sign: Some(Sgn::Update), text, kind: menu::Kind::Main };
         match &self.update {
@@ -2476,7 +2476,7 @@ impl App {
                 let Some((_, o)) = self.menu.take() else { return };
                 self.left_at = now();
                 self.picked(n, &o);
-                if matches!(n, 13 | 14 | 21 | 23 | 24 | 25 | 140..=149) && self.st.expanded {
+                if matches!(n, 13 | 14 | 21 | 23 | 24 | 25 | 26 | 140..=149) && self.st.expanded {
                     self.reach = now() + REACH;
                 }
                 self.dirty = true;
