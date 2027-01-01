@@ -36,6 +36,11 @@
 - **What you copied.** The island keeps the last 30 texts and pictures you copied. Click one to copy it again. Open the list from the island, the taskbar icon's menu, or with Ctrl + Alt + C once shortcuts are on.
 - It leaves out what apps mark as private, as password managers do. The list is in memory only and is gone when FlowIsland closes. Switch it off under **Settings › Island › Clipboard**.
 
+## 1.23.1
+
+### Fixed
+- **Half a minute without an island after starting it.** It waited for the taskbar to show before it came in. Where the taskbar is hidden or changed by another program, that took 30 seconds each time. It now comes in at once when the desktop is already there.
+
 ## 1.23.0
 
 ### Added

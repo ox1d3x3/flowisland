@@ -2139,7 +2139,9 @@ impl App {
             self.st.opening = None;
         } else if at == f64::INFINITY {
             if self.demo || t > PATIENCE || shell::desktop() {
-                trace::note(|| "the desktop is there".into());
+                if t > 2.0 {
+                    shell::log(&format!("waited {t:.1} s for the desktop"));
+                }
                 self.st.opening = Some(t + 0.3);
             }
         } else if t >= at && !std::mem::replace(&mut self.came, true) {
@@ -3070,7 +3072,7 @@ impl App {
 
 const SAMPLE_ID: u32 = 0xF100_0000;
 /// Seconds to wait for the desktop.
-const PATIENCE: f64 = 30.0;
+const PATIENCE: f64 = 10.0;
 /// Seconds after scrolling through lyrics until they follow the song again.
 const READING: f64 = 5.0;
 /// Seconds the island stays open after a shortcut opened it.

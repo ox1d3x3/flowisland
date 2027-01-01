@@ -128,10 +128,14 @@ const NAME: PCWSTR = w!("FlowIsland");
 /// Given by our job at sign-in.
 pub const SIGN_IN: &str = "--sign-in";
 
-/// Whether the user's desktop and taskbar are there.
+/// Whether the user's desktop is there. Just after signing in, the taskbar tells when it is ready. It can also be
+/// hidden for good, or another program can have a window of that name, so it is not waited for later on.
 pub fn desktop() -> bool {
-    unsafe { !GetShellWindow().is_invalid() && FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|h| IsWindowVisible(h).as_bool()) }
+    unsafe { !GetShellWindow().is_invalid() && (FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|h| IsWindowVisible(h).as_bool()) || desktop_age().is_none_or(|s| s > SETTLED)) }
 }
+
+/// Seconds after which a desktop is ready, whatever its taskbar looks like.
+const SETTLED: f64 = 6.0;
 
 /// How many seconds ago the desktop's program started.
 pub fn desktop_age() -> Option<f64> {
