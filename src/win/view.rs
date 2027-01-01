@@ -100,6 +100,10 @@ pub enum Act {
     Files,
     Unshelve(String),
     ClearShelf,
+    /// Copies this again, by its number.
+    Clip(u64),
+    DropClip(u64),
+    ClearClips,
     /// Shows a file of the Downloads folder in Explorer, or the folder for an empty name.
     Reveal(String),
     WelcomeDone,
@@ -214,10 +218,10 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
             _ => return (168.0, 40.0),
         },
         Mode::Expanded if st.page == Page::Sound => (WIDE, 52.0 + sound_height(st, cfg).1 + 14.0),
-        Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices | Page::Battery | Page::Pc | Page::Shelf) => (WIDE, 50.0 + pages::height(st) + 14.0),
+        Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices | Page::Battery | Page::Pc | Page::Shelf | Page::Clips) => (WIDE, 50.0 + pages::height(st) + 14.0),
         Mode::Expanded if st.page == Page::Headset => (WIDE, 52.0 + headset_height(st).1 + 14.0),
         Mode::Expanded => {
-            let mut h = 52.0 + sensors_height(st) + st.downloads.active(now).len().min(3) as f32 * SENSOR_H + if meeting(st).is_some() { SENSOR_H } else { 0.0 } + if st.shelf.is_empty() { 0.0 } else { SENSOR_H };
+            let mut h = 52.0 + sensors_height(st) + st.downloads.active(now).len().min(3) as f32 * SENSOR_H + if meeting(st).is_some() { SENSOR_H } else { 0.0 } + if st.shelf.is_empty() && st.clips.list.is_empty() { 0.0 } else { SENSOR_H };
             if st.media.is_some() {
                 h += MEDIA_H;
             }
@@ -1065,6 +1069,10 @@ fn hud(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
             g.text(&u.app, Font::Title, t, v.pal.fg, 0.96, Align::Left);
             g.text(&format!("{} in use", u.what()), Font::Small, Rect { y: r.y + 30.0, h: 16.0, ..t }, v.pal.fg, 0.6, Align::Left);
         }
+        Some(Hud::Clipped(done)) => {
+            clip_sign(g, r.x + 20.0, cy, 1.0, if *done { v.pal.accent } else { v.pal.fix(RED) }, 1.0);
+            label(g, if *done { "Copied" } else { "Clipboard is busy" }, v.pal.fg);
+        }
         Some(Hud::Copied) => {
             let x = r.x + 19.0;
             g.line(&[(x - 5.0, cy), (x - 1.0, cy + 4.0), (x + 6.0, cy - 5.0)], 2.2, v.pal.fix(GREEN), 1.0);
@@ -1281,6 +1289,7 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         Page::Battery => return pages::battery(g, v, hits),
         Page::Pc => return pages::pc(g, v, hits),
         Page::Shelf => return pages::shelf(g, v, hits),
+        Page::Clips => return pages::clips(g, v, hits),
     }
     let r = v.r;
     let (x, right) = (r.x + PAD, r.x + r.w - PAD);
@@ -1383,13 +1392,26 @@ fn expanded(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         y += SENSOR_H;
     }
 
-    if !v.st.shelf.is_empty() {
-        let row = Rect::new(x - 8.0, y - 2.0, w + 16.0, SENSOR_H - 4.0);
-        g.fill(row, 11.0, v.pal.fg, if hot(v, row) { 0.13 } else { 0.06 });
-        tray(g, x + 10.0, row.centre().1, 1.0, v.pal.accent, 0.95);
-        g.text("Shelf", Font::Pill, Rect::new(x + 30.0, row.y, 100.0, row.h), v.pal.fg, 0.95, Align::Left);
-        g.text(&count(&v.st.shelf), Font::Small, Rect::new(right - 122.0, row.y, 120.0, row.h), v.pal.fg, 0.6, Align::Right);
-        hits.push(Hit { r: row, act: Act::Page(Page::Shelf), swipe: None });
+    // Side by side where both are there.
+    let (files, clips) = (!v.st.shelf.is_empty(), v.st.clips.list.len());
+    if files || clips > 0 {
+        let both = files && clips > 0;
+        let row = Rect::new(x - 8.0, y - 2.0, if both { (w + 10.0) / 2.0 } else { w + 16.0 }, SENSOR_H - 4.0);
+        let mut one = |g: &mut Gfx, row: Rect, name: &str, about: &str, page: Page| {
+            g.fill(row, 11.0, v.pal.fg, if hot(v, row) { 0.13 } else { 0.06 });
+            let (x, right) = (row.x + 8.0, row.x + row.w - 8.0);
+            let sign = if page == Page::Shelf { tray } else { clip_sign };
+            sign(g, x + 10.0, row.centre().1, 1.0, v.pal.accent, 0.95);
+            g.text(name, Font::Pill, Rect::new(x + 30.0, row.y, 100.0, row.h), v.pal.fg, 0.95, Align::Left);
+            g.text(about, Font::Small, Rect::new(right - 92.0, row.y, 90.0, row.h), v.pal.fg, 0.6, Align::Right);
+            hits.push(Hit { r: row, act: Act::Page(page), swipe: None });
+        };
+        if files {
+            one(g, row, "Shelf", &count(&v.st.shelf), Page::Shelf);
+        }
+        if clips > 0 {
+            one(g, if both { Rect { x: row.x + row.w + 6.0, ..row } } else { row }, "Clipboard", &clips.to_string(), Page::Clips);
+        }
         y += SENSOR_H;
     }
 
@@ -1943,6 +1965,13 @@ pub fn moon(g: &Gfx, x: f32, y: f32, r: f32, c: Rgb, a: f32) {
 }
 
 /// A tray with a sheet in it, about 16 units wide at `k` 1.
+/// Two sheets, one over the other.
+pub fn clip_sign(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
+    let w = 1.5 * k.sqrt();
+    g.frame_line(Rect::new(x - 2.6 * k, y - 3.2 * k, 9.0 * k, 10.4 * k), 2.4 * k, w, c, a);
+    g.path(&[(x - 4.8 * k, y + 3.4 * k), (x - 6.6 * k, y + 2.4 * k), (x - 6.6 * k, y - 5.4 * k), (x - 4.8 * k, y - 7.2 * k), (x + 1.4 * k, y - 7.2 * k), (x + 3.0 * k, y - 5.8 * k)], w, c, a * 0.75);
+}
+
 pub fn tray(g: &Gfx, x: f32, y: f32, k: f32, c: Rgb, a: f32) {
     g.path(&[(x - 7.5 * k, y + 1.0 * k), (x - 7.5 * k, y + 6.0 * k), (x + 7.5 * k, y + 6.0 * k), (x + 7.5 * k, y + 1.0 * k), (x + 3.2 * k, y + 1.0 * k), (x + 1.8 * k, y + 3.2 * k), (x - 1.8 * k, y + 3.2 * k), (x - 3.2 * k, y + 1.0 * k), (x - 7.5 * k, y + 1.0 * k)], 1.5 * k.sqrt(), c, a);
     g.path(&[(x - 4.6 * k, y - 1.8 * k), (x - 4.6 * k, y - 6.5 * k), (x + 4.6 * k, y - 6.5 * k), (x + 4.6 * k, y - 1.8 * k)], 1.5 * k.sqrt(), c, a * 0.75);

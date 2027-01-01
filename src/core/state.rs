@@ -2,6 +2,7 @@
 use super::agenda::{Agenda, Event, Known, Meeting, Stage};
 use super::audio::Audio;
 use super::calendar::Calendar;
+use super::clips::Clips;
 use super::device::{Device, Devices};
 use super::downloads::Downloads;
 use super::greet::Brief;
@@ -99,6 +100,8 @@ pub enum Hud {
     Update(UpdateNews),
     TimerDone,
     Copied,
+    /// The same for something from the list of what was copied, or whether that failed.
+    Clipped(bool),
     /// The microphone was muted, or not.
     Mic(bool),
     Quiet(bool),
@@ -142,6 +145,8 @@ pub enum Page {
     Pc,
     /// Files kept at hand.
     Shelf,
+    /// What was copied lately.
+    Clips,
 }
 
 pub struct Group {
@@ -184,6 +189,7 @@ pub struct Island {
     pub downloads: Downloads,
     pub progress: Progress,
     pub shelf: Vec<Item>,
+    pub clips: Clips,
     /// Files are being held over the island.
     pub dragged: bool,
     pub history: History,

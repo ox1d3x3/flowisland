@@ -99,6 +99,7 @@ pub enum Flag {
     Downloads,
     Progress,
     Shelf,
+    Clips,
     AutoUpdate,
     Detailed,
     Greet,
@@ -1059,6 +1060,8 @@ impl Pen<'_> {
                 self.card(y, v);
                 self.head(y, "File shelf");
                 self.card(y, vec![row("Drop files on the island", "They stay where they are, but are at hand to drag anywhere", flag(c.shelf_on, Flag::Shelf))]);
+                self.head(y, "Clipboard");
+                self.card(y, vec![row("Remember what was copied", "The last 30 texts and pictures, until FlowIsland closes. Not what apps mark as private", flag(c.clips, Flag::Clips))]);
                 self.head(y, "Weather");
                 let mut place = vec![("Choose a town…".to_string(), Do::Place)];
                 if c.place.is_some() {
@@ -1237,6 +1240,7 @@ impl Pen<'_> {
                         _ if here => "Escape keeps the old ones, Backspace removes them",
                         _ if i.taken.contains(&h) => "Windows or another app already uses these keys",
                         Hotkey::Open => "Copies the code, if it has one",
+                        Hotkey::Clipboard => "One click copies something again",
                         _ => "",
                     };
                     Row { on: c.keys.on, ..row(h.name(), about, Ctl::Buttons(vec![(s, Do::Record(h))])) }

@@ -3,6 +3,7 @@ pub mod audio;
 pub mod bands;
 pub mod battery;
 pub mod calendar;
+pub mod clips;
 pub mod config;
 pub mod device;
 pub mod downloads;

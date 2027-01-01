@@ -37,7 +37,7 @@ def entry(x, up):
     """Clicks this far from the left and the lower edge of the menu, in its own units."""
     r = wintypes.RECT(); u.GetWindowRect(wintypes.HWND(menu()), ctypes.byref(r)); k = (r.right - r.left) / 284
     click(int(r.left + x * k), int(r.bottom - up * k))
-def page(): choose(); entry(200, 211)  # This PC, seven lines and two gaps from below.
+def page(): choose(); entry(200, 244)  # This PC, eight lines and two gaps from below.
 def look(): return ImageGrab.grab((w // 2 - 120, 70, w // 2 + 120, 190)).convert("RGB")
 closed = look()
 def is_open(): return ImageChops.difference(closed, look()).getbbox() is not None
@@ -52,7 +52,7 @@ time.sleep(0.4)
 check("a click on the desktop closes it", not menu())
 choose()
 tell("menu", ImageGrab.grab((w - 720, max(0, h - 1000), w, h)).convert("RGB"))
-entry(210, 367); time.sleep(0.5)
+entry(210, 400); time.sleep(0.5)
 check("it stays open after a switch", menu())
 u.PostMessageW(wintypes.HWND(menu()), 0x100, 0x1B, 0); time.sleep(0.4)
 check("Escape closes it", not menu())

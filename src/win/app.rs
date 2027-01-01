@@ -4,7 +4,7 @@ use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::install;
 use super::menu::{self, item, Entry, Menu, Sign as Sgn};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{agenda, ask, audio, clock, devices, downloads, film, gear, guard, headset, installs, keep, media, notify, now, pages, quiet, screen, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
+use super::{agenda, ask, audio, clips, clock, devices, downloads, film, gear, guard, headset, installs, keep, media, notify, now, pages, quiet, screen, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
 use crate::core::agenda::Entry as Planned;
 use crate::core::audio::{Audio, Channel, Level, Profile, KINDS, MAX_PROFILES};
 use crate::core::calendar::Date;
@@ -238,6 +238,7 @@ struct App {
     updates: Option<Sender<update::Cmd>>,
     weather: Option<Sender<weather::Cmd>>,
     agenda: Option<Sender<agenda::Cmd>>,
+    clipboard: Option<clips::Clipboard>,
     /// The newest version, once found, and what can be done about it.
     update: Option<UpdateNews>,
     /// Late ones among the moving pictures since the detailed log last told.
@@ -487,7 +488,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, menu_gone: -1.0, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, agenda: None, update: None, check: settings::Check::Not, coming: None, even: (0, 0), held: None, greeter: Greeter::new(greet::FIRST), came: false, met: false, user: shell::user(), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, menu_gone: -1.0, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, agenda: None, clipboard: None, update: None, check: settings::Check::Not, coming: None, even: (0, 0), held: None, greeter: Greeter::new(greet::FIRST), came: false, met: false, user: shell::user(), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), pod: Spring::new(0.0, 0.8, 0.3), pod_w: Spring::new(34.0, 0.4, 0.1), hangs: true, aside: false, sample: None, installs: None, covers: None, covers_asked: false, quieter: None, quiet: None, quiet_at: f64::MIN, quiet_look: 0.0, content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -1009,6 +1010,18 @@ impl App {
                 agenda::News::Added => self.say("Added. Its meetings are on the calendar page"),
                 agenda::News::Refused(why) => self.say(why),
             },
+            Msg::Clip(n) => match n {
+                clips::News::New(w) => if self.cfg.clips {
+                    self.st.clips.add(w, unix());
+                    self.clamp_scroll();
+                },
+                clips::News::Copied(id) => {
+                    self.st.clips.first(id, unix());
+                    self.st.expanded = false;
+                    self.st.show_hud(Hud::Clipped(true), t);
+                }
+                clips::News::Busy => self.st.show_hud(Hud::Clipped(false), t),
+            },
             Msg::Headset(id, status) => {
                 if let (Status::Ready(s), Some(d)) = (&status, self.st.devices.list.iter_mut().find(|d| d.id == id)) {
                     if let Some(w) = s.power.worn() {
@@ -1244,6 +1257,14 @@ impl App {
                 Some((id, _)) => self.act(Act::Open(id)),
                 None => {}
             },
+            Hotkey::Clipboard if !self.full => {
+                if self.st.expanded && self.st.page == Page::Clips {
+                    return self.act(Act::Toggle);
+                }
+                self.open(Page::Clips);
+                self.foreground = unsafe { GetForegroundWindow() }.0 as isize;
+                self.left_at = t + KEY_OPEN;
+            }
             Hotkey::Dismiss => if let Some((id, _)) = shown {
                 self.act(Act::Dismiss(vec![id]));
             },
@@ -1561,6 +1582,16 @@ impl App {
                 self.cfg.shelf.clear();
                 self.shelf();
             }
+            Act::Clip(id) => {
+                if let (Some(c), Some(k)) = (self.st.clips.get(id), &self.clipboard) {
+                    k.send(clips::Cmd::Copy(id, c.what.clone()));
+                }
+            }
+            Act::DropClip(id) => {
+                self.st.clips.drop(id);
+                self.clamp_scroll();
+            }
+            Act::ClearClips => self.st.clips = Default::default(),
             Act::Reveal(name) => {
                 if let Some(d) = downloads::folder() {
                     if name.is_empty() { shell::open(d.to_string_lossy().into_owned()) } else { shell::reveal(d.join(name)) }
@@ -1846,6 +1877,9 @@ impl App {
             all - seen
         } else if self.st.page == Page::Shelf {
             let (all, seen) = pages::shelf_height(&self.st);
+            all - seen
+        } else if self.st.page == Page::Clips {
+            let (all, seen) = pages::clips_height(&self.st);
             all - seen
         } else if self.st.page == Page::Devices {
             let (all, seen) = pages::devices_height(&self.st);
@@ -2287,6 +2321,9 @@ impl App {
         }
         m.push(item(14, Sgn::Pc, "This PC"));
         m.push(item(21, Sgn::Shelf, "File shelf"));
+        if c.clips {
+            m.push(item(25, Sgn::Clips, "Clipboard"));
+        }
         if self.st.devices.present().next().is_some() {
             m.push(item(24, Sgn::Devices, "Batteries"));
         }
@@ -2367,7 +2404,7 @@ impl App {
                 let Some((_, o)) = self.menu.take() else { return };
                 self.left_at = now();
                 self.picked(n, &o);
-                if matches!(n, 13 | 14 | 21 | 23 | 24 | 140..=149) && self.st.expanded {
+                if matches!(n, 13 | 14 | 21 | 23 | 24 | 25 | 140..=149) && self.st.expanded {
                     self.reach = now() + REACH;
                 }
                 self.dirty = true;
@@ -2417,6 +2454,7 @@ impl App {
                 Do::When(t, if self.cfg.items.shows(t) { When::Off } else { t.on() })
             }
             21 => return self.open(Page::Shelf),
+            25 => return self.open(Page::Clips),
             81 => Do::Check,
             82 => Do::Update,
             83 => return shell::open(format!("{RELEASES}latest")),
@@ -2514,6 +2552,7 @@ impl App {
                     Flag::History => &mut c.battery_history,
                     Flag::Sensors => &mut c.sensors,
                     Flag::Shelf => &mut c.shelf_on,
+                    Flag::Clips => &mut c.clips,
                     Flag::Downloads => &mut c.downloads,
                     Flag::Progress => &mut c.progress,
                     Flag::AutoUpdate => &mut c.auto_update,
@@ -2685,6 +2724,12 @@ impl App {
         }
         if let Some(ui) = self.ui.clone().filter(|_| c.shelf_on != before.shelf_on) {
             shelf::accept(self.hwnd, ui, c.shelf_on);
+        }
+        if c.clips != before.clips {
+            if let Some(k) = &self.clipboard {
+                k.send(clips::Cmd::On(c.clips));
+            }
+            self.st.clips = Default::default();
         }
         if c.sensors != before.sensors {
             self.st.sensors = Default::default();
@@ -3022,6 +3067,7 @@ pub fn run() -> Result<()> {
     app.hush();
     shelf::accept(hwnd, ui.clone(), app.cfg.shelf_on);
     app.shelf();
+    app.clipboard = clips::start(ui.clone(), app.cfg.clips);
     if demo {
         app.quiet = Some(quiet::OFF.into());
         app.st.sync(vec![], &app.cfg, now());
@@ -3879,6 +3925,28 @@ fn snapshot(dir: &str) -> Result<()> {
     app.st.expanded = true;
     app.st.page = Page::Shelf;
     shot(&mut app, "93-shelf-empty");
+    {
+        use crate::core::clips::What;
+        app.st.page = Page::Clips;
+        shot(&mut app, "931-clips-empty");
+        let u = unix();
+        let small = sample_media().art.unwrap();
+        for (s, ago) in [("Thanks, see you on Monday at ten. Bring the plans for the second floor, please, and the list.", 7300), ("fn main() {\n    println!(\"hi\");\n}", 3700), ("sam@mail.example", 600), ("#2F9E8F", 300), ("https://github.com/ox1d3x3/flowisland", 100)] {
+            app.st.clips.add(What::Text(s.into()), u - ago);
+        }
+        app.st.clips.add(What::Picture { png: std::sync::Arc::new(vec![1]), size: (1920, 1080), small }, u);
+        app.pointer = Some((CANVAS_W / 2.0, 150.0));
+        shot(&mut app, "932-clips");
+        app.pointer = None;
+        app.st.page = Page::Home;
+        shot(&mut app, "933-panel-clips");
+        app.st.expanded = false;
+        app.st.show_hud(Hud::Clipped(true), now() + 60.0);
+        shot(&mut app, "934-clipped");
+        app.st.close_hud();
+        app.st.expanded = true;
+        app.st.page = Page::Shelf;
+    }
     let f = |path: &str, size, folder| Item { path: path.into(), size, folder, ..Default::default() };
     app.st.shelf = vec![f("C:\\Users\\me\\Holiday photos.zip", Some(214_000_000), false), f("C:\\Users\\me\\Invoices", None, true), Item { gone: true, ..f("D:\\Report 2026.docx", None, false) }];
     app.st.shelf[0].icon = sample_media().art;

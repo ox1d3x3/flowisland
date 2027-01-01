@@ -157,6 +157,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 - [Keyboard shortcuts](#keyboard-shortcuts) that work in every app, with keys of your choice.
 - Timers of 5, 15, 25 and 45 minutes, shown beside music when both run.
 - Laptop battery and charging messages.
+- **Clipboard**: the last 30 texts and pictures you copied. Click one to copy it again. It leaves out what apps mark as private, as password managers do.
 - **File shelf**: drag files onto the island, and out again wherever you need them. They stay where they are on your PC.
 - **Downloads**: while a browser saves to your Downloads folder, a bubble beside the island shows how much has arrived. Music and everything else stay on the island. Point at it for the name, and click it once the file is complete to find it in its folder.
 - **App and Windows updates**: a bubble pulls away from the island and shows how far they are, while the island carries on as usual. Microsoft Store apps and FlowIsland's own updates show a percentage. Windows and driver updates only show that they are under way, because Windows tells no more.
@@ -198,6 +199,7 @@ Switch them on under **Settings › Shortcuts**. Click one there to choose other
 | Ctrl + Alt + O | Switch to the next output |
 | Ctrl + Alt + P | Switch to the next sound profile |
 | Ctrl + Alt + Q | Quiet now, or not any more |
+| Ctrl + Alt + C | Show what was copied |
 
 On keyboards with an AltGr key, Ctrl + Alt is the same as AltGr. If you type characters with it, choose other keys.
 
@@ -219,6 +221,7 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 | | Size | 75% to 150% | 100% |
 | | Distance from the top | 0 to 40 | 8 |
 | | Display | Any connected one | The main one |
+| | Remember what was copied | On or off | On |
 | **Behaviour** | Open on hover | On or off, after 0.04 to 1 second | On, 0.08 seconds |
 | | Close after the pointer leaves | 0.2 to 3 seconds | 0.7 seconds |
 | | When idle | Stays bright, Dims, Hides; after 5 to 120 seconds; how bright | Dims to 42% after 20 seconds |
@@ -325,7 +328,7 @@ FlowIsland has no accounts or tracking. It connects to these places only:
 
 For the music bars, FlowIsland follows what the PC plays while music plays and the bars are on the screen. It turns the sound into four numbers at once, and nothing is kept or sent. It never uses the microphone.
 
-Notifications are kept in memory only. The settings file holds your choices, the town you picked, the ids of devices you unticked, your sound profiles, where the files on the shelf are, the names you let through quiet hours, the apps that sent notifications with your rule for each, and a count per app of what you open and dismiss. **Settings › Alerts › Forget what it learned** clears those counts and every app without a rule. The detailed log, if you switch it on, notes kinds of events only, never titles, texts, files or people, and stays on your PC. A second file, `batteries.json`, holds thirty days of battery levels by device id; **Settings › Batteries** deletes it.
+Notifications and what you copied are kept in memory only, and are gone when FlowIsland closes. What an app marks as private, as password managers do, is never kept. **Settings › Island** switches the clipboard list off. The settings file holds your choices, the town you picked, the ids of devices you unticked, your sound profiles, where the files on the shelf are, the names you let through quiet hours, the apps that sent notifications with your rule for each, and a count per app of what you open and dismiss. **Settings › Alerts › Forget what it learned** clears those counts and every app without a rule. The detailed log, if you switch it on, notes kinds of events only, never titles, texts, files or people, and stays on your PC. A second file, `batteries.json`, holds thirty days of battery levels by device id; **Settings › Batteries** deletes it.
 
 ## Ideas
 
