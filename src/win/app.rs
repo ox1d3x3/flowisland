@@ -11,7 +11,7 @@ use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
 use crate::core::device::{Class, Device, Event, Link};
 use crate::core::progress::{End, Job, Source as From};
 use crate::core::history::History;
-use crate::core::greet::{Brief, Facts, Greeter, Line, Part, Sign};
+use crate::core::greet::{self, Brief, Facts, Greeter, Line, Part, Sign};
 use crate::core::headset::{Brand, Choice, Power, Powers, State, Status, Switch, Topic};
 use crate::core::items::{Set, Thing, When};
 use crate::core::keys::{Combo, Hotkey};
@@ -184,6 +184,10 @@ struct Offer {
 
 struct App {
     hwnd: HWND,
+    /// The island has begun to come in.
+    came: bool,
+    /// Something was shown since the start.
+    met: bool,
     g: Gfx,
     st: Island,
     cfg: Config,
@@ -462,7 +466,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, menu_gone: -1.0, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, update: None, check: settings::Check::Not, coming: None, even: (0, 0), held: None, greeter: Greeter::default(), user: shell::user(), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, menu_gone: -1.0, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, update: None, check: settings::Check::Not, coming: None, even: (0, 0), held: None, greeter: Greeter::new(greet::FIRST), came: false, met: false, user: shell::user(), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), pod: Spring::new(0.0, 0.8, 0.3), pod_w: Spring::new(34.0, 0.4, 0.1), hangs: true, aside: false, sample: None, installs: None, covers: None, covers_asked: false, quieter: None, quiet: None, quiet_at: f64::MIN, quiet_look: 0.0, content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -1132,6 +1136,9 @@ impl App {
         if !show && !self.cfg.greet {
             return;
         }
+        if self.st.calendar.long.is_empty() {
+            self.turn_calendar(0);
+        }
         let list: Vec<&Device> = self.st.devices.present().filter(|d| !d.charging).collect();
         let low = list.into_iter().filter(|d| d.battery.is_some()).min_by_key(|d| d.battery);
         let battery = low.map(|d| (d.name.clone(), d.battery.unwrap_or(0), self.st.history.left(d).map(crate::core::history::span)));
@@ -1144,9 +1151,14 @@ impl App {
         let lines = if show {
             self.greeter.sample(&f)
         } else {
-            let free = self.mode == Mode::Idle && !self.st.expanded && !self.full && self.lit && !self.st.quiet && self.pointer.is_none() && self.menu.is_none()
+            let free = self.st.mode(t) == Mode::Idle && !self.st.expanded && !self.full && self.lit && !self.st.quiet && self.pointer.is_none() && self.menu.is_none()
                 && self.st.sensors.list.is_empty() && !self.st.progress.busy() && self.st.downloads.active(t).is_empty();
-            self.greeter.next(self.cfg.greet_every, free, &f).unwrap_or_default()
+            // The weather may come after the rest, as the network does.
+            let late = if free || self.st.brief.is_some() { self.greeter.late(&f) } else { vec![] };
+            if let (Some(b), false) = (&mut self.st.brief, late.is_empty()) {
+                return b.lines.extend(late);
+            }
+            if late.is_empty() { self.greeter.next(self.cfg.greet_every, free, &f).unwrap_or_default() } else { late }
         };
         if let Some(b) = Brief::new(lines, t) {
             (self.st.expanded, self.st.brief) = (false, Some(b));
@@ -1664,12 +1676,36 @@ impl App {
         }
     }
 
+    /// Lets the island come in once the desktop is there. Returns whether it is about to or does.
+    fn opening(&mut self, t: f64) -> bool {
+        let Some(at) = self.st.opening else { return false };
+        if self.full {
+            self.st.opening = None;
+        } else if at == f64::INFINITY {
+            if self.demo || t > PATIENCE || shell::desktop() {
+                trace::note(|| "the desktop is there".into());
+                self.st.opening = Some(t + 0.3);
+            }
+        } else if t >= at && !std::mem::replace(&mut self.came, true) {
+            self.w.snap(20.0);
+            self.h.snap(20.0);
+            self.top.snap(-26.0);
+            self.alpha.snap(1.0);
+            self.st.opening = Some(t);
+        }
+        true
+    }
+
     /// Moves everything forward. Returns true while something is still moving.
     fn step(&mut self, dt: f32) -> bool {
         let t = now();
         let hold = self.st.dragged || self.pointer.is_some() || self.press.is_some() || self.menu.is_some();
+        let opening = self.opening(t);
         if !self.full {
             self.st.tick(t, hold);
+        }
+        if opening && self.st.opening.is_none() {
+            self.greet(t, false); // Right out of it.
         }
         if self.st.expanded && !hold && t > self.reach && t - self.left_at > secs(self.cfg.close_after) {
             self.st.expanded = false;
@@ -1763,7 +1799,7 @@ impl App {
         self.rows = if mode == Mode::Expanded { view::rows(&self.st.groups(&self.cfg.habits, unix())) } else { vec![] };
         self.clamp_scroll();
         if mode != self.mode {
-            let growing = matches!(mode, Mode::Expanded | Mode::Peek(_) | Mode::Welcome | Mode::Volume | Mode::Brief);
+            let growing = matches!(mode, Mode::Expanded | Mode::Peek(_) | Mode::Welcome | Mode::Volume | Mode::Brief | Mode::Opening);
             self.side = 0.0;
             let (k, b) = self.cfg.motion.feel();
             self.w.tune(k * if growing { 0.42 } else { 0.36 }, b * if growing { 0.26 } else { 0.12 });
@@ -1800,7 +1836,7 @@ impl App {
         self.w.target = w;
         self.h.target = h;
         self.bubble.target = (mode == Mode::Activity && self.st.live_media(t) && self.st.timer_end.is_some()) as u8 as f32;
-        self.pod.target = (self.st.progress.busy() && !self.full && mode != Mode::Welcome) as u8 as f32;
+        self.pod.target = (self.st.progress.busy() && !self.full && !matches!(mode, Mode::Welcome | Mode::Opening)) as u8 as f32;
         if self.pod.target > 0.0 {
             let room = CANVAS_W - 11.0 - (CANVAS_W + w) / 2.0 - self.bubble.target * 40.0;
             let least = view::pod_width(&self.g, &self.st, h, false);
@@ -1816,7 +1852,7 @@ impl App {
         // What should always show and a microphone in use keep the island dimly visible.
         let pinned = view::pinned(&self.st, &self.cfg);
         self.alpha.target = match self.cfg.idle {
-            _ if self.full => 0.0,
+            _ if self.full || mode == Mode::Opening && !self.came => 0.0,
             IdleMode::Dim if idle => dim,
             // Not quite zero, so the pointer can still find it.
             IdleMode::Hide if idle && !pinned => 0.012,
@@ -1873,7 +1909,7 @@ impl App {
             moving |= self.slide.step(dt);
         }
         // Words on their way in. After that the sign lives on at the pace of the music bars.
-        moving |= self.age(t).is_some_and(|a| a < 2.0);
+        moving |= self.age(t).is_some_and(|a| a < 2.0) || mode == Mode::Opening && self.came;
         if mode == Mode::Expanded && self.st.page == Page::Pc {
             self.st.stats.ease(dt);
         }
@@ -1951,6 +1987,9 @@ impl App {
                 let r = r + secs(self.cfg.hover_delay);
                 next = Some(next.map_or(r, |n| n.min(r)));
             }
+            if mode == Mode::Opening && !self.came {
+                next = Some(t + 0.05);
+            }
             match next {
                 Some(d) => { SetTimer(Some(self.hwnd), DEADLINE, (((d - t) * 1000.0).ceil() as i64 + 1).clamp(1, 3_600_000) as u32, None); }
                 None => { let _ = KillTimer(Some(self.hwnd), DEADLINE); }
@@ -1995,6 +2034,9 @@ impl App {
         watch::at(watch::SHOW);
         if self.g.present(self.hwnd, x, y, rows, self.alpha.pos.clamp(0.004, 1.0)).is_err() {
             self.dirty = true;
+        }
+        if !std::mem::replace(&mut self.met, true) {
+            shell::log(&format!("first picture {:.2} s after the program was opened", shell::own_age()));
         }
         if !std::mem::replace(&mut self.shown, true) {
             unsafe { let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE); }
@@ -2516,6 +2558,8 @@ impl App {
 }
 
 const SAMPLE_ID: u32 = 0xF100_0000;
+/// Seconds to wait for the desktop.
+const PATIENCE: f64 = 30.0;
 /// Seconds the island stays open after a shortcut opened it.
 const KEY_OPEN: f64 = 8.0;
 /// The same after the taskbar's menu, unless the pointer arrives.
@@ -2687,6 +2731,8 @@ fn window(name: PCWSTR, direct: bool) -> Result<HWND> {
 }
 
 pub fn run() -> Result<()> {
+    now(); // The clock starts here.
+    let opened = shell::own_age();
     let args: Vec<String> = std::env::args().collect();
     // Before anything else: this runs with Windows' own rights, and must not listen to other words.
     if let Some(code) = install::job(&args) {
@@ -2729,6 +2775,10 @@ pub fn run() -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(100)); // The one that crashed is on its way out.
     };
     let demo = args.iter().any(|a| a == "--demo");
+    let signed_in = args.iter().any(|a| a == shell::SIGN_IN);
+    if signed_in && matches!(shell::startup(), shell::Startup::Off | shell::Startup::Barred) {
+        return Ok(()); // Switched off since, in Task Manager or elsewhere.
+    }
     let path = shell::data_dir().join("settings.json");
     let cfg = Config::load(&path);
     trace::set(cfg.detailed_log);
@@ -2746,6 +2796,13 @@ pub fn run() -> Result<()> {
     install::refresh();
     shell::mend_startup();
     trace::note(|| format!("starts with Windows {:?}", shell::startup()));
+    let updated = args.iter().any(|a| a == "--updated");
+    if !again && !updated && !demo {
+        shell::log(&format!("started {}, {}", if signed_in { "at sign-in" } else { "by hand or Windows' list" }, shell::desktop_age().map_or("before the desktop".into(), |s| format!("{s:.0} s after the desktop"))));
+        trace::note(|| format!("loaded in {opened:.2} s, ready to draw {:.2} s later", now()));
+        app.greeter.from = 0.0;
+        app.st.opening = app.animate.then_some(f64::INFINITY);
+    }
     let ui = Ui { tx, hwnd: hwnd.0 as isize };
     app.ui = Some(ui.clone());
     app.bind_keys();
@@ -2806,8 +2863,8 @@ pub fn run() -> Result<()> {
             p.turn(settings::Tab::About);
         }
     }
-    let end = args.iter().position(|a| a == "--seconds").and_then(|i| args.get(i + 1)?.parse::<f64>().ok());
-    let r = main_loop(&mut app, end);
+    let number = |w: &str| args.iter().position(|a| a == w).and_then(|i| args.get(i + 1)?.parse::<f64>().ok());
+    let r = main_loop(&mut app, number("--seconds"), number("--fault"));
     shell::tray(hwnd, WM_TRAY, false);
     // Nobody answers its clicks from here on, and after an update this copy stays a while to see
     // whether the new one runs.
@@ -2865,7 +2922,7 @@ fn finish_update(app: &mut App, v: &str, settings: bool) {
     }
 }
 
-fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
+fn main_loop(app: &mut App, end: Option<f64>, fault: Option<f64>) -> Result<()> {
     let mut m = MSG::default();
     let mut moving = true;
     let mut film = Film::default();
@@ -2926,6 +2983,9 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
             if !what.is_empty() && now() - from > 0.012 {
                 trace::note(|| format!("slow: {what} took {:.0} ms", 1000.0 * (now() - from)));
             }
+        }
+        if fault.is_some_and(|f| now() > f) {
+            panic!("asked for, as a test");
         }
         if end.is_some_and(|e| now() > e) {
             film.tell(app, true);
@@ -3114,7 +3174,7 @@ fn record(dir: &str) -> Result<()> {
     film(1.0);
     let hwnd = window(w!("FlowIslandFilm"), false)?;
     let (_tx, rx) = channel();
-    let mut app = App::new(hwnd, Gfx::new(CANVAS_W, CANVAS_H, 2.0, false)?, rx, Config::default(), PathBuf::new(), true)?;
+    let mut app = App::new(hwnd, Gfx::new(CANVAS_W, CANVAS_H, 2.0, false)?, rx, Config { notch: std::env::args().any(|a| a == "--notch"), ..Default::default() }, PathBuf::new(), true)?;
     (app.animate, app.fahrenheit, app.clock, app.date) = (true, false, "9:41".into(), "Thu 31 Dec".into());
     app.battery = None;
     app.st.sync(vec![], &app.cfg, now());
@@ -3173,7 +3233,11 @@ fn record(dir: &str) -> Result<()> {
         }
     };
     let away = (700.0, 470.0);
-    app.step(1.0);
+    // It comes in and says hello.
+    (app.user, app.greeter.from) = ("Sam".into(), 0.0);
+    app.st.opening = Some(1.3);
+    play(&mut app, &mut panel, away, 9.3, None, false);
+    app.st.brief = None;
     play(&mut app, &mut panel, away, 1.0, None, false);
     // Rest on the island and it opens. Then choose the weather.
     play(&mut app, &mut panel, (500.0, 24.0), 1.5, None, false);

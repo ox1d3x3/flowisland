@@ -9,6 +9,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 W, H = 1000, 620
+IW = 700  # How wide the picture of the island is.
 folder = pathlib.Path(sys.argv[1])
 lines = [list(map(float, s.split())) for s in (folder / "list.txt").read_text().splitlines()]
 
@@ -52,15 +53,15 @@ def picture(n):
         out.paste((10, 10, 20), (0, 0), shade.filter(ImageFilter.GaussianBlur(16)))
         m = mask(size, (0, 0, size[0] - 1, size[1] - 1), 11, 2).point(lambda v: int(v * window))
         out.paste(win, at, m)
-    raw = np.frombuffer((folder / f"i{n:04}").read_bytes(), np.uint8).reshape(-1, 1080, 4).astype(float)
+    raw = np.frombuffer((folder / f"i{n:04}").read_bytes(), np.uint8).reshape(-1, 2 * IW, 4).astype(float)
     # Wine doesn't clip drawing to the island's shape, so it is done here.
-    m = np.array(mask((1080, raw.shape[0]), (2 * x - 1, 2 * y - 1, 2 * (x + w) + 1, 2 * (y + h) + 1), 2 * r + 1)) / 255.0
+    m = np.array(mask((2 * IW, raw.shape[0]), (2 * x - 1, 2 * y - 1, 2 * (x + w) + 1, 2 * (y + h) + 1), 2 * r + 1)) / 255.0
     raw *= m[..., None]
     rows = raw.shape[0] // 2 * 2
-    small = raw[:rows].reshape(rows // 2, 2, 540, 2, 4).mean((1, 3))
+    small = raw[:rows].reshape(rows // 2, 2, IW, 2, 4).mean((1, 3))
     a = np.array(out).astype(float)
-    left = (W - 540) // 2
-    spot = a[: rows // 2, left : left + 540][: H]
+    left = (W - IW) // 2
+    spot = a[: rows // 2, left : left + IW][: H]
     small = small[: spot.shape[0]]
     spot[:] = spot * (1 - small[..., 3:] / 255) + small[..., 2::-1]
     out = Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))

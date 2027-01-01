@@ -1046,7 +1046,7 @@ impl Pen<'_> {
                 self.card(y, vec![row("Music on the island", "Always keeps it there while it is paused", pick(&c.music, &[("Always", When::Always), ("While it plays", When::Needed), ("Off", When::Off)], Do::Music))]);
                 self.head(y, "Greeting and news");
                 let mut v = vec![
-                    row("Greet me", "Hello and the weather a minute after the start, then something new now and then", flag(c.greet, Flag::Greet)),
+                    row("Greet me", "Hello and a summary after the start, then something new now and then", flag(c.greet, Flag::Greet)),
                     row("Something new every", "Never over music, notifications, full screen or quiet hours", Ctl::Dial(Dial::GreetEvery)),
                     row("Your name", if c.name.is_empty() { "As your Windows account has it" } else { c.name.as_str() }, Ctl::Buttons(vec![("Show it now".into(), Do::Greet), ("Change…".into(), Do::Name)])),
                 ];

@@ -32,7 +32,9 @@ pub fn start(ui: Ui, on: bool, place: Option<Place>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let (mut on, mut place) = (on, place);
-        let mut next = Instant::now() + Duration::from_secs(2);
+        let mut next = Instant::now() + Duration::from_millis(200);
+        // Right after signing in there is often no network yet.
+        let mut quick = [2, 3, 5, 10, 20, 40].map(Duration::from_secs).into_iter();
         let mut got: Option<Instant> = None;
         loop {
             let left = if on { next.saturating_duration_since(Instant::now()) } else { Duration::from_secs(86_400) };
@@ -69,7 +71,8 @@ pub fn start(ui: Ui, on: bool, place: Option<Place>) -> Sender<Cmd> {
                     let ok = matches!(news, News::Now(_));
                     if ok { got = Some(Instant::now()) }
                     // Windows' answer about the location rarely changes by itself.
-                    next = Instant::now() + if ok || matches!(news, News::NoLocation) { EVERY } else { SOON };
+                    let usual = if ok || matches!(news, News::NoLocation) { EVERY } else { SOON };
+                    next = Instant::now() + if ok || got.is_some() { usual } else { quick.next().unwrap_or(usual) };
                     if !ui.send(Msg::Weather(news)) { return }
                 }
             }

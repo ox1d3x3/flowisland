@@ -2,8 +2,10 @@
 use super::weather::{degrees, hour, sky, words, Sky, Weather};
 use std::collections::HashMap;
 
-/// Seconds after the start before the first greeting.
+/// Seconds before the first greeting where the start was not the user's: after an update, or a crash.
 pub const FIRST: f64 = 60.0;
+/// Weather that comes this long after the greeting still belongs to it.
+const LATE: f64 = 300.0;
 /// Away for this long, and coming back is worth a greeting.
 const GONE: f64 = 30.0 * 60.0;
 /// Without a key or the mouse for this long, nobody is there to read.
@@ -14,6 +16,8 @@ const AGAIN: f64 = 60.0 * 60.0;
 const SOONER: f64 = 20.0 * 60.0;
 /// How long each line stays.
 const STAYS: f64 = 4.2;
+/// How long where there are more to come.
+const MANY: f64 = 3.4;
 /// Likely enough to take an umbrella, and unlikely enough to leave it.
 const WET: u8 = 50;
 const DRY: u8 = 30;
@@ -68,7 +72,7 @@ impl Brief {
         &self.lines[self.at]
     }
     pub fn until(&self) -> f64 {
-        self.since + STAYS
+        self.since + if self.lines.len() > 2 { MANY } else { STAYS }
     }
     /// Goes on to the next line when it is time. False after the last one.
     pub fn step(&mut self, now: f64) -> bool {
@@ -112,6 +116,10 @@ enum Topic {
 
 #[derive(Default)]
 pub struct Greeter {
+    /// Nothing before this time.
+    pub from: f64,
+    /// The first greeting was given without the weather, at this time.
+    owes: Option<f64>,
     /// The part of the day last greeted, and when.
     hello: Option<(i64, Part, f64)>,
     /// The user went away since.
@@ -122,11 +130,14 @@ pub struct Greeter {
 }
 
 impl Greeter {
+    pub fn new(from: f64) -> Self {
+        Self { from, ..Default::default() }
+    }
     /// What to show now, if anything. To be asked about every second. `every` is in minutes, and
     /// `free` says that nothing else wants the island; until then things wait.
     pub fn next(&mut self, every: u32, free: bool, f: &Facts) -> Option<Vec<Line>> {
         self.gone |= f.idle > GONE;
-        if !free || f.idle > ABSENT || f.now < FIRST {
+        if !free || f.idle > ABSENT || f.now < self.from {
             return None;
         }
         let here = part(f.minute);
@@ -136,9 +147,14 @@ impl Greeter {
             Some((day, p, _)) => (self.gone || p != here || day != f.day && here == Part::Morning, self.gone && p == here && day == f.day),
         };
         let lines = if greet {
-            self.hello = Some((f.day, here, f.now));
+            let first = self.hello.replace((f.day, here, f.now)).is_none();
             self.gone = false;
-            self.hello(here, back, f)
+            let mut v = self.hello(here, back, f);
+            if first {
+                self.owes = f.weather.is_none().then_some(f.now);
+                self.summary(&mut v, f);
+            }
+            v
         } else if f.now - self.last >= every as f64 * 60.0 {
             // Nothing new now may be something new in a minute.
             self.news(f).into_iter().collect()
@@ -152,11 +168,38 @@ impl Greeter {
         Some(lines)
     }
 
+    /// The weather, where it was not known yet when the PC started and is now.
+    pub fn late(&mut self, f: &Facts) -> Vec<Line> {
+        if f.weather.is_none() || self.owes.is_none() {
+            return vec![];
+        }
+        let mut v = vec![];
+        if self.owes.take().is_some_and(|t| f.now - t < LATE) {
+            self.weather(&mut v, f);
+            self.last = f.now;
+        }
+        v
+    }
+
     /// All there is to say, for a look at it.
     pub fn sample(&mut self, f: &Facts) -> Vec<Line> {
         self.last = f.now;
         self.said.clear();
-        self.hello(part(f.minute), false, f)
+        let mut v = self.hello(part(f.minute), false, f);
+        self.summary(&mut v, f);
+        v
+    }
+
+    /// More that is good to know at the start of the day's work.
+    fn summary(&mut self, v: &mut Vec<Line>, f: &Facts) {
+        for t in [Topic::Battery, Topic::Tomorrow, Topic::Waiting] {
+            // Here the level is worth a line also while it is fine.
+            let l = about(t, f).or_else(|| charge(f).filter(|_| t == Topic::Battery));
+            if let Some(l) = l.filter(|_| v.len() < 5) {
+                self.said.insert(t, (l.title.clone(), f.now));
+                v.push(l);
+            }
+        }
     }
 
     fn hello(&mut self, p: Part, back: bool, f: &Facts) -> Vec<Line> {
@@ -168,13 +211,17 @@ impl Greeter {
         };
         let title = if f.name.is_empty() { words.to_string() } else { format!("{words}, {}", f.name) };
         let mut v = vec![Line { sign: Sign::Part(p), title, about: f.date.into() }];
+        self.weather(&mut v, f);
+        v
+    }
+
+    fn weather(&mut self, v: &mut Vec<Line>, f: &Facts) {
         for t in [Topic::Now, Topic::Change] {
             if let Some(l) = about(t, f) {
                 self.said.insert(t, (l.title.clone(), f.now));
                 v.push(l);
             }
         }
-        v
     }
 
     /// What was not said for the longest time, of what is new or was long ago.
@@ -195,6 +242,17 @@ impl Greeter {
         self.said.insert(t, (l.title.clone(), f.now));
         Some(l)
     }
+}
+
+/// The emptiest device.
+fn charge(f: &Facts) -> Option<Line> {
+    let (name, level, left) = f.battery.as_ref()?;
+    let about = match left {
+        Some(l) => format!("About {l} left"),
+        None if *level <= PLENTY => "Time to think of charging it".into(),
+        None => "The lowest of your wireless devices".into(),
+    };
+    Some(Line { sign: Sign::Battery(*level), title: format!("{name} is at {level}%"), about })
 }
 
 fn about(t: Topic, f: &Facts) -> Option<Line> {
@@ -226,8 +284,8 @@ fn about(t: Topic, f: &Facts) -> Option<Line> {
             Line { sign: Sign::Sky(d.code, true), title: format!("Tomorrow {} to {}", deg(d.low), deg(d.high)), about: words(d.code).into() }
         }
         Topic::Battery => {
-            let (name, level, left) = f.battery.as_ref().filter(|b| b.1 <= PLENTY)?;
-            Line { sign: Sign::Battery(*level), title: format!("{name} is at {level}%"), about: left.as_ref().map_or("Time to think of charging it".into(), |l| format!("About {l} left")) }
+            f.battery.as_ref().filter(|b| b.1 <= PLENTY)?;
+            charge(f)?
         }
         Topic::Waiting => {
             let n = (f.waiting > 0).then_some(f.waiting)?;
@@ -251,7 +309,7 @@ mod tests {
 
     #[test]
     fn greets_once_for_each_part_of_the_day() {
-        let (mut g, w) = (Greeter::default(), weather());
+        let (mut g, w) = (Greeter { from: 60.0, ..Default::default() }, weather());
         assert_eq!(g.next(10, true, &facts(59.0, 540, Some(&w))), None);
         assert_eq!(g.next(10, false, &facts(61.0, 540, Some(&w))), None); // Music plays. It waits.
         let v = g.next(10, true, &facts(200.0, 544, Some(&w))).unwrap();
@@ -291,6 +349,22 @@ mod tests {
         // An hour later the same may be said again.
         assert_eq!(g.next(10, true, &with(4300.0, Some(&w), 80)), None);
         assert_eq!(g.next(10, true, &with(4900.0, Some(&w), 80)).unwrap()[0].title, "1 notification waiting");
+    }
+
+    #[test]
+    fn says_at_the_start_what_is_good_to_know() {
+        let (mut g, w) = (Greeter::default(), weather());
+        let all = |now, w| Facts { battery: Some(("Ear (2)".into(), 80, None)), waiting: 2, ..facts(now, 1100, w) };
+        let v = g.next(10, true, &all(1.5, None)).unwrap();
+        assert_eq!(v.iter().map(|l| l.title.as_str()).collect::<Vec<_>>(), ["Good evening, Sam", "Ear (2) is at 80%", "2 notifications waiting"]);
+        assert_eq!(g.late(&all(2.0, None)), vec![]);
+        // The network was not there yet.
+        assert_eq!(g.late(&all(4.0, Some(&w)))[0].title, "18° and partly cloudy");
+        assert_eq!(g.late(&all(5.0, Some(&w))), vec![]);
+        let mut g = Greeter::default();
+        let v = g.next(10, true, &all(1.5, Some(&w))).unwrap();
+        assert_eq!((v.len(), v[1].title.as_str(), v[3].title.as_str()), (5, "18° and partly cloudy", "Tomorrow 12° to 24°"));
+        assert_eq!(g.late(&all(5.0, Some(&w))), vec![]);
     }
 
     #[test]

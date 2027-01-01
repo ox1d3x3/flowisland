@@ -25,7 +25,7 @@ class Run:
 
 d = os.path.join(os.environ["LOCALAPPDATA"], "FlowIsland"); os.makedirs(d, exist_ok=True)
 keep = os.path.join(d, "settings.json")
-def settings(**a): open(keep, "w").write(json.dumps({"weather": False, "welcomed": True, "sound": False, **a}))
+def settings(**a): open(keep, "w").write(json.dumps({"weather": False, "welcomed": True, "sound": False, "greet": False, **a}))
 w = u.GetSystemMetrics(0)
 def key(c): u.keybd_event(c, 0, 0, 0); time.sleep(0.03); u.keybd_event(c, 0, 2, 0); time.sleep(0.15)
 u.SetCursorPos(5, u.GetSystemMetrics(1) // 2)
