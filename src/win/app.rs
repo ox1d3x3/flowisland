@@ -15,6 +15,7 @@ use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
 use crate::core::device::{Class, Device, Event, Link};
 use crate::core::progress::{End, Job, Source as From};
 use crate::core::history::History;
+use crate::core::hover::Hover;
 use crate::core::greet::{self, Brief, Facts, Greeter, Line, Part, Sign};
 use crate::core::headset::{Brand, Choice, Power, Powers, State, Status, Switch, Topic};
 use crate::core::items::{Set, Thing, When};
@@ -285,7 +286,7 @@ struct App {
     pod: Spring,
     pod_w: Spring,
     hangs: bool,
-    /// The pointer is on that bubble, not on the island.
+    /// The pointer is on that bubble or right beside the island, not on it.
     aside: bool,
     /// Since when a sample of it runs.
     sample: Option<f64>,
@@ -338,8 +339,8 @@ struct App {
     left_at: f64,
     /// A page chosen in the taskbar's menu stays this long, so that the pointer can get there.
     reach: f64,
-    /// Since when the pointer rests on the closed island. None once that has had its effect.
-    rests: Option<f64>,
+    /// Whether the pointer came to the island and rests there.
+    hover: Hover,
     /// Windows is set to a region that uses °F.
     fahrenheit: bool,
     active_at: f64,
@@ -519,7 +520,7 @@ impl App {
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
             tone: Spring::new(back.is_light() as u8 as f32, 0.45, 0.0), back, second: accent,
             vol: Spring::new(0.0, 0.22, 0.0), beat: f32::NAN, peak: Default::default(), metering: Default::default(), bars_were: 0, only_bars: false, ghost: (0.0, Rect::default()), lineup: 0, side: 0.0, turned: 0.0, animate: shell::animations(),
-            windows_light, panel: None, sliding: None, mode: Mode::Idle, page: Page::Home, accent, accent_to: accent, system_accent: accent, pointer: None, left_at: 0.0, reach: 0.0, rests: None, fahrenheit: uses_fahrenheit(),
+            windows_light, panel: None, sliding: None, mode: Mode::Idle, page: Page::Home, accent, accent_to: accent, system_accent: accent, pointer: None, left_at: 0.0, reach: 0.0, hover: Hover::default(), fahrenheit: uses_fahrenheit(),
             active_at: now(), press: None, clock, date, battery: system::battery(), output: None, volume: None, full: false, foreground: 0,
             shift: (0, 0), shift_at: now(), shown: false, lit: true, told: 0.0, told_devices: vec![], card_at: 0.0, card_tries: 0, tint: Default::default(), dirty: true, tick_ms: 0, bars_on: false, place: Default::default(), region: Default::default(), pace: Pace::new(refresh_rate(monitor)), hz: refresh_rate(monitor), demo, cfg,
         };
@@ -653,15 +654,15 @@ impl App {
                         let _ = TrackMouseEvent(&mut t);
                     }
                 }
-                if self.pointer.is_none() {
-                    self.rests = Some(now());
-                }
                 (self.pointer, self.reach) = (Some(p), 0.0);
-                // The bubble beside the island is no reason to open the island.
-                let aside = matches!(self.hit(p), Some(Hit { act: Act::Updates(_), .. }));
-                if std::mem::replace(&mut self.aside, aside) != aside {
-                    self.rests = (!aside).then(now);
-                }
+                let r = self.rect();
+                // The window is a little larger than what can be seen. The bubble beside it is no reason to open the island.
+                let on = match self.hit(p) {
+                    Some(h) => !matches!(h.act, Act::Updates(_)),
+                    None => self.st.expanded || Rect::new(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0).has(p),
+                };
+                self.aside = !on;
+                self.hover.moved(cursor(), on, now());
                 // Reaching for the small volume message opens the full card.
                 if matches!(self.st.hud(), Some(Hud::Volume { .. })) && self.mode == Mode::Hud {
                     self.st.show_volume(now());
@@ -700,12 +701,16 @@ impl App {
             Ev::Leave => {
                 self.pointer = None;
                 self.aside = false;
-                self.rests = None;
+                self.hover.left();
                 self.left_at = now();
+                // Open, the island can be narrower than it was. Leave some time to follow it.
+                if self.st.expanded && self.hover.stays(cursor()) {
+                    self.reach = self.reach.max(now() + FOLLOW);
+                }
                 self.wake_up();
             }
             Ev::Down(x, y) => {
-                self.rests = None; // Whoever clicks has decided.
+                self.hover.done(); // Whoever clicks has decided.
                 let p = (x / s, y / s);
                 let h = self.hit(p).map(|h| (h.act.clone(), h.swipe.clone()));
                 let (act, swipe) = h.map_or((None, None), |h| (Some(h.0), h.1));
@@ -736,7 +741,7 @@ impl App {
                 }
             }
             Ev::Wheel(d, shift) => {
-                self.rests = None;
+                self.hover.done();
                 // An open panel with nothing to scroll leaves the wheel to the volume too.
                 if self.st.expanded && self.st.page == Page::Home && self.most_scroll() <= 0.0 {
                     let at = self.st.audio.out.map_or(0.5, |l| l.at);
@@ -1920,7 +1925,8 @@ impl App {
             }
         }
         if on {
-            (self.pointer, self.rests, self.aside) = (None, None, false);
+            (self.pointer, self.aside) = (None, false);
+            self.hover.left();
         }
     }
 
@@ -2184,8 +2190,8 @@ impl App {
             self.sample = self.sample.filter(|_| part < 1.0);
         }
         // A resting pointer opens the whole island, to choose from.
-        if self.cfg.hover && !self.full && self.press.is_none() && self.rests.is_some_and(|r| t - r >= secs(self.cfg.hover_delay)) {
-            self.rests = None;
+        if self.cfg.hover && !self.full && self.press.is_none() && self.hover.since().is_some_and(|r| t - r >= secs(self.cfg.hover_delay)) {
+            self.hover.opens(cursor());
             if !self.st.expanded && matches!(self.mode, Mode::Idle | Mode::Activity | Mode::Brief) {
                 self.st.open_group = None;
                 self.open(Page::Home);
@@ -2282,6 +2288,7 @@ impl App {
             self.active_at = t;
             trace::note(|| format!("now {mode:?}, page {:?}", self.page));
             self.mode = mode;
+            self.hover.changed(cursor());
         }
         self.pass(self.st.gaming && matches!(mode, Mode::Gaming | Mode::Hud));
         self.content.target = 1.0;
@@ -2466,7 +2473,7 @@ impl App {
                 let c = self.reach.max(self.left_at + secs(self.cfg.close_after));
                 next = Some(next.map_or(c, |n| n.min(c)));
             }
-            if let Some(r) = self.rests.filter(|_| self.cfg.hover && matches!(mode, Mode::Idle | Mode::Activity | Mode::Brief)) {
+            if let Some(r) = self.hover.since().filter(|_| self.cfg.hover && matches!(mode, Mode::Idle | Mode::Activity | Mode::Brief)) {
                 let r = r + secs(self.cfg.hover_delay);
                 next = Some(next.map_or(r, |n| n.min(r)));
             }
@@ -3070,6 +3077,13 @@ impl App {
     }
 }
 
+/// Where the pointer is on the screen.
+fn cursor() -> (i32, i32) {
+    let mut p = POINT::default();
+    unsafe { let _ = GetCursorPos(&mut p); }
+    (p.x, p.y)
+}
+
 const SAMPLE_ID: u32 = 0xF100_0000;
 /// Seconds to wait for the desktop.
 const PATIENCE: f64 = 10.0;
@@ -3077,6 +3091,8 @@ const PATIENCE: f64 = 10.0;
 const READING: f64 = 5.0;
 /// Seconds the island stays open after a shortcut opened it.
 const KEY_OPEN: f64 = 8.0;
+/// Seconds it stays open for a pointer that is beside it once it is open.
+const FOLLOW: f64 = 2.0;
 /// The same after the taskbar's menu, unless the pointer arrives.
 const REACH: f64 = 5.0;
 
@@ -3769,10 +3785,12 @@ fn record(dir: &str) -> Result<()> {
             let r = app.rect();
             let over = Rect::new(r.x - 4.0, 0.0, r.w + 8.0, r.y + r.h + 4.0).has(p);
             if over && app.pointer.is_none() {
-                app.rests = Some(t);
+                app.hover.left();
+                app.hover.moved((i32::MAX / 2, 0), true, t);
             }
             if !over && app.pointer.is_some() {
-                (app.rests, app.left_at) = (None, t);
+                app.hover.left();
+                app.left_at = t;
             }
             app.pointer = over.then_some(p);
             app.active_at = t;
@@ -3830,7 +3848,7 @@ fn record(dir: &str) -> Result<()> {
     // The wheel.
     play(&mut app, &mut panel, (500.0, 24.0), 0.55, None, false);
     for _ in 0..12 {
-        app.rests = None;
+        app.hover.left();
         if let Some(l) = &mut app.st.audio.out {
             l.at = (l.at + 0.02).min(1.0);
         }

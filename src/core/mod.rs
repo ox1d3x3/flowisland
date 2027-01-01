@@ -18,6 +18,7 @@ pub mod place;
 pub mod privacy;
 pub mod progress;
 pub mod history;
+pub mod hover;
 pub mod keys;
 pub mod lyrics;
 pub mod pace;
