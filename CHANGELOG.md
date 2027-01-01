@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.28.0
+
+### Added
+- **Search everything.** The quick search has grown into one field for the whole PC: apps, files and folders, open windows, the pages of Windows' settings, what you copied, sums, units such as `10 km in miles`, number bases, timers, commands after `>` and the web after `?`. It can also put the PC to sleep, restart it or empty the Recycle Bin. What could cost you work asks once more.
+- **Your own keys for it.** Alt + Space and Ctrl + Space are one click away under **Settings › Search and keys**, and any other keys can be pressed in. The search has its own switch now, so it works without the other shortcuts, and it is on from the start with Ctrl + Alt + Space.
+- **A new look.** A wider panel whose results glide to their places, a mark that follows the arrow keys, the rest of the name shown in grey as you type (Right takes it over), and one kind of result at a time with Tab.
+- **More to do with a result.** Ctrl + Enter starts an app as administrator, shows a file in its folder or closes a window. Ctrl + C copies a path. The foot of the panel shows what works, and can be clicked.
+- Type a path such as `C:\` to walk through folders.
+- The text can be edited anywhere now: arrow keys, Home, End, Delete, and Ctrl + A to mark all of it.
+
+### Good to know
+- Files are found by name through Windows' own index. Nothing typed leaves the PC, unless you press Enter on a web result, which opens in your browser.
+- PowerToys Run uses Alt + Space as well. Give it other keys or switch it off before you choose those here.
+
 ## 1.27.1
 
 ### Fixed

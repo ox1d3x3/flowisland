@@ -4,10 +4,11 @@ use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::install;
 use super::menu::{self, item, Entry, Menu, Sign as Sgn};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{agenda, apps, ask, audio, clips, clock, devices, downloads, film, gear, guard, headset, installs, keep, lyrics, media, notify, now, pages, quiet, screen, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
+use super::{agenda, apps, ask, audio, clips, clock, devices, downloads, film, find, gear, guard, headset, installs, keep, lyrics, media, notify, now, orders, pages, quiet, screen, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
 use crate::core::agenda::Entry as Planned;
 use crate::core::games::{Cover, Gaming};
-use crate::core::search::{self, Todo};
+use crate::core::clips::What;
+use crate::core::search::{self, File, Todo};
 use crate::core::lyrics::{Found, Show, Song, Words};
 use crate::core::audio::{Audio, Channel, Level, Profile, KINDS, MAX_PROFILES};
 use crate::core::calendar::Date;
@@ -90,7 +91,7 @@ pub enum Ev {
     Offer(isize, menu::Ev),
     /// A keyboard shortcut, by its place in `Hotkey::ALL`.
     Hotkey(usize),
-    /// Typed into the quick search: a key that is no letter, and whether Ctrl is held.
+    /// Typed into the search: a key that is no letter, and whether Ctrl is held.
     Key(VIRTUAL_KEY, bool),
     Char(char),
     /// Another window has the keyboard now.
@@ -258,8 +259,13 @@ struct App {
     clipboard: Option<clips::Clipboard>,
     lyrics: Option<Sender<Song>>,
     apps: Option<Sender<apps::Cmd>>,
-    /// While the quick search has the keyboard: who had it before.
+    /// While the search has the keyboard: who had it before.
     typing: Option<HWND>,
+    finder: Option<Sender<find::Cmd>>,
+    /// The files last asked for.
+    sought: String,
+    /// Where the mark on the chosen result is, in rows.
+    pick: Spring,
     /// Clicks go through the island to the game below.
     through: bool,
     covers_at: f64,
@@ -514,7 +520,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, menu_gone: -1.0, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, agenda: None, clipboard: None, lyrics: None, apps: None, typing: None, through: false, covers_at: f64::MIN, read_at: f64::MIN, update: None, check: settings::Check::Not, coming: None, even: (0, 0), held: None, greeter: Greeter::new(greet::FIRST), came: false, met: false, user: shell::user(), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, menu_gone: -1.0, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, agenda: None, clipboard: None, lyrics: None, apps: None, typing: None, finder: None, sought: String::new(), pick: Spring::new(0.0, 0.2, 0.12), through: false, covers_at: f64::MIN, read_at: f64::MIN, update: None, check: settings::Check::Not, coming: None, even: (0, 0), held: None, greeter: Greeter::new(greet::FIRST), came: false, met: false, user: shell::user(), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), pod: Spring::new(0.0, 0.8, 0.3), pod_w: Spring::new(34.0, 0.4, 0.1), hangs: true, aside: false, sample: None, installs: None, covers: None, covers_asked: false, quieter: None, quiet: None, quiet_at: f64::MIN, quiet_look: 0.0, content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -779,7 +785,7 @@ impl App {
                     self.st.show_volume(now());
                     self.wake_up();
                 } else {
-                    self.scroll.target -= d * 58.0;
+                    self.scroll.target -= d * if self.st.page == Page::Search { 92.0 } else { 58.0 };
                     self.read_at = now();
                     self.clamp_scroll();
                     self.wake_up();
@@ -814,7 +820,7 @@ impl App {
             }
             Ev::Key(k, ctrl) if self.typing.is_some() => self.key(k, ctrl),
             Ev::Char(c) if self.typing.is_some() => if self.st.search.add(c) {
-                self.look();
+                self.look(true);
             },
             Ev::Key(..) | Ev::Char(_) => {}
             Ev::Unfocused => if self.typing.take().is_some() {
@@ -1072,10 +1078,22 @@ impl App {
                 apps::News::All(v) => {
                     self.st.search.apps = v;
                     if self.typing.is_some() {
-                        self.look();
+                        self.look(false);
                     }
                 }
                 apps::News::Icon(id, i) => { self.st.search.icons.insert(id, i.map(std::sync::Arc::new)); }
+            },
+            Msg::Find(n) => match n {
+                find::News::Windows(v) => if self.typing.is_some() {
+                    self.st.search.windows = v;
+                    self.look(false);
+                },
+                // Not for a text that has changed since.
+                find::News::Files(q, v) => if self.typing.is_some() && q == self.sought {
+                    (self.st.search.files, self.st.search.found_for, self.st.search.busy) = (v, q, false);
+                    self.look(false);
+                },
+                find::News::Icon(p, i) => { self.st.search.icons.insert(p, i.map(std::sync::Arc::new)); }
             },
             Msg::Clip(n) => match n {
                 clips::News::New(w) => if self.cfg.clips {
@@ -1281,8 +1299,8 @@ impl App {
     /// Asks Windows for the shortcuts in use, or gives them back.
     fn bind_keys(&mut self) {
         // While a new one is being typed, the old ones must reach the settings window.
-        let free = !self.cfg.keys.on || self.panel.as_ref().is_some_and(|p| p.recording());
-        if if free { self.keys.is_empty() } else { self.keys == self.cfg.keys.map } {
+        let want = if self.panel.as_ref().is_some_and(|p| p.recording()) { BTreeMap::new() } else { self.cfg.keys.live() };
+        if self.keys == want {
             return;
         }
         self.taken.clear();
@@ -1291,7 +1309,7 @@ impl App {
                 unsafe { let _ = UnregisterHotKey(Some(self.hwnd), i as i32); }
             }
         }
-        self.keys = if free { BTreeMap::new() } else { self.cfg.keys.map.clone() };
+        self.keys = want;
         for (i, h) in Hotkey::ALL.iter().enumerate() {
             let Some(c) = self.keys.get(h) else { continue };
             let mut m = MOD_NOREPEAT;
@@ -1665,7 +1683,13 @@ impl App {
                 self.clamp_scroll();
             }
             Act::Search => self.search(),
-            Act::Take(i) => self.take(i),
+            Act::Take(i) => self.take(i, false),
+            Act::TakeAlso(i) => self.take(i, true),
+            Act::CopyHit => self.key(VK_C, true),
+            Act::Only(o) => {
+                self.st.search.only = o;
+                self.look(true);
+            }
             Act::Keys => {
                 self.open_settings();
                 if let Some(p) = &mut self.panel {
@@ -1775,88 +1799,201 @@ impl App {
         }
     }
 
-    /// Opens the quick search and takes the keyboard.
+    /// Opens the search and takes the keyboard.
     fn search(&mut self) {
         if self.full || self.st.welcome {
             return;
         }
         let s = &mut self.st.search;
-        s.text.clear();
-        if s.icons.len() > 80 {
+        s.clear();
+        s.windows.clear();
+        s.clips = self.st.clips.list.iter().filter(|c| matches!(c.what, What::Text(_))).map(|c| (c.id, c.what.line())).collect();
+        if s.icons.len() > 160 {
             s.icons.clear();
         }
+        self.sought.clear();
+        self.pick.snap(0.0);
         self.open(Page::Search);
         if let (None, Some(ui)) = (&self.apps, &self.ui) {
             self.apps = Some(apps::start(ui.clone()));
         }
+        if let (None, Some(ui)) = (&self.finder, &self.ui) {
+            self.finder = Some(find::start(ui.clone()));
+        }
         if let Some(t) = &self.apps {
             let _ = t.send(apps::Cmd::List);
+        }
+        if let Some(t) = &self.finder {
+            let _ = t.send(find::Cmd::Windows);
         }
         let before = unsafe { GetForegroundWindow() };
         let ours = before == self.hwnd || unsafe { SetForegroundWindow(self.hwnd) }.as_bool();
         trace::note(|| format!("search: {}", if ours { "has the keyboard" } else { "without the keyboard" }));
         self.foreground = unsafe { GetForegroundWindow() }.0 as isize;
         self.typing = Some(if before == self.hwnd { HWND::default() } else { before });
-        self.look();
+        self.look(true);
     }
 
-    /// Looks for what is typed, and for the icons of what is found.
-    fn look(&mut self) {
-        self.st.search.look(&self.cfg.used);
-        let s = &mut self.st.search;
-        for h in &s.hits {
-            if let (search::Hit::App(a), Some(t)) = (h, &self.apps) {
-                if !s.icons.contains_key(&a.id) {
-                    s.icons.insert(a.id.clone(), None);
-                    let _ = t.send(apps::Cmd::Icon(a.id.clone()));
+    /// Looks for what is typed, and for the files and pictures that go with it. Not `typed`: only
+    /// more was found for the same text.
+    fn look(&mut self, typed: bool) {
+        let t = now();
+        if typed {
+            self.st.search.since = t;
+            self.scroll.target = 0.0;
+            let want = self.st.search.wants_files().map(String::from);
+            match want {
+                None => {
+                    self.st.search.files.clear();
+                    (self.st.search.busy, self.sought) = (false, String::new());
                 }
+                Some(q) if q != self.sought => if let Some(t) = &self.finder {
+                    self.st.search.busy = t.send(find::Cmd::Files(q.clone())).is_ok();
+                    self.sought = q;
+                },
+                _ => {}
             }
         }
-        self.st.search.since = now();
+        self.st.search.look(&self.cfg.used, typed, t);
+        let s = &mut self.st.search;
+        let mut others = vec![];
+        let top = (self.scroll.target / pages::HIT_H) as usize;
+        for h in s.hits.iter().skip(top).take(pages::IN_VIEW + 1) {
+            match h {
+                search::Hit::App(a) => if let Some(t) = &self.apps {
+                    if !s.icons.contains_key(&a.id) {
+                        s.icons.insert(a.id.clone(), None);
+                        let _ = t.send(apps::Cmd::Icon(a.id.clone()));
+                    }
+                },
+                search::Hit::File(File { path: p, .. }) | search::Hit::Window(search::Window { icon: p, .. }) if !p.is_empty() && !s.icons.contains_key(p) => others.push(p.clone()),
+                _ => {}
+            }
+        }
+        if let (Some(t), false) = (&self.finder, others.is_empty()) {
+            let _ = t.send(find::Cmd::Icons(others));
+        }
+        self.pick.target = self.st.search.at as f32;
         self.wake_up();
     }
 
     fn key(&mut self, k: VIRTUAL_KEY, ctrl: bool) {
+        let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+        let s = &mut self.st.search;
+        let mut typed = true;
         match k {
             VK_ESCAPE => self.st.expanded = false,
-            VK_BACK => {
-                self.st.search.back(ctrl);
-                return self.look();
+            VK_BACK => s.back(ctrl),
+            VK_DELETE => s.delete(ctrl),
+            VK_V if ctrl => shell::paste(self.hwnd).unwrap_or_default().chars().for_each(|c| { s.add(c); }),
+            VK_TAB => s.turn(if shift { -1 } else { 1 }),
+            VK_RIGHT if !ctrl && s.complete() => {}
+            _ => typed = false,
+        }
+        if k == VK_ESCAPE {
+            return self.wake_up();
+        }
+        if typed {
+            return self.look(true);
+        }
+        match k {
+            VK_LEFT => s.left(ctrl),
+            VK_RIGHT => s.right(ctrl),
+            VK_HOME => s.jump(false),
+            VK_END => s.jump(true),
+            VK_A if ctrl => s.mark(),
+            VK_C if ctrl => {
+                let c = if s.marked { Some(s.text.clone()) } else { s.hits.get(s.at).and_then(|h| h.copies()).map(String::from) };
+                if let Some(c) = c {
+                    self.act(Act::Copy(c));
+                }
             }
-            VK_UP => self.st.search.step(-1),
-            VK_DOWN | VK_TAB => self.st.search.step(1),
-            VK_RETURN => return self.take(self.st.search.at),
-            VK_V if ctrl => {
-                shell::paste(self.hwnd).unwrap_or_default().chars().for_each(|c| { self.st.search.add(c); });
-                return self.look();
+            VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT => {
+                let (at, last) = (s.at as isize, s.hits.len() as isize - 1);
+                let page = pages::IN_VIEW as isize - 1;
+                s.step(match k {
+                    VK_UP => -1,
+                    VK_DOWN => 1,
+                    // Ends at the ends, where the arrows go round.
+                    VK_PRIOR => -page.min(at),
+                    _ => page.min((last - at).max(0)),
+                });
+                self.pick.target = s.at as f32;
+                let (y, seen) = (s.at as f32 * pages::HIT_H, pages::found_height(&self.st).1);
+                self.scroll.target = self.scroll.target.clamp((y + pages::HIT_H - seen).max(0.0), y);
+                self.look(false); // For the pictures of those that come into view.
             }
+            VK_RETURN => return self.take(self.st.search.at, ctrl),
             _ => return,
         }
         self.st.search.since = now();
         self.wake_up();
     }
 
-    /// Does what was found.
-    fn take(&mut self, i: usize) {
+    /// Does what was found, or the other thing that can be done with it.
+    fn take(&mut self, i: usize, also: bool) {
         let Some(h) = self.st.search.hits.get(i).cloned() else { return };
+        if also && h.also().is_none() {
+            return;
+        }
         let t = now();
+        // The keyboard goes to what opens.
+        let leave = |me: &mut Self| {
+            me.typing = None;
+            me.st.expanded = false;
+        };
         match h {
             search::Hit::App(a) => {
-                self.typing = None; // The keyboard goes to the app.
-                self.st.expanded = false;
-                shell::open_app(&a.id);
+                leave(self);
+                if also { orders::run(format!("shell:AppsFolder\\{}", a.id), String::new(), true) } else { shell::open_app(&a.id) }
                 search::count(&mut self.cfg.used, &a.id);
                 self.save = true;
+            }
+            search::Hit::File(f) => {
+                leave(self);
+                if also { shell::reveal(f.path.into()) } else { orders::run(f.path, String::new(), false) }
+            }
+            search::Hit::Window(w) => if also {
+                find::close(w.id);
+                self.st.search.windows.retain(|o| o.id != w.id);
+                self.look(false);
+            } else {
+                leave(self);
+                find::switch(w.id);
+            },
+            search::Hit::Pane(i) => {
+                leave(self);
+                shell::open(format!("ms-settings:{}", search::pane(i).0));
+            }
+            search::Hit::Link(s) => {
+                leave(self);
+                orders::run(s, String::new(), false);
+            }
+            search::Hit::Web(q) => {
+                leave(self);
+                orders::run(self.cfg.engine.address(&q), String::new(), false);
+            }
+            search::Hit::Run(c) => {
+                leave(self);
+                let (a, b) = orders::split(&c);
+                orders::run(a, b, also);
+            }
+            search::Hit::Clip(id, _) => {
+                self.st.expanded = false;
+                self.act(Act::Clip(id));
             }
             search::Hit::Sum(_, s) => self.act(Act::Copy(s)),
             search::Hit::Timer(s) => {
                 (self.st.timer_len, self.st.timer_end) = (s, Some(t + s));
                 self.st.expanded = false;
             }
+            search::Hit::Do(d) if d.grave() && !(self.st.search.sure && i == self.st.search.at) => {
+                (self.st.search.at, self.st.search.sure) = (i, true);
+                self.pick.target = i as f32;
+            }
             search::Hit::Do(d) => match d {
                 Todo::Settings => {
-                    self.typing = None;
-                    self.st.expanded = false;
+                    leave(self);
                     self.open_settings();
                 }
                 Todo::Clipboard | Todo::Calendar | Todo::Weather | Todo::Shelf | Todo::Pc | Todo::Lyrics => {
@@ -1869,9 +2006,10 @@ impl App {
                         Todo::Quiet => self.hotkey(Hotkey::Quiet),
                         Todo::Mic => self.hotkey(Hotkey::Mic),
                         Todo::StopTimer => self.st.timer_end = None,
-                        _ => if let Err(e) = unsafe { LockWorkStation() } {
+                        Todo::Lock => if let Err(e) = unsafe { LockWorkStation() } {
                             shell::log(&format!("could not lock: {e}"));
                         },
+                        d => orders::carry_out(d),
                     }
                 }
             },
@@ -2134,6 +2272,9 @@ impl App {
         } else if self.st.page == Page::Clips {
             let (all, seen) = pages::clips_height(&self.st);
             all - seen
+        } else if self.st.page == Page::Search {
+            let (all, seen) = pages::found_height(&self.st);
+            all - seen
         } else if self.st.page == Page::Lyrics {
             pages::lyrics_scroll(&self.st)
         } else if self.st.page == Page::Devices {
@@ -2383,7 +2524,7 @@ impl App {
                 self.g.forget();
             }
         }
-        for s in [&mut self.w, &mut self.h, &mut self.top, &mut self.bubble, &mut self.pod, &mut self.pod_w, &mut self.content, &mut self.light, &mut self.alpha, &mut self.scroll, &mut self.tone, &mut self.vol] {
+        for s in [&mut self.w, &mut self.h, &mut self.top, &mut self.bubble, &mut self.pod, &mut self.pod_w, &mut self.content, &mut self.light, &mut self.alpha, &mut self.scroll, &mut self.tone, &mut self.vol, &mut self.pick] {
             if !self.animate {
                 s.snap(s.target);
             }
@@ -2403,6 +2544,7 @@ impl App {
         if mode == Mode::Expanded && self.st.page == Page::Pc {
             self.st.stats.ease(dt);
         }
+        moving |= self.animate && mode == Mode::Expanded && self.st.page == Page::Search && (self.st.search.moving(t) || self.st.search.slow(t));
         self.timers(mode, t);
         moving
     }
@@ -2513,7 +2655,7 @@ impl App {
         let v = View {
             st: &self.st, cfg: &self.cfg, mode: self.mode, rows: &self.rows, r, bubble: self.bubble.pos, pod: (self.pod.pos, self.pod_w.pos, self.hangs), pal: self.palette(),
             content: self.content.pos, age: self.age(now()), ghost: (self.ghost.0 * self.ghost.0, self.ghost.1), side: self.side, vol: self.vol.pos, beat: self.beat, bars: self.peak.bars().filter(|_| self.metering == audio::Follow::Bars), pointer: self.pointer, light: self.light.pos,
-            swipe: self.sliding.as_ref().map(|i| (i[0], self.slide.pos)), scroll: self.scroll.pos,
+            swipe: self.sliding.as_ref().map(|i| (i[0], self.slide.pos)), scroll: self.scroll.pos, pick: self.pick.pos, still: !self.animate,
             now: now(), unix: unix(), clock: &self.clock, date: &self.date, fahrenheit: self.fahrenheit(), battery: self.battery,
         };
         match self.g.frame(|g| view::draw(g, &v)).and_then(|h| h) {
@@ -2603,7 +2745,7 @@ impl App {
         if c.weather() {
             m.push(item(23, Sgn::Weather, "Weather"));
         }
-        m.push(item(27, Sgn::Search, "Quick search"));
+        m.push(item(27, Sgn::Search, "Search"));
         m.push(item(14, Sgn::Pc, "This PC"));
         m.push(item(21, Sgn::Shelf, "File shelf"));
         if c.clips {
@@ -2855,6 +2997,7 @@ impl App {
                     Flag::QuietCodes => &mut c.quiet.codes,
                     Flag::QuietAlarms => &mut c.quiet.alarms,
                     Flag::Keys => &mut c.keys.on,
+                    Flag::Search => &mut c.keys.search,
                     Flag::Startup | Flag::QuietNow => return,
                 };
                 *on ^= true;
@@ -2890,6 +3033,7 @@ impl App {
             Do::Items(s) => c.items.choose(s),
             Do::Music(w) => c.music = w,
             Do::Lyrics(s) => c.lyrics = s,
+            Do::Engine(e) => c.engine = e,
             Do::Fahrenheit(f) if f != fahrenheit => c.fahrenheit = Some(f),
             Do::Display(name) => c.display = name,
             Do::Device(id) => {
@@ -4291,11 +4435,18 @@ fn snapshot(dir: &str) -> Result<()> {
         app.st.page = Page::Search;
         app.cfg.used = [("calc".to_string(), 3u32), ("note".into(), 2)].into();
         app.st.search.apps = [("Calculator", "calc"), ("Calendar", "cal"), ("Notepad", "note"), ("Visual Studio Code", "code")].map(|(n, i)| search::App { name: n.into(), id: i.into() }).to_vec();
-        app.look();
+        app.st.search.windows = [("Inbox - Mail", "Outlook"), ("Holiday plan.docx", "Word")].map(|(t, a)| search::Window { id: t.len() as isize, title: t.into(), app: a.into(), ..Default::default() }).to_vec();
+        app.look(true);
+        app.st.search.settle();
         shot(&mut app, "946-search");
-        for (n, s) in [("947-search-app", "cal"), ("948-search-sum", "1,250 * 12 + 15%"), ("949-search-timer", "1h 30"), ("9491-search-do", "mi"), ("9492-search-nothing", "qwxz with a text that is so long that it does not fit any more")] {
-            app.st.search.text = s.into();
-            app.look();
+        app.st.search.files = ["C:\\Users\\me\\Documents\\Work\\Calendar 2026.xlsx", "D:\\Photos\\Calgary.jpg", "C:\\Users\\me\\Desktop\\Calls"].map(|p| File { path: p.into(), folder: !p.contains('.') }).to_vec();
+        app.st.search.clips = vec![(1, "Calories: 2100".into())];
+        for (n, s) in [("947-search-app", "cal"), ("9471-search-restart", "restart"), ("9472-search-link", "github.com/ox1d3x3/flowisland"), ("9473-search-run", "> notepad"), ("9474-search-unit", "10 km in miles"), ("9475-search-pane", "display"), ("948-search-sum", "1,250 * 12 + 15%"), ("949-search-timer", "1h 30"), ("9491-search-do", "mi"), ("9492-search-nothing", "qwxz with a text that is so long that it does not fit any more")] {
+            app.st.search.set(s);
+            app.look(true);
+            app.pick.snap(0.0);
+            app.st.search.settle();
+            app.st.search.sure = s == "restart";
             shot(&mut app, n);
         }
         app.cfg.used.clear();

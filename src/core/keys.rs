@@ -27,7 +27,7 @@ impl Hotkey {
             Hotkey::Profile => "Next sound profile",
             Hotkey::Quiet => "Quiet now",
             Hotkey::Clipboard => "Show what was copied",
-            Hotkey::Search => "Quick search",
+            Hotkey::Search => "Search",
         }
     }
 }
@@ -43,6 +43,9 @@ pub struct Combo {
 }
 
 impl Combo {
+    pub const ALT_SPACE: Combo = Combo { ctrl: false, alt: true, shift: false, win: false, key: 0x20 };
+    pub const CTRL_SPACE: Combo = Combo { ctrl: true, alt: false, shift: false, win: false, key: 0x20 };
+
     fn usual(key: u8) -> Self {
         Self { ctrl: true, alt: true, shift: false, win: false, key: key as u16 }
     }
@@ -87,6 +90,8 @@ fn key_name(k: u16) -> Option<String> {
 #[serde(default)]
 pub struct Keys {
     pub on: bool,
+    /// The one for the search works by itself.
+    pub search: bool,
     pub map: BTreeMap<Hotkey, Combo>,
     /// How many there were when this was saved, as one that is missing may just be newer.
     #[serde(default = "before")]
@@ -101,7 +106,7 @@ const USUAL: &[u8; 9] = b"INDMOPQC ";
 
 impl Default for Keys {
     fn default() -> Self {
-        Self { on: false, known: Hotkey::ALL.len(), map: Hotkey::ALL.into_iter().zip(USUAL).map(|(h, k)| (h, Combo::usual(*k))).collect() }
+        Self { on: false, search: true, known: Hotkey::ALL.len(), map: Hotkey::ALL.into_iter().zip(USUAL).map(|(h, k)| (h, Combo::usual(*k))).collect() }
     }
 }
 
@@ -115,6 +120,16 @@ impl Keys {
             }
         }
         self.known = Hotkey::ALL.len();
+    }
+
+    /// Those to ask Windows for.
+    pub fn live(&self) -> BTreeMap<Hotkey, Combo> {
+        self.map.iter().filter(|(h, _)| if **h == Hotkey::Search { self.search } else { self.on }).map(|(h, c)| (*h, *c)).collect()
+    }
+
+    /// What opens the search from anywhere.
+    pub fn for_search(&self) -> Option<Combo> {
+        self.map.get(&Hotkey::Search).copied().filter(|_| self.search)
     }
 
     /// One combination does one thing: whatever had it before loses it.
@@ -141,6 +156,12 @@ mod tests {
         assert_eq!(c.to_string(), "Ctrl + Alt + M");
         k.set(Hotkey::Island, Some(c));
         assert!(k.map[&Hotkey::Island] == c && !k.map.contains_key(&Hotkey::Mic));
+        // Without the others, the one for the search is still there.
+        assert_eq!(k.live().into_keys().collect::<Vec<_>>(), [Hotkey::Search]);
+        k.set(Hotkey::Search, Some(Combo::ALT_SPACE));
+        assert_eq!(k.for_search().unwrap().to_string(), "Alt + Space");
+        k.search = false;
+        assert!(k.live().is_empty() && k.for_search().is_none());
         k.set(Hotkey::Island, None);
         assert_eq!(k.map.len(), 7);
         let bare = |key| Combo { ctrl: false, alt: false, shift: true, win: false, key };

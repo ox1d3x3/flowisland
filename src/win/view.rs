@@ -107,10 +107,15 @@ pub enum Act {
     ClearClips,
     /// Plays from here, in seconds.
     SeekTo(f64),
-    /// Opens the quick search.
+    /// Opens the search.
     Search,
     /// Opens or does what it found, by its place.
     Take(usize),
+    /// The other thing that can be done with it.
+    TakeAlso(usize),
+    CopyHit,
+    /// One kind of result.
+    Only(crate::core::search::Only),
     /// The settings of the shortcuts.
     Keys,
     /// Switches the lyrics on.
@@ -173,6 +178,10 @@ pub struct View<'a> {
     pub light: f32,
     pub swipe: Option<(u32, f32)>,
     pub scroll: f32,
+    /// Where the mark in the search is, in rows.
+    pub pick: f32,
+    /// Without animations.
+    pub still: bool,
     pub now: f64,
     pub unix: i64,
     pub clock: &'a str,
@@ -230,7 +239,8 @@ pub fn measure(g: &Gfx, st: &Island, cfg: &Config, mode: Mode, rows: &[Row], (cl
             _ => return (168.0, 40.0),
         },
         Mode::Expanded if st.page == Page::Sound => (WIDE, 52.0 + sound_height(st, cfg).1 + 14.0),
-        Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices | Page::Battery | Page::Pc | Page::Shelf | Page::Clips | Page::Lyrics | Page::Search) => (WIDE, 50.0 + pages::height(st) + 14.0),
+        Mode::Expanded if matches!(st.page, Page::Calendar | Page::Weather | Page::Devices | Page::Battery | Page::Pc | Page::Shelf | Page::Clips | Page::Lyrics) => (WIDE, 50.0 + pages::height(st) + 14.0),
+        Mode::Expanded if st.page == Page::Search => (pages::SEARCH_W, pages::search_height(st)),
         Mode::Expanded if st.page == Page::Headset => (WIDE, 52.0 + headset_height(st).1 + 14.0),
         Mode::Expanded => {
             let mut h = 52.0 + sensors_height(st) + st.downloads.active(now).len().min(3) as f32 * SENSOR_H + if meeting(st).is_some() { SENSOR_H } else { 0.0 } + if st.shelf.is_empty() && st.clips.list.is_empty() { 0.0 } else { SENSOR_H };

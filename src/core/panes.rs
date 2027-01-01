@@ -1,0 +1,88 @@
+//! Pages of Windows' own settings, by the words somebody may look for.
+
+/// What `ms-settings:` calls it, its name, and other words for it.
+pub const PANES: &[(&str, &str, &str)] = &[
+    ("display", "Display", "screen monitor resolution scale brightness hdr"),
+    ("display-advanced", "Advanced display", "refresh rate hz hertz"),
+    ("nightlight", "Night light settings", "blue warm eyes"),
+    ("display-advancedgraphics", "Graphics settings", "gpu performance"),
+    ("sound", "Sound", "audio volume speakers output input"),
+    ("apps-volume", "Volume mixer", "audio per app"),
+    ("notifications", "Notifications", "alerts pop-ups do not disturb"),
+    ("quiethours", "Focus", "concentration do not disturb"),
+    ("powersleep", "Power and battery", "sleep energy saver lid"),
+    ("storagesense", "Storage", "disk space drive clean up"),
+    ("multitasking", "Multitasking", "snap windows desktops alt tab"),
+    ("clipboard", "Clipboard settings", "history sync"),
+    ("about", "About this PC", "system specs specifications version device name"),
+    ("remotedesktop", "Remote Desktop", "rdp"),
+    ("activation", "Activation", "licence license key"),
+    ("troubleshoot", "Troubleshoot", "fix problem"),
+    ("recovery", "Recovery", "reset this pc restore"),
+    ("bluetooth", "Bluetooth and devices", "pair connect headset"),
+    ("connecteddevices", "Devices", "add device"),
+    ("printers", "Printers and scanners", "print scan"),
+    ("mousetouchpad", "Mouse", "pointer speed scroll buttons"),
+    ("devices-touchpad", "Touchpad", "gestures scroll"),
+    ("typing", "Typing", "autocorrect suggestions"),
+    ("usb", "USB", "connection"),
+    ("camera", "Cameras", "webcam"),
+    ("autoplay", "AutoPlay", "removable drive"),
+    ("network-status", "Network and internet", "connection ip"),
+    ("network-wifi", "Wi-Fi", "wifi wireless wlan internet"),
+    ("network-ethernet", "Ethernet", "lan cable ip dns"),
+    ("network-vpn", "VPN", "private network"),
+    ("network-mobilehotspot", "Mobile hotspot", "share internet tethering"),
+    ("network-airplanemode", "Airplane mode", "flight wireless off"),
+    ("network-proxy", "Proxy", "server"),
+    ("datausage", "Data usage", "traffic limit"),
+    ("personalization", "Personalisation", "personalization customise customize"),
+    ("personalization-background", "Background", "wallpaper desktop picture"),
+    ("colors", "Colours", "colors dark mode light mode accent transparency"),
+    ("themes", "Themes", "cursor icons"),
+    ("lockscreen", "Lock screen", "screen saver picture"),
+    ("taskbar", "Taskbar", "icons widgets tray"),
+    ("personalization-start", "Start menu", "pinned recommended"),
+    ("fonts", "Fonts", "typeface install font"),
+    ("appsfeatures", "Installed apps", "uninstall remove program"),
+    ("defaultapps", "Default apps", "browser open with file type"),
+    ("optionalfeatures", "Optional features", "windows features"),
+    ("startupapps", "Startup apps", "autostart start with windows boot"),
+    ("yourinfo", "Your account", "profile picture microsoft account"),
+    ("signinoptions", "Sign-in options", "password pin windows hello fingerprint face"),
+    ("otherusers", "Other users", "family add account"),
+    ("dateandtime", "Date and time", "clock time zone"),
+    ("regionlanguage", "Language and region", "keyboard layout country format"),
+    ("speech", "Speech", "voice recognition"),
+    ("gaming-gamebar", "Game Bar", "xbox controller"),
+    ("gaming-gamemode", "Game Mode", "performance"),
+    ("gaming-gamedvr", "Captures", "record screen clip"),
+    ("easeofaccess-display", "Text size", "accessibility bigger font"),
+    ("easeofaccess-visualeffects", "Visual effects", "animations transparency scrollbars"),
+    ("easeofaccess-mousepointer", "Mouse pointer and touch", "cursor size colour"),
+    ("easeofaccess-magnifier", "Magnifier", "zoom"),
+    ("easeofaccess-colorfilter", "Colour filters", "greyscale color blind"),
+    ("easeofaccess-narrator", "Narrator", "screen reader"),
+    ("easeofaccess-keyboard", "Keyboard", "sticky keys on-screen print screen"),
+    ("privacy", "Privacy and security", "permissions telemetry"),
+    ("windowsdefender", "Windows Security", "defender virus antivirus firewall"),
+    ("privacy-location", "Location", "gps"),
+    ("privacy-webcam", "Camera access", "permission privacy"),
+    ("privacy-microphone", "Microphone access", "permission privacy"),
+    ("search-permissions", "Searching Windows", "index indexing"),
+    ("developers", "For developers", "developer mode terminal sudo"),
+    ("windowsupdate", "Windows Update", "updates check restart version"),
+    ("windowsupdate-history", "Update history", "installed updates uninstall"),
+    ("windowsinsider", "Windows Insider Programme", "insider beta preview"),
+];
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn each_page_once() {
+        let mut ids: Vec<_> = super::PANES.iter().map(|p| p.0).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), super::PANES.len());
+    }
+}

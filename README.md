@@ -158,7 +158,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 - [Keyboard shortcuts](#keyboard-shortcuts) that work in every app, with keys of your choice.
 - Timers of 5, 15, 25 and 45 minutes, shown beside music when both run.
 - Laptop battery and charging messages.
-- **Quick search**: type the name of an app, a sum or a timer. Ctrl + Alt + Space or the magnifying glass on the open island opens it, the arrow keys choose, and Enter opens the app, copies the result or starts the timer. It looks in the Start menu only and sends nothing anywhere.
+- **Search everything**: one field for apps, files and folders, open windows, Windows' settings, what you copied, sums, units, timers and the web. Press Ctrl + Alt + Space, or choose your own keys such as Alt + Space under **Settings › Search and keys**. [How to use it](#search).
 - **Clipboard**: the last 30 texts and pictures you copied. Click one to copy it again. It leaves out what apps mark as private, as password managers do.
 - **File shelf**: drag files onto the island, and out again wherever you need them. They stay where they are on your PC.
 - **Downloads**: while a browser saves to your Downloads folder, a bubble beside the island shows how much has arrived. Music and everything else stay on the island. Point at it for the name, and click it once the file is complete to find it in its folder.
@@ -189,9 +189,31 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 | Right-click the island, or press the sliders at its top right | Open Settings |
 | Click the icon beside the clock | The menu: the switches you use most, the island's pages, what it shows, Settings and Quit |
 
+### Search
+
+| Type | To get |
+|---|---|
+| `note`, `vsc` | Apps, by any part of the name or its first letters |
+| `tax 2026` | Files and folders with these words in the name |
+| `C:\`, `~\`, `%temp%` | What is in that folder, as you type |
+| `outlook` | A window that is open. Enter switches to it |
+| `wifi`, `refresh rate` | The page in Windows' settings |
+| `15% of 80`, `10 km in miles`, `72 f to c`, `255 in hex` | The answer, and Enter copies it |
+| `10 min` | A timer |
+| `github.com` | The page in your browser |
+| `> ipconfig` | A command, as in Windows' Run |
+| `? anything` | A search on the web, with Google, Bing, DuckDuckGo or Brave |
+| `restart`, `sleep`, `empty` | The PC does it. What could cost you work asks once more |
+
+The arrow keys choose, **Enter** opens, and **Right** completes what you type. **Tab** shows one kind of result only. **Ctrl + Enter** does the other thing: an app starts as administrator, a file shows in its folder, a window closes. **Ctrl + C** copies the path of a file.
+
+Files come from Windows' own search index, which covers your user folders. Under **Settings › Privacy and security › Searching Windows**, choose *Enhanced* to have it cover the whole PC. Where the index is switched off, FlowIsland looks through Desktop, Documents, Downloads, Pictures, Music and Videos by itself.
+
+To use **Alt + Space** while PowerToys Run is installed, give PowerToys Run other keys or switch it off first, or both want the same keys.
+
 ### Keyboard shortcuts
 
-Switch them on under **Settings › Shortcuts**. Click one there to choose other keys, or press Backspace to remove it. If Windows or another app already uses the keys, the page says so.
+Switch them on under **Settings › Search and keys**. The one for the search has its own switch there, and is on from the start. Click one there to choose other keys, or press Backspace to remove it. If Windows or another app already uses the keys, the page says so.
 
 | At first | To |
 |---|---|
@@ -203,7 +225,7 @@ Switch them on under **Settings › Shortcuts**. Click one there to choose other
 | Ctrl + Alt + P | Switch to the next sound profile |
 | Ctrl + Alt + Q | Quiet now, or not any more |
 | Ctrl + Alt + C | Show what was copied |
-| Ctrl + Alt + Space | Quick search |
+| Ctrl + Alt + Space | Search |
 
 On keyboards with an AltGr key, Ctrl + Alt is the same as AltGr. If you type characters with it, choose other keys.
 
@@ -243,7 +265,8 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 | | What gets through | Calls, security codes, alarms, people by name | All, and nobody by name |
 | **Sound** | Sound profiles | Up to six | None |
 | | What each sound device is | Headset, earbuds, speaker or screen | Recognised |
-| **Shortcuts** | Keyboard shortcuts | On or off, and any keys | Off |
+| **Search and keys** | Search from anywhere | On or off, any keys, and where it looks on the web | On |
+| | Keyboard shortcuts | On or off, and any keys | Off |
 | **Devices** | Read wireless devices, and which batteries the island shows | On or off | On |
 | | Remember battery levels, or delete them | On or off | On |
 | **Advanced** | Feel | Calm, Fluid, Lively, Quick | Fluid |
@@ -333,10 +356,11 @@ FlowIsland has no accounts or tracking. It connects to these places only:
 - **[Open-Meteo](https://open-meteo.com)**, for the weather. It sends your position rounded to about a kilometre, or the name of the town you type, and nothing else. Untick **Weather** under **Show on the island** and it never connects there.
 - **The calendars you add**, each at its own server, every 15 minutes. Without one it connects nowhere. Whoever has such a link can read the calendar, so the links are kept encrypted for your Windows account in `calendars.dat`, and never appear in the settings, a log or a report. Meetings are kept in memory only.
 - **[LRCLIB](https://lrclib.net)**, for lyrics, only once you switch them on. It is sent the title, artist and length of what plays in any player Windows knows of, which includes videos in a browser. With **Page only**, it is asked only when you open that page. The words are kept in memory only.
+- **The search engine you chose**, in your own browser, and only once you press Enter on a web result. Nothing is sent while you type: everything else the search finds comes from your PC.
 
 For the music bars, FlowIsland follows what the PC plays while music plays and the bars are on the screen. It turns the sound into four numbers at once, and nothing is kept or sent. It never uses the microphone.
 
-Notifications and what you copied are kept in memory only, and are gone when FlowIsland closes. What an app marks as private, as password managers do, is never kept. **Settings › Island** switches the clipboard list off. The settings file holds your choices, the town you picked, the ids of devices you unticked, your sound profiles, where the files on the shelf are, the names you let through quiet hours, the apps that sent notifications with your rule for each, a count per app of what you open and dismiss, and how often you opened an app from the quick search. **Settings › Alerts › Forget what it learned** clears those counts and every app without a rule. The detailed log, if you switch it on, notes kinds of events only, never titles, texts, files or people, and stays on your PC. A second file, `batteries.json`, holds thirty days of battery levels by device id; **Settings › Batteries** deletes it.
+Notifications and what you copied are kept in memory only, and are gone when FlowIsland closes. What an app marks as private, as password managers do, is never kept. **Settings › Island** switches the clipboard list off. The settings file holds your choices, the town you picked, the ids of devices you unticked, your sound profiles, where the files on the shelf are, the names you let through quiet hours, the apps that sent notifications with your rule for each, a count per app of what you open and dismiss, and how often you opened an app from the search. What you type there, and the files you open from it, are never written down. **Settings › Alerts › Forget what it learned** clears those counts and every app without a rule. The detailed log, if you switch it on, notes kinds of events only, never titles, texts, files or people, and stays on your PC. A second file, `batteries.json`, holds thirty days of battery levels by device id; **Settings › Batteries** deletes it.
 
 ## Ideas
 
