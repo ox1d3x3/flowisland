@@ -1,6 +1,6 @@
 //! Thin Direct2D layer. Draws straight to the graphics card where Windows allows it, or
 //! into memory for a layered window and for saved pictures.
-use super::screen::{Screen, PIXEL};
+use super::screen::{self, Screen, PIXEL};
 use super::watch;
 use crate::core::state::Image;
 use crate::core::theme::Rgb;
@@ -163,7 +163,6 @@ enum Out {
 }
 
 pub struct Gfx {
-    f1: ID2D1Factory1,
     factory: ID2D1Factory,
     dw: IDWriteFactory,
     fonts: Vec<(IDWriteTextFormat, IDWriteInlineObject)>,
@@ -191,7 +190,7 @@ impl Gfx {
     /// that isn't available, pictures are made in memory.
     pub fn new(w: f32, h: f32, scale: f32, direct: bool) -> Result<Self> {
         unsafe {
-            let f1: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let f1 = screen::factory()?;
             let factory: ID2D1Factory = f1.cast()?;
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let mut fonts = Vec::new();
@@ -214,7 +213,7 @@ impl Gfx {
             )?;
             let px = Self::pixels_for(w, h, scale);
             let screen = if direct {
-                Screen::new(&f1).and_then(|mut s| s.resize(px.0 as u32, px.1 as u32).map(|_| s)).map_err(|e| super::log(&format!("drawing through memory: {e}"))).ok()
+                Screen::new(false).and_then(|mut s| s.resize(px.0 as u32, px.1 as u32).map(|_| s)).map_err(|e| super::log(&format!("drawing through memory: {e}"))).ok()
             } else {
                 None
             };
@@ -224,7 +223,7 @@ impl Gfx {
             };
             let (rt, brush) = Self::tools(&out)?;
             Ok(Self {
-                f1, factory, dw, fonts, round, out, rt, brush, images: HashMap::new(), textures: Default::default(), layouts: Default::default(), widths: Default::default(),
+                factory, dw, fonts, round, out, rt, brush, images: HashMap::new(), textures: Default::default(), layouts: Default::default(), widths: Default::default(),
                 before: None, canvas: (w, h), px, scale, fade: 1.0, still: true,
             })
         }
@@ -288,7 +287,7 @@ impl Gfx {
         match &mut self.out {
             Out::Memory(m) => m.rt = unsafe { Memory::target(&self.factory)? },
             Out::Screen(s, hwnd) => {
-                let mut new = Screen::new(&self.f1)?;
+                let mut new = Screen::new(true)?;
                 new.resize(self.px.0 as u32, self.px.1 as u32)?;
                 let hwnd = *hwnd;
                 // The old one must let go of the window first.

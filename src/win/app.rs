@@ -213,6 +213,8 @@ struct App {
     weather: Option<Sender<weather::Cmd>>,
     /// The newest version, once found, and what can be done about it.
     update: Option<UpdateNews>,
+    /// Late ones among the moving pictures since the detailed log last told.
+    even: (u32, u32),
     /// How the last check ended, for the settings window.
     check: settings::Check,
     /// Our own new version on its way: its name, and how far it is.
@@ -448,7 +450,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, update: None, check: settings::Check::Not, coming: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, update: None, check: settings::Check::Not, coming: None, even: (0, 0), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), pod: Spring::new(0.0, 0.8, 0.3), pod_w: Spring::new(34.0, 0.4, 0.1), hangs: true, aside: false, sample: None, installs: None, covers: None, covers_asked: false, quieter: None, quiet: None, quiet_at: f64::MIN, quiet_look: 0.0, content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -556,9 +558,10 @@ impl App {
             self.told = t;
             let (m, n) = shell::holds();
             trace::note(|| format!(
-                "state: {:?}, page {:?}, size {:.0}x{:.0}, visible {:.2}, pointer {}, pressed {}, settings {}, full screen {}, display on {}, bars {}, {:.0} Hz, scale {:.2}, {} notifications, memory {m} MB, handles {n}",
-                self.mode, self.page, self.w.pos, self.h.pos, self.alpha.pos, self.pointer.is_some(), self.press.is_some(), self.panel.is_some(), self.full, self.lit, self.bars_on, self.hz, self.g.scale, self.st.notices.len()
+                "state: {:?}, page {:?}, size {:.0}x{:.0}, visible {:.2}, pointer {}, pressed {}, settings {}, full screen {}, display on {}, bars {}, {:.0} Hz, scale {:.2}, {} notifications, {} of {} moving frames late, memory {m} MB, handles {n}",
+                self.mode, self.page, self.w.pos, self.h.pos, self.alpha.pos, self.pointer.is_some(), self.press.is_some(), self.panel.is_some(), self.full, self.lit, self.bars_on, self.hz, self.g.scale, self.st.notices.len(), self.even.0, self.even.1
             ));
+            self.even = (0, 0);
         }
     }
 
@@ -887,7 +890,7 @@ impl App {
                 if from == From::FlowIsland {
                     self.coming = list.first().map(|j| (j.name.clone(), j.part));
                     if let Some(p) = &mut self.panel {
-                        p.redraw();
+                        p.refresh();
                     }
                 }
                 self.st.progress.sync(from, if self.cfg.progress { list } else { vec![] }, &ends, t);
@@ -951,7 +954,7 @@ impl App {
                     _ => settings::Check::Not,
                 };
                 // With the settings open, the answer is on their Updates page and not on the island too.
-                let there = self.panel.as_mut().map(|p| if asked { p.answer(&news.text()) } else { p.redraw() }).is_some();
+                let there = self.panel.as_mut().map(|p| if asked { p.answer(&news.text()) } else { p.refresh() }).is_some();
                 if !there && (asked || matches!(news, UpdateNews::Out(_))) {
                     self.st.show_hud(Hud::Update(news), t);
                     self.active_at = t;
@@ -2890,17 +2893,19 @@ fn main_loop(app: &mut App, end: Option<f64>) -> Result<()> {
             app.g.still = !moving;
             watch::at(watch::DRAW);
             app.draw();
-            film.shot(t, now() - t, moving);
+            let late = film.shot(t, now() - t, moving, app.hz);
+            app.even = (app.even.0 + late as u32, app.even.1 + moving as u32);
             // Its preview follows the island, but not the beat of the music.
-            // Sixty times a second is plenty there, and leaves the time to the island.
-            if let Some(p) = app.panel.as_mut().filter(|_| if moving { t - previewed > 0.0155 } else { !app.bars_on }) {
+            if let Some(p) = app.panel.as_mut().filter(|p| if moving { t - previewed > p.pace() } else { !app.bars_on }) {
                 previewed = t;
                 p.refresh();
             }
         }
         if settings {
             watch::at(watch::SETTINGS);
+            let from = now();
             app.draw_panel(dt);
+            film.side = (film.side.0 + 1, film.side.1 + now() - from);
         }
     }
 }
@@ -2930,16 +2935,21 @@ struct Film {
     frames: u64,
     work: f64,
     told: Option<f64>,
+    /// Pictures of the settings window, and how long they took.
+    side: (u64, f64),
 }
 
 impl Film {
-    fn shot(&mut self, t: f64, work: f64, moving: bool) {
+    /// Returns whether this picture came late.
+    fn shot(&mut self, t: f64, work: f64, moving: bool, hz: f64) -> bool {
         self.frames += 1;
         self.work += work;
         if let Some(l) = self.last.filter(|_| self.gaps.len() < 20_000) {
             self.gaps.push((t - l) as f32);
         }
+        let late = self.last.is_some_and(|l| t - l > 1.5 / hz.max(20.0));
         self.last = moving.then_some(t);
+        late
     }
 
     /// Everything stands still. Writes a line now and then.
@@ -2957,9 +2967,10 @@ impl Film {
         let (late, early) = (count(&|g| g > 1.5 * p), count(&|g| g < 0.6 * p));
         let worst = self.gaps.iter().fold(0.0f32, |a, b| a.max(*b)) * 1000.0;
         shell::log(&format!(
-            "{}{} frames, {:.2} ms each, {}x{} {} at {:.0} Hz, {late} late and {early} early of {n} moving frames, longest {worst:.0} ms, {} beats missed",
+            "{}{} frames, {:.2} ms each, {}x{} {} at {:.0} Hz, {late} late and {early} early of {n} moving frames, longest {worst:.0} ms, {} beats missed{}",
             if end { format!("ran {:.0}s, ", now()) } else { "motion: ".into() },
-            self.frames, self.work * 1000.0 / self.frames.max(1) as f64, app.g.px.0, app.g.px.1, if app.g.direct() { "direct" } else { "through memory" }, app.hz, clock::MISSED.swap(0, std::sync::atomic::Ordering::Relaxed)
+            self.frames, self.work * 1000.0 / self.frames.max(1) as f64, app.g.px.0, app.g.px.1, if app.g.direct() { "direct" } else { "through memory" }, app.hz, clock::MISSED.swap(0, std::sync::atomic::Ordering::Relaxed),
+            if self.side.0 > 0 { format!(", settings {} times, {:.2} ms each", self.side.0, self.side.1 * 1000.0 / self.side.0 as f64) } else { String::new() }
         ));
         *self = Film { told: self.told, ..Film::default() };
     }

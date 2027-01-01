@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.19.0
+
+### Changed
+- **The island moves more evenly while the settings are open.** On a fast display, drawing that window held up as many as one in five of the island's pictures.
+- **The settings open faster and take less memory**, as both windows now share one way to the graphics card.
+- The detailed log counts late pictures every ten seconds, so that a stutter can be traced to what was going on.
+
 ## 1.18.0
 
 ### Added

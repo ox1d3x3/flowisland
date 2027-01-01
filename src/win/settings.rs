@@ -494,6 +494,11 @@ impl Panel {
     }
 
     /// Something it shows has changed.
+    /// How often to look again while the island moves, in seconds. Drawing this window takes time from
+    /// the island, which on a fast display has only four milliseconds for each picture.
+    pub fn pace(&self) -> f64 {
+        if matches!(self.s.tab, Tab::Themes | Tab::Island) { 0.031 } else { 0.1 }
+    }
     pub fn refresh(&mut self) {
         self.dirty = true;
     }
@@ -527,9 +532,6 @@ impl Panel {
         if self.s.tab != Tab::About {
             self.s.note = s.into();
         }
-        self.dirty = true;
-    }
-    pub fn redraw(&mut self) {
         self.dirty = true;
     }
     pub fn say(&mut self, s: &str) {
