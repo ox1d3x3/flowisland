@@ -111,7 +111,7 @@ check("the shortcut closes it, too", until(gone, 2))
 
 ask(); click(b[2] - 60 * s, (b[1] + b[3]) / 2)
 check(f"a click shows suggestions: {deep():.0f}", ours() and deep() > 150)
-click(b[0] + 390 * s, b[1] + 78 * s)  # Windows' settings
+click(b[0] + 282 * s, b[1] + 78 * s)  # Windows' settings
 tell("settings", grab().crop((b[0] - 40, b[1] - 40, b[2] + 40, min(h, b[1] + 560))))
 full = deep(); check(f"a click on a kind shows all of it: {full:.0f}", full > 400)
 one = grab(); u.mouse_event(0x0800, 0, 0, ctypes.c_uint32(-360).value, 0); time.sleep(0.8)
