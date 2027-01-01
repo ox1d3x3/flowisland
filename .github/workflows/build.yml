@@ -96,6 +96,8 @@ jobs:
           python tools/smooth.py "$env:LOCALAPPDATA/FlowIsland/log.txt"
           if ($LASTEXITCODE) { throw 'motion is not even' }
           Remove-Item "$env:LOCALAPPDATA/FlowIsland/settings.json" -ErrorAction SilentlyContinue
+          python tools/menu.py target/release/FlowIsland.exe
+          if ($LASTEXITCODE) { throw 'the menu of the taskbar icon does not behave' }
           python tools/install_test.py target/release/FlowIsland.exe shots
           if ($LASTEXITCODE) { throw 'installing or removing does not work' }
       - name: Update from a local stand-in for GitHub

@@ -281,6 +281,8 @@ struct App {
     system_accent: Rgb,
     pointer: Option<(f32, f32)>,
     left_at: f64,
+    /// A page chosen in the taskbar's menu stays this long, so that the pointer can get there.
+    reach: f64,
     /// Since when the pointer rests on the closed island. None once that has had its effect.
     rests: Option<f64>,
     /// Windows is set to a region that uses °F.
@@ -452,7 +454,7 @@ impl App {
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
             tone: Spring::new(back.is_light() as u8 as f32, 0.45, 0.0), back, second: accent,
             vol: Spring::new(0.0, 0.22, 0.0), beat: f32::NAN, peak: Default::default(), metering: Default::default(), bars_were: 0, only_bars: false, ghost: (0.0, Rect::default()), lineup: 0, side: 0.0, turned: 0.0, animate: shell::animations(),
-            windows_light, panel: None, sliding: None, mode: Mode::Idle, page: Page::Home, accent, accent_to: accent, system_accent: accent, pointer: None, left_at: 0.0, rests: None, fahrenheit: uses_fahrenheit(),
+            windows_light, panel: None, sliding: None, mode: Mode::Idle, page: Page::Home, accent, accent_to: accent, system_accent: accent, pointer: None, left_at: 0.0, reach: 0.0, rests: None, fahrenheit: uses_fahrenheit(),
             active_at: now(), press: None, clock, date, battery: system::battery(), output: None, volume: None, full: false, foreground: 0,
             shift: (0, 0), shift_at: now(), shown: false, lit: true, told: 0.0, tint: Default::default(), dirty: true, tick_ms: 0, bars_on: false, place: Default::default(), region: Default::default(), pace: Pace::new(refresh_rate(monitor)), hz: refresh_rate(monitor), demo, cfg,
         };
@@ -580,7 +582,7 @@ impl App {
                 if self.pointer.is_none() {
                     self.rests = Some(now());
                 }
-                self.pointer = Some(p);
+                (self.pointer, self.reach) = (Some(p), 0.0);
                 // The bubble beside the island is no reason to open the island.
                 let aside = matches!(self.hit(p), Some(Hit { act: Act::Updates(_), .. }));
                 if std::mem::replace(&mut self.aside, aside) != aside {
@@ -788,6 +790,9 @@ impl App {
                 self.left_at = t;
                 if let Some(offer) = self.menu.take() {
                     self.picked(n, offer);
+                    if matches!(n, 13 | 14 | 21 | 140..=149) && self.st.expanded {
+                        self.reach = t + REACH;
+                    }
                 }
             }
             Msg::Mic(_) if self.sliding_volume(Channel::Mic) => {}
@@ -1623,7 +1628,7 @@ impl App {
         if !self.full {
             self.st.tick(t, hold);
         }
-        if self.st.expanded && !hold && t - self.left_at > secs(self.cfg.close_after) {
+        if self.st.expanded && !hold && t > self.reach && t - self.left_at > secs(self.cfg.close_after) {
             self.st.expanded = false;
         }
         self.st.progress.tidy(t);
@@ -1889,7 +1894,7 @@ impl App {
             self.bars_on = bars || more;
             let mut next = if self.full { None } else { self.st.next_deadline(t) };
             if self.st.expanded && self.pointer.is_none() {
-                let c = self.left_at + secs(self.cfg.close_after);
+                let c = self.reach.max(self.left_at + secs(self.cfg.close_after));
                 next = Some(next.map_or(c, |n| n.min(c)));
             }
             if let Some(r) = self.rests.filter(|_| self.cfg.hover && matches!(mode, Mode::Idle | Mode::Activity)) {
@@ -2417,6 +2422,21 @@ unsafe fn build(all: &[Entry]) -> Result<HMENU> {
     Ok(m)
 }
 
+/// Called while a menu is open. A click or a key outside it closes it. Windows does so by itself,
+/// but only if it let our menu take the keyboard, and it doesn't always.
+unsafe extern "system" fn elsewhere(_: HWND, _: u32, _: usize, _: u32) {
+    // Also true for a press that came and went since the last look.
+    let pressed = |k: VIRTUAL_KEY| GetAsyncKeyState(k.0 as i32) != 0;
+    let click = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].into_iter().filter(|k| pressed(*k)).count() > 0;
+    let mut p = POINT::default();
+    let mut name = [0u16; 16];
+    let _ = GetCursorPos(&mut p);
+    let n = GetClassNameW(WindowFromPoint(p), &mut name) as usize;
+    if pressed(VK_ESCAPE) || click && String::from_utf16_lossy(&name[..n]) != "#32768" {
+        let _ = EndMenu();
+    }
+}
+
 /// Shows a menu and waits for the choice, 0 for none.
 fn track(all: &[Entry], p: POINT) -> usize {
     unsafe {
@@ -2424,8 +2444,15 @@ fn track(all: &[Entry], p: POINT) -> usize {
         let Ok(owner) = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), PCWSTR::null(), WS_POPUP, p.x, p.y, 0, 0, None, None, None, None) else { return 0 };
         // Without this the menu does not close when clicking elsewhere.
         let before = GetForegroundWindow();
-        let _ = SetForegroundWindow(owner);
+        let ours = SetForegroundWindow(owner).as_bool();
+        trace::note(|| format!("menu: {}", if ours { "has the keyboard" } else { "without the keyboard" }));
+        // The press that opened it is over.
+        for k in [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_ESCAPE] {
+            GetAsyncKeyState(k.0 as i32);
+        }
+        SetTimer(Some(owner), 1, 40, Some(elsewhere));
         let r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, None, owner, None);
+        let _ = KillTimer(Some(owner), 1);
         let _ = DestroyMenu(m);
         // Hand the keyboard back to whatever the user was working in.
         if !before.is_invalid() && GetForegroundWindow() == owner {
@@ -2439,6 +2466,8 @@ fn track(all: &[Entry], p: POINT) -> usize {
 const SAMPLE_ID: u32 = 0xF100_0000;
 /// Seconds the island stays open after a shortcut opened it.
 const KEY_OPEN: f64 = 8.0;
+/// The same after the taskbar's menu, unless the pointer arrives.
+const REACH: f64 = 5.0;
 
 fn samples() -> Vec<Raw> {
     let t = unix();

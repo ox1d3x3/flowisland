@@ -10,6 +10,8 @@
 - **Sound devices are recognised from several clues**, not only the words in their name: the same device over Bluetooth or its receiver, its own name, what Windows takes it for, and whether it comes with a microphone. More headsets, earbuds and speakers are known by name.
 
 ### Fixed
+- **The taskbar icon's menu closes when you click anywhere else**, also when Windows keeps the keyboard with another app.
+- **A page chosen in that menu waits five seconds for your pointer**, instead of closing before you get there.
 - A headset that Windows calls "Headset Earphone", such as HyperX ones, no longer shows earbuds.
 
 ## 1.17.0
