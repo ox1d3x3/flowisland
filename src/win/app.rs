@@ -1602,7 +1602,7 @@ impl App {
     fn installed(&mut self, r: std::result::Result<(), install::Trouble>) {
         if let Some(p) = &mut self.panel {
             p.install(false);
-            p.set_startup(shell::runs_at_startup());
+            p.set_startup(shell::startup());
         }
         match r {
             Ok(()) if install::here().is_some() => self.say("Installed. You find FlowIsland in Start"),
@@ -2209,7 +2209,7 @@ impl App {
         if self.panel.is_none() {
             watch::at(watch::OPEN);
             let dpi = display_for(&self.cfg.display).2;
-            let made = Panel::open(self.monitor, dpi, self.g.direct(), preview_island(), shell::runs_at_startup(), displays());
+            let made = Panel::open(self.monitor, dpi, self.g.direct(), preview_island(), shell::startup(), displays());
             watch::at(watch::EVENTS);
             match made {
                 Ok(p) => self.panel = Some(Box::new(p)),
@@ -2270,9 +2270,9 @@ impl App {
         let c = &mut self.cfg;
         match d {
             Do::Flag(Flag::Startup) => {
-                shell::set_startup(!shell::runs_at_startup());
+                shell::set_startup(!matches!(shell::startup(), shell::Startup::On | shell::Startup::Admin));
                 if let Some(p) = &mut self.panel {
-                    p.set_startup(shell::runs_at_startup());
+                    p.set_startup(shell::startup());
                 }
             }
             Do::Flag(Flag::QuietNow) => return self.toggle_quiet(),
@@ -2744,6 +2744,8 @@ pub fn run() -> Result<()> {
     let (tx, rx) = channel();
     let mut app = App::new(hwnd, g, rx, cfg, path, demo)?;
     install::refresh();
+    shell::mend_startup();
+    trace::note(|| format!("starts with Windows {:?}", shell::startup()));
     let ui = Ui { tx, hwnd: hwnd.0 as isize };
     app.ui = Some(ui.clone());
     app.bind_keys();
@@ -3068,6 +3070,7 @@ fn report_text(cfg: &Config) -> String {
         "FlowIsland {}\nThis PC's battery {:?}\nOn the island {:?}, read wireless devices {}, left off {}\n{}",
         env!("CARGO_PKG_VERSION"), system::battery(), cfg.items.when(Thing::Batteries), cfg.devices, cfg.hidden_devices.len(), devices::report()
     );
+    s += &format!("\nStarts with Windows {:?}, installed {}", shell::startup(), install::here().is_some());
     s += &format!("\nHow busy {:?}", stats::once());
     let _ = sound.send(audio::Cmd::Watch(true));
     // The first answer comes before the request for app levels, the second after it.

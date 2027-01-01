@@ -16,6 +16,7 @@
 
 ### Fixed
 - **A quick click on the island could get lost**, mostly the one on Settings.
+- **Start with Windows did nothing after the program was moved.** Windows kept starting the copy in the old folder, or nothing if it was gone, while the switch showed on. The entry now follows the program. The switch also shows when it was turned off in Task Manager, and says so if Windows leaves the program out because its file is set to always run as administrator.
 
 ## 1.19.0
 

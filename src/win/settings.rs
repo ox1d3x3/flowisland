@@ -1,6 +1,7 @@
 //! The settings window: an ordinary window, drawn like the island and in its colours.
 use super::app::Display;
 use super::gfx::{Align, Font, Gfx, Rect};
+use super::shell::Startup;
 use super::view::{self, View};
 use super::{now, pages, unix};
 use crate::core::config::{Config, Dial, IdleMode, Look, Motion, Source, MAX_MIXES};
@@ -388,7 +389,7 @@ struct State {
     note: String,
     /// The next click on Reset means it.
     armed: bool,
-    startup: bool,
+    startup: Startup,
     /// Folder of the installed program, if this is that one.
     installed: Option<String>,
     installing: bool,
@@ -439,7 +440,7 @@ fn work_area(m: HMONITOR) -> RECT {
 }
 
 impl Panel {
-    pub fn open(monitor: HMONITOR, dpi: f32, direct: bool, demo: Island, startup: bool, displays: Vec<Display>) -> Result<Self> {
+    pub fn open(monitor: HMONITOR, dpi: f32, direct: bool, demo: Island, startup: Startup, displays: Vec<Display>) -> Result<Self> {
         let work = work_area(monitor);
         let mut g = Gfx::new(W, H, fitting(dpi, work), direct)?;
         let make = |direct: bool, px: (i32, i32)| unsafe {
@@ -469,7 +470,7 @@ impl Panel {
         Ok(Self::with(hwnd, g, demo, startup, displays))
     }
 
-    fn with(hwnd: HWND, g: Gfx, demo: Island, startup: bool, displays: Vec<Display>) -> Self {
+    fn with(hwnd: HWND, g: Gfx, demo: Island, startup: Startup, displays: Vec<Display>) -> Self {
         let s = State {
             tab: Tab::General, scroll: Spring::new(0.0, 0.25, 0.0), full: (0.0, 0.0), enter: Spring::new(0.0, 0.32, 0.0), hits: vec![], pointer: None, press: None,
             moving: HashMap::new(), lines: HashMap::new(), list: (0.0, vec![]), mark: Spring::new(tab_y(Tab::General), 0.3, 0.2), part: Part::Accent, hsv: [0.0; 3], typed: None, recording: None, note: String::new(), armed: false, startup, installed: folder(), installing: false, place: String::new(), asking: Spring::new(0.0, 0.3, 0.1), far: Spring::new(0.0, 0.35, 0.0), displays, demo,
@@ -479,7 +480,7 @@ impl Panel {
 
     /// For pictures only: no window behind it.
     pub fn picture(scale: f32, demo: Island) -> Result<Self> {
-        Ok(Self::with(HWND::default(), Gfx::new(W, H, scale, false)?, demo, true, vec![]))
+        Ok(Self::with(HWND::default(), Gfx::new(W, H, scale, false)?, demo, Startup::On, vec![]))
     }
 
     pub fn look_at(&mut self, tab: Tab, scroll: f32, pointer: Option<(f32, f32)>) {
@@ -539,7 +540,7 @@ impl Panel {
         self.dirty = true;
     }
 
-    pub fn set_startup(&mut self, on: bool) {
+    pub fn set_startup(&mut self, on: Startup) {
         self.s.startup = on;
     }
     pub fn set_displays(&mut self, d: Vec<Display>) {
@@ -1030,7 +1031,13 @@ impl Pen<'_> {
                     self.words(y, &format!("It goes to {usual}, and the download is no longer needed. In a folder of your own, you can choose to keep it there. To remove it, use the button here or Windows' list of apps."));
                 }
                 self.head(y, "With Windows");
-                self.card(y, vec![row("Start with Windows", "", flag(self.s.startup, Flag::Startup))]);
+                self.card(y, vec![row("Start with Windows", match self.s.startup {
+                    Startup::On => "From the folder it is in now",
+                    Startup::Off => "",
+                    Startup::Barred => "Switched off in Task Manager. Switch it on here to allow it again",
+                    Startup::Elsewhere => "Windows starts another copy. Switch it on to start this one",
+                    Startup::Admin => "Windows leaves it out: its file is set to always run as administrator",
+                }, flag(matches!(self.s.startup, Startup::On | Startup::Admin), Flag::Startup))]);
             }
             Tab::Themes => self.themes(y),
             Tab::Island => {
