@@ -24,6 +24,9 @@
 
 ## 1.14.0
 
+### Fixed
+- **Restart to update** no longer leaves a frozen Settings window on the screen for ten seconds. The window closes at once and opens again in the new version. The update to this version itself can still do it once, as the old version carries it out.
+
 ### Added
 - **Choose the profile of your keyboard.** Click it on the open island, or on the Devices page. A keyboard on its cable now shows there too, if it has profiles to choose from.
   - Keychron with magnetic switches (HE and TMR), on the cable.
