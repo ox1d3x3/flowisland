@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.15.0
+
+### Changed
+- **The music bars show the music itself.** Each bar follows its own range, from bass on the left to treble on the right. Before, all four moved with the loudness and a made-up wave set them apart.
+- They adapt to quiet and loud music, and stand still when nothing plays. If Windows doesn't let the sound be followed, such as when an app has the device to itself, they go by the loudness as before.
+- FlowIsland listens to the PC's sound only while music plays and the bars are on the screen. It turns the sound into four numbers at once and keeps none of it. It never uses the microphone.
+
 ## 1.14.0
 
 ### Fixed

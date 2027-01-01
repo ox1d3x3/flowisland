@@ -127,6 +127,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 
 ### Media
 - Album art, title, previous, play, next, and a bar you can click to jump.
+- Four bars that show the music itself, from bass to treble.
 - The played part of the bar glows in the colour of the album art.
 - Works with any player that appears in Windows' own media controls.
 
@@ -137,7 +138,7 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 - Kind to OLED: true black, small position shifts, and dimming or hiding when idle.
 
 ### Motion
-- Springs that can change direction at any moment, old and new content fading into each other, and music bars that follow the real sound.
+- Springs that can change direction at any moment, old and new content fading into each other, and music bars that move with the real sound.
 - One picture for every refresh of your display: 60, 144, 240 Hz or more. Nothing is drawn when nothing changes.
 - Sharp on any display up to 8K. A change of display, resolution, scaling or refresh rate is followed at once.
 - Turning off **Animation effects** in Windows turns off the motion here too.
@@ -306,6 +307,8 @@ FlowIsland has no accounts or tracking. It connects to two places:
 
 - **GitHub**, to look for and download updates. It sends nothing about you beyond what any download does, and its version number. Turn off **Install updates automatically** and it connects only when you choose **Check now**.
 - **[Open-Meteo](https://open-meteo.com)**, for the weather. It sends your position rounded to about a kilometre, or the name of the town you type, and nothing else. Untick **Weather** under **Show on the island** and it never connects there.
+
+For the music bars, FlowIsland follows what the PC plays while music plays and the bars are on the screen. It turns the sound into four numbers at once, and nothing is kept or sent. It never uses the microphone.
 
 Notifications are kept in memory only. The settings file holds your choices, the town you picked, the ids of devices you unticked, your sound profiles, where the files on the shelf are, the names you let through quiet hours, the apps that sent notifications with your rule for each, and a count per app of what you open and dismiss. **Settings › Alerts › Forget what it learned** clears those counts and every app without a rule. The detailed log, if you switch it on, notes kinds of events only, never titles, texts, files or people, and stays on your PC. A second file, `batteries.json`, holds thirty days of battery levels by device id; **Settings › Devices** deletes it.
 
