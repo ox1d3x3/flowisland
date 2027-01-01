@@ -31,13 +31,13 @@ def click(x, y):
     u.SetCursorPos(x, y); time.sleep(0.15); u.mouse_event(2, 0, 0, 0, 0); time.sleep(0.03); u.mouse_event(4, 0, 0, 0, 0)
 def choose():
     # WM_APP + 2 is what the taskbar tells the island. Sent from here, Windows may give the menu no keyboard.
-    u.SetCursorPos(w - 400, h - 400)
+    u.SetCursorPos(w - 20, h - 300)  # Where the menu is not over the open island.
     u.PostMessageW(wintypes.HWND(u.FindWindowW("FlowIslandWindow", None)), 0x8002, 0, 0x205); time.sleep(0.7)
 def entry(x, up):
     """Clicks this far from the left and the lower edge of the menu, in its own units."""
     r = wintypes.RECT(); u.GetWindowRect(wintypes.HWND(menu()), ctypes.byref(r)); k = (r.right - r.left) / 284
     click(int(r.left + x * k), int(r.bottom - up * k))
-def page(): choose(); entry(90, 211)  # This PC, seven lines and two gaps from below.
+def page(): choose(); entry(200, 211)  # This PC, seven lines and two gaps from below.
 def look(): return ImageGrab.grab((w // 2 - 120, 70, w // 2 + 120, 190)).convert("RGB")
 closed = look()
 def is_open(): return ImageChops.difference(closed, look()).getbbox() is not None
