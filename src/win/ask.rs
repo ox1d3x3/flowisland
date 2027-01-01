@@ -53,7 +53,7 @@ unsafe extern "system" fn answer(h: HWND, m: u32, wp: WPARAM, _: LPARAM) -> isiz
         WM_COMMAND if matches!(MESSAGEBOX_RESULT((wp.0 & 0xffff) as i32), IDOK | IDCANCEL) => {
             let ok = (wp.0 & 0xffff) as i32 == IDOK.0;
             if ok {
-                let mut b = [0u16; 128];
+                let mut b = [0u16; 2048];
                 let n = GetDlgItemTextW(h, INPUT, &mut b) as usize;
                 TEXT.with(|t| *t.borrow_mut() = String::from_utf16_lossy(&b[..n]).trim().to_string());
             }

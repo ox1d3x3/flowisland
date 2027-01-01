@@ -4,7 +4,8 @@ use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::install;
 use super::menu::{self, item, Entry, Menu, Sign as Sgn};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{ask, audio, clock, devices, downloads, film, gear, guard, headset, installs, keep, media, notify, now, pages, quiet, screen, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
+use super::{agenda, ask, audio, clock, devices, downloads, film, gear, guard, headset, installs, keep, media, notify, now, pages, quiet, screen, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
+use crate::core::agenda::Entry as Planned;
 use crate::core::audio::{Audio, Channel, Level, Profile, KINDS, MAX_PROFILES};
 use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
@@ -236,6 +237,7 @@ struct App {
     gear: Option<Sender<gear::Cmd>>,
     updates: Option<Sender<update::Cmd>>,
     weather: Option<Sender<weather::Cmd>>,
+    agenda: Option<Sender<agenda::Cmd>>,
     /// The newest version, once found, and what can be done about it.
     update: Option<UpdateNews>,
     /// Late ones among the moving pictures since the detailed log last told.
@@ -485,7 +487,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, menu_gone: -1.0, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, update: None, check: settings::Check::Not, coming: None, even: (0, 0), held: None, greeter: Greeter::new(greet::FIRST), came: false, met: false, user: shell::user(), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, menu_gone: -1.0, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, agenda: None, update: None, check: settings::Check::Not, coming: None, even: (0, 0), held: None, greeter: Greeter::new(greet::FIRST), came: false, met: false, user: shell::user(), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), pod: Spring::new(0.0, 0.8, 0.3), pod_w: Spring::new(34.0, 0.4, 0.1), hangs: true, aside: false, sample: None, installs: None, covers: None, covers_asked: false, quieter: None, quiet: None, quiet_at: f64::MIN, quiet_look: 0.0, content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -782,6 +784,7 @@ impl App {
             Ev::Woke => {
                 self.look_for_devices();
                 self.ask_weather(weather::Cmd::Fresh);
+                self.ask_agenda(agenda::Cmd::Fresh);
             }
             Ev::Taskbar => shell::tray(self.hwnd, WM_TRAY, true),
             Ev::Ending => {
@@ -861,7 +864,7 @@ impl App {
             Msg::Mic(_) if self.sliding_volume(Channel::Mic) => {}
             Msg::Typed(what, answer) => {
                 self.asking = false;
-                if let Some(s) = answer.map(|s| s.trim().chars().take(60).collect::<String>()).filter(|s| !s.is_empty()) {
+                if let Some(s) = answer.map(|s| s.trim().chars().take(if matches!(what, Ask::Calendar) { 2000 } else { 60 }).collect::<String>()).filter(|s| !s.is_empty()) {
                     self.typed(what, s);
                 }
             }
@@ -993,6 +996,19 @@ impl App {
                     News::Failed => self.st.no_weather = Some("The weather service can't be reached. FlowIsland will try again."),
                 }
             }
+            Msg::Agenda(n) => match n {
+                agenda::News::Now(all, known) => {
+                    self.st.agenda.set(all);
+                    self.st.calendars = known;
+                    self.plan();
+                    self.meetings(t);
+                    if let Some(p) = &mut self.panel {
+                        p.refresh();
+                    }
+                }
+                agenda::News::Added => self.say("Added. Its meetings are on the calendar page"),
+                agenda::News::Refused(why) => self.say(why),
+            },
             Msg::Headset(id, status) => {
                 if let (Status::Ready(s), Some(d)) = (&status, self.st.devices.list.iter_mut().find(|d| d.id == id)) {
                     if let Some(w) = s.power.worn() {
@@ -1047,11 +1063,81 @@ impl App {
         }
     }
 
+    fn ask_agenda(&self, c: agenda::Cmd) {
+        if let Some(t) = &self.agenda {
+            let _ = t.send(c);
+        }
+    }
+
+    /// What the calendar page lists: the day that was clicked, or what comes next.
+    fn plan(&mut self) {
+        let u = unix();
+        let c = &self.st.calendar;
+        let (year, month) = c.month();
+        let midnight = |d: Date| agenda::here(crate::core::agenda::days(d) * 86_400);
+        let begin = |day: u32| midnight(Date { year, month, day });
+        // Noon plus a day is the next day also when the clocks change.
+        let end = |day: u32| agenda::here((crate::core::agenda::days(Date { year, month, day }) + 1) * 86_400);
+        let last = crate::core::calendar::days_in(year, month);
+        let a = &self.st.agenda;
+        let busy = if a.list.is_empty() { 0 } else { (1..=last).filter(|d| a.between(begin(*d), end(*d)).next().is_some()).fold(0, |b, d| b | 1 << d) };
+        let today = crate::core::agenda::days(c.today);
+        let (from, to) = c.picked.map_or((u, u + 14 * 86_400), |d| (begin(d), end(d)));
+        let mut all: Vec<Planned> = a.between(from, to).map(|e| {
+            let day = agenda::wall(e.start).div_euclid(86_400) - today;
+            let time = match (e.all_day, c.picked.is_some() || day <= 0) {
+                (true, true) => "All day".into(),
+                (false, true) => agenda::clock(e.start),
+                (true, _) => agenda::day(e.start, w!("ddd d")),
+                (false, _) => format!("{} {}", agenda::day(e.start, if day < 7 { w!("ddd") } else { w!("ddd d") }), agenda::clock(e.start)),
+            };
+            let now = !e.all_day && e.start <= u && e.end > u;
+            Planned { time, title: e.title.clone(), place: e.place.clone(), link: e.link.clone().filter(|_| e.end > u && e.start < u + 86_400), now }
+        }).collect();
+        let more = all.len().saturating_sub(pages::ENTRIES);
+        all.truncate(pages::ENTRIES);
+        let c = &mut self.st.calendar;
+        if (c.busy, &c.list, c.more) != (busy, &all, more) {
+            (c.busy, c.list, c.more) = (busy, all, more);
+            self.dirty = true;
+        }
+    }
+
+    /// Keeps the next meeting up to date, and says when one is near.
+    fn meetings(&mut self, t: f64) {
+        let u = unix();
+        let next = self.st.agenda.meeting(u);
+        if next != self.st.meeting {
+            if next.as_ref().is_some_and(|m| m.close) && self.st.meeting.as_ref().is_none_or(|m| !m.close) {
+                self.active_at = t;
+            }
+            self.st.meeting = next;
+            self.dirty = true;
+        }
+        if matches!(self.st.hud(), Some(Hud::Meeting(..))) {
+            self.dirty = true; // It counts down.
+            return; // One after the other.
+        }
+        // Heard also while it is quiet, so that it doesn't come later.
+        let Some((e, stage)) = self.st.agenda.due(u, self.cfg.meeting_ahead) else { return };
+        if !self.cfg.meetings || self.st.quiet {
+            return;
+        }
+        trace::note(|| format!("a meeting: {stage:?}"));
+        self.st.show_hud(Hud::Meeting(e, stage), t);
+        self.active_at = t;
+        if self.cfg.sound && !self.full {
+            unsafe { let _ = PlaySoundW(w!("Notification.Default"), None, SND_ALIAS | SND_ASYNC | SND_NODEFAULT | SND_SYSTEM); }
+        }
+        self.dirty = true;
+    }
+
     fn ask(&mut self, what: Ask) {
         let Some(ui) = self.ui.clone().filter(|_| !self.asking) else { return };
         let (title, question, old) = match what {
             Ask::Place => ("Weather", "Town or city:", self.cfg.place.as_ref().map_or("", |p| &p.name)),
             Ask::Name => ("Greeting", "What should I call you?", self.cfg.name.as_str()),
+            Ask::Calendar => ("Calendar", "Its link, or the place of its .ics file:", ""),
             Ask::Person => ("Quiet hours", "Name, as it stands in notifications:", ""),
             Ask::Profile(i) => ("Sound profile", "Name:", self.cfg.profiles.get(i).map_or("", |p| &p.name)),
         };
@@ -1072,6 +1158,10 @@ impl App {
                 }
                 self.save = true;
                 return self.open(Page::Weather);
+            }
+            Ask::Calendar => {
+                self.say("Reading it…");
+                return self.ask_agenda(agenda::Cmd::Add(s));
             }
             Ask::Name => self.cfg.name = s,
             Ask::Person => {
@@ -1190,10 +1280,12 @@ impl App {
         let low = list.into_iter().filter(|d| d.battery.is_some()).min_by_key(|d| d.battery);
         let battery = low.map(|d| (d.name.clone(), d.battery.unwrap_or(0), self.st.history.left(d).map(crate::core::history::span)));
         let now = unsafe { GetLocalTime() };
+        let midnight = (agenda::wall(unix()).div_euclid(86_400) + 1) * 86_400;
+        let meeting = self.st.agenda.next(unix()).filter(|e| agenda::wall(e.start) < midnight).map(|e| (e.title.clone(), format!("{}, {}", agenda::clock(e.start), crate::core::agenda::until(e.start, unix()))));
         let f = Facts {
             now: t, unix: unix(), day: now.wYear as i64 * 400 + now.wMonth as i64 * 31 + now.wDay as i64, minute: now.wHour as u32 * 60 + now.wMinute as u32,
             name: if self.cfg.name.is_empty() { &self.user } else { &self.cfg.name }, date: &self.st.calendar.long,
-            fahrenheit: self.fahrenheit(), twelve: self.clock.ends_with('M'), weather: self.st.weather.as_ref(), battery, waiting: self.st.notices.len(), idle: shell::idle(),
+            fahrenheit: self.fahrenheit(), twelve: self.clock.ends_with('M'), weather: self.st.weather.as_ref(), battery, meeting, waiting: self.st.notices.len(), idle: shell::idle(),
         };
         let lines = if show {
             self.greeter.sample(&f)
@@ -1220,8 +1312,9 @@ impl App {
         let today = Date { year: t.wYear as i32, month: t.wMonth as u32, day: t.wDay as u32 };
         let away = away.clamp(-2400, 2400);
         if c.today == today && c.away == away && !c.names.is_empty() {
-            return;
+            return self.plan(); // The time has gone on.
         }
+        c.picked = None;
         (c.today, c.away) = (today, away);
         c.first = locale_number(LOCALE_IFIRSTDAYOFWEEK).min(6);
         c.long = date_words(today, PCWSTR::null());
@@ -1230,6 +1323,7 @@ impl App {
         // The first of June 2026 was a Monday.
         c.names = (1..=7).map(|day| date_words(Date { year: 2026, month: 6, day }, w!("ddd"))).collect();
         self.dirty = true;
+        self.plan();
     }
 
     fn look_for_devices(&self) {
@@ -1392,6 +1486,25 @@ impl App {
             Act::Show(p) => self.open(if self.cfg.hover { p } else { Page::Home }),
             Act::Month(0) => self.turn_calendar(0),
             Act::Month(n) => self.turn_calendar(self.st.calendar.away + n),
+            Act::Day(d) => {
+                let c = &mut self.st.calendar;
+                c.picked = if c.picked == Some(d) { None } else { Some(d) };
+                self.plan();
+            }
+            Act::Join(u) => {
+                self.st.close_hud();
+                self.st.expanded = false;
+                if crate::core::agenda::joins(&u) {
+                    shell::open(u);
+                }
+            }
+            Act::Calendars => {
+                self.open_settings();
+                if let Some(p) = &mut self.panel {
+                    p.turn(Tab::Calendar);
+                }
+                self.st.expanded = false;
+            }
             Act::ChoosePlace => self.ask(Ask::Place),
             Act::Link(u) => shell::open(u.into()),
             Act::OnIsland(id) => {
@@ -1526,6 +1639,11 @@ impl App {
         if p == Page::Weather {
             self.ask_weather(weather::Cmd::Fresh);
         }
+        if p == Page::Calendar {
+            self.st.calendar.picked = None;
+            self.plan();
+            self.ask_agenda(agenda::Cmd::Fresh);
+        }
         self.scroll.snap(0.0);
     }
 
@@ -1611,6 +1729,7 @@ impl App {
             }
         }
         self.note_batteries(t);
+        self.meetings(t);
         self.greet(t, false);
         if std::mem::take(&mut self.save) {
             keep::write(self.path.clone(), self.cfg.text());
@@ -2291,7 +2410,7 @@ impl App {
                 Do::Rule(id, name, Rule::ALL[n - 200].1)
             }
             14 => return self.open(Page::Pc),
-            n @ 210..=219 => {
+            n @ 210..=220 => {
                 let t = Thing::ALL[n - 210];
                 Do::When(t, if self.cfg.items.shows(t) { When::Off } else { t.on() })
             }
@@ -2397,6 +2516,7 @@ impl App {
                     Flag::Progress => &mut c.progress,
                     Flag::AutoUpdate => &mut c.auto_update,
                     Flag::Greet => &mut c.greet,
+                    Flag::Meetings => &mut c.meetings,
                     Flag::Detailed => &mut c.detailed_log,
                     Flag::Schedule => &mut c.quiet.schedule,
                     Flag::QuietCalls => &mut c.quiet.calls,
@@ -2449,6 +2569,8 @@ impl App {
             Do::Name => return self.ask(Ask::Name),
             Do::Greet => return self.greet(now(), true),
             Do::AddPerson => return self.ask(Ask::Person),
+            Do::AddCalendar => return self.ask(Ask::Calendar),
+            Do::DropCalendar(n) => return self.ask_agenda(agenda::Cmd::Drop(n)),
             Do::DropPerson(n) if n < c.quiet.people.len() => { c.quiet.people.remove(n); }
             Do::Combo(h, k) => c.keys.set(h, k),
             Do::SaveProfile => {
@@ -2712,6 +2834,17 @@ fn sample_stats() -> impl Iterator<Item = (f64, Reading)> {
     })
 }
 
+fn sample_meetings(app: &mut App) {
+    use crate::core::agenda::Event;
+    let u = unix() / 60 * 60;
+    let e = |title: &str, at: i64, long: i64, place: &str, link: bool| Event { title: title.into(), start: u + at * 60, end: u + (at + long) * 60, place: place.into(), link: link.then(|| "https://meet.google.com/abc-defg-hij".into()), all_day: false };
+    app.st.agenda.set(vec![e("Weekly planning", 9, 45, "Room 4", true), e("Lunch with Ana", 160, 60, "Harbour", false), e("Design review", 1500, 30, "", true), e("Dentist", 4400, 30, "", false), e("Call with Lee", 9000, 30, "", false)]);
+    app.st.calendars = vec![crate::core::agenda::Known { name: "Work".into(), state: Ok(5) }];
+    app.cfg.meetings = false; // No card and no sound here.
+    app.meetings(now());
+    app.cfg.meetings = true;
+}
+
 fn sample_weather() -> Weather {
     // 31 December 2026, 6:00 in the morning.
     let t = 1_798_696_800;
@@ -2925,6 +3058,7 @@ pub fn run() -> Result<()> {
         // Windows may ask whether it can share the place: not on top of the first card.
         let ready = app.cfg.weather() && !app.st.welcome;
         app.weather = Some(weather::start(ui.clone(), ready, app.cfg.place.clone()));
+        app.agenda = Some(agenda::start(ui.clone(), args.iter().position(|a| a == "--calendar").and_then(|i| args.get(i + 1).cloned())));
         let from = args.iter().position(|a| a == "--update-from").and_then(|i| args.get(i + 1).cloned());
         app.headset = Some(headset::start(ui.clone()));
         app.gear = Some(gear::start(ui.clone()));
@@ -3560,6 +3694,27 @@ fn snapshot(dir: &str) -> Result<()> {
     shot(&mut app, "47-weather");
     app.go(Page::Calendar);
     shot(&mut app, "48-calendar");
+    sample_meetings(&mut app);
+    app.go(Page::Calendar);
+    shot(&mut app, "481-meetings");
+    app.go(Page::Home);
+    shot(&mut app, "482-panel-meeting");
+    app.st.expanded = false;
+    shot(&mut app, "483-idle-meeting");
+    let music = app.st.media.take();
+    shot(&mut app, "486-idle-meeting-alone");
+    app.st.media = music;
+    let mut e = app.st.agenda.list[0].clone();
+    app.st.show_hud(Hud::Meeting(e.clone(), crate::core::agenda::Stage::Soon), now() + 60.0);
+    shot(&mut app, "484-meeting-soon");
+    e.start = unix();
+    (e.link, e.title) = (None, "A meeting with a rather long name that has no room".into());
+    app.st.close_hud();
+    app.st.show_hud(Hud::Meeting(e, crate::core::agenda::Stage::Now), now() + 60.0);
+    shot(&mut app, "485-meeting-now");
+    app.st.close_hud();
+    (app.st.agenda, app.st.meeting, app.st.expanded) = (Default::default(), None, true);
+    app.st.calendars.clear();
     app.go(Page::Home);
     shot(&mut app, "49-panel-weather");
     app.st.expanded = false;
@@ -3804,7 +3959,7 @@ fn snapshot(dir: &str) -> Result<()> {
     app.quiet = Some(quiet::OFF.into());
     let shots = [
         (621, "", Tab::General, 0.0, None), (622, "Aurora", Tab::General, 0.0, None), (62, "", Tab::Themes, 0.0, None), (63, "Neon", Tab::Themes, 420.0, Some((300.0, 520.0))), (64, "Aurora", Tab::Island, 0.0, None), (641, "", Tab::Island, 999.0, None), (65, "Lavender", Tab::Behaviour, 0.0, None),
-        (66, "Sky", Tab::Alerts, 0.0, None), (67, "Graphite", Tab::Devices, 0.0, None), (68, "Gold", Tab::Advanced, 0.0, None), (69, "Rose", Tab::Themes, 0.0, None), (70, "Ember", Tab::About, 0.0, None), (701, "Ember", Tab::About, 0.0, None), (702, "Ember", Tab::Sound, 0.0, None),
+        (66, "Sky", Tab::Alerts, 0.0, None), (661, "Sky", Tab::Calendar, 0.0, None), (67, "Graphite", Tab::Devices, 0.0, None), (68, "Gold", Tab::Advanced, 0.0, None), (69, "Rose", Tab::Themes, 0.0, None), (70, "Ember", Tab::About, 0.0, None), (701, "Ember", Tab::About, 0.0, None), (702, "Ember", Tab::Sound, 0.0, None),
         (76, "", Tab::Apps, 0.0, None), (77, "Lavender", Tab::Quiet, 0.0, None), (78, "", Tab::Quiet, 999.0, None), (79, "Graphite", Tab::Sound, 0.0, None), (80, "Aurora", Tab::Keys, 0.0, None), (97, "Gold", Tab::Advanced, 999.0, None),
     ];
     for (n, theme, tab, scroll, pointer) in shots {

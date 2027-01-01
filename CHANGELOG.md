@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.23.0
+
+### Added
+- **Your next meeting.** Add a calendar under **Settings › Calendar** and the island shows the next meeting from half an hour before, with the time left. A card comes up ten minutes before and again when it begins, with a **Join** button for Zoom, Teams, Google Meet, Webex and others. Choose how early, or switch it off.
+- **Your days on the calendar page**: a dot on each day with something on it, and what comes next. Click a day to see that one.
+- The greeting names the next meeting of the day.
+- Works with Google Calendar, Outlook, iCloud and every calendar that has a link in iCal format, and with .ics files. Each calendar is added with its own link, so there is nothing to sign in to.
+
 ## 1.22.0
 
 ### Changed

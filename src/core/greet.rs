@@ -47,6 +47,7 @@ pub enum Sign {
     Sky(u8, bool),
     Battery(u8),
     Bell,
+    Calendar,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -99,6 +100,8 @@ pub struct Facts<'a> {
     pub weather: Option<&'a Weather>,
     /// The emptiest wireless device that isn't charging: its name, level and time left.
     pub battery: Option<(String, u8, Option<String>)>,
+    /// The next meeting today, and when.
+    pub meeting: Option<(String, String)>,
     /// Notifications in the list.
     pub waiting: usize,
     /// Seconds since the last key or movement of the mouse.
@@ -112,6 +115,7 @@ enum Topic {
     Now,
     Tomorrow,
     Waiting,
+    Meeting,
 }
 
 #[derive(Default)]
@@ -120,6 +124,8 @@ pub struct Greeter {
     pub from: f64,
     /// The first greeting was given without the weather, at this time.
     owes: Option<f64>,
+    /// The same for the next meeting.
+    owes_meeting: Option<f64>,
     /// The part of the day last greeted, and when.
     hello: Option<(i64, Part, f64)>,
     /// The user went away since.
@@ -152,6 +158,7 @@ impl Greeter {
             let mut v = self.hello(here, back, f);
             if first {
                 self.owes = f.weather.is_none().then_some(f.now);
+                self.owes_meeting = f.meeting.is_none().then_some(f.now);
                 self.summary(&mut v, f);
             }
             v
@@ -168,13 +175,14 @@ impl Greeter {
         Some(lines)
     }
 
-    /// The weather, where it was not known yet when the PC started and is now.
+    /// The weather and the next meeting, where that was not known yet when the PC started and is now.
     pub fn late(&mut self, f: &Facts) -> Vec<Line> {
-        if f.weather.is_none() || self.owes.is_none() {
-            return vec![];
-        }
         let mut v = vec![];
-        if self.owes.take().is_some_and(|t| f.now - t < LATE) {
+        if f.meeting.is_some() && self.owes_meeting.take().is_some_and(|t| f.now - t < LATE) {
+            v.extend(about(Topic::Meeting, f));
+            self.last = f.now;
+        }
+        if f.weather.is_some() && self.owes.take().is_some_and(|t| f.now - t < LATE) {
             self.weather(&mut v, f);
             self.last = f.now;
         }
@@ -192,7 +200,7 @@ impl Greeter {
 
     /// More that is good to know at the start of the day's work.
     fn summary(&mut self, v: &mut Vec<Line>, f: &Facts) {
-        for t in [Topic::Battery, Topic::Tomorrow, Topic::Waiting] {
+        for t in [Topic::Meeting, Topic::Battery, Topic::Tomorrow, Topic::Waiting] {
             // Here the level is worth a line also while it is fine.
             let l = about(t, f).or_else(|| charge(f).filter(|_| t == Topic::Battery));
             if let Some(l) = l.filter(|_| v.len() < 5) {
@@ -287,6 +295,10 @@ fn about(t: Topic, f: &Facts) -> Option<Line> {
             f.battery.as_ref().filter(|b| b.1 <= PLENTY)?;
             charge(f)?
         }
+        Topic::Meeting => {
+            let (title, when) = f.meeting.as_ref()?;
+            Line { sign: Sign::Calendar, title: title.clone(), about: format!("Next today, {when}") }
+        }
         Topic::Waiting => {
             let n = (f.waiting > 0).then_some(f.waiting)?;
             Line { sign: Sign::Bell, title: format!("{n} notification{} waiting", if n == 1 { "" } else { "s" }), about: "Open the island to see them".into() }
@@ -304,7 +316,7 @@ mod tests {
         Weather { place: "Perth".into(), temp: 18.2, feels: 16.0, humidity: 50, wind: 9.0, code: 2, day: true, offset: 8 * 3600, hours: vec![], days: vec![day(0, 2), day(86_400, 0)] }
     }
     fn facts<'a>(now: f64, minute: u32, w: Option<&'a Weather>) -> Facts<'a> {
-        Facts { now, unix: 0, day: 1, minute, name: "Sam", date: "Friday", fahrenheit: false, twelve: false, weather: w, battery: None, waiting: 0, idle: 0.0 }
+        Facts { now, unix: 0, day: 1, minute, name: "Sam", date: "Friday", fahrenheit: false, twelve: false, weather: w, battery: None, meeting: None, waiting: 0, idle: 0.0 }
     }
 
     #[test]

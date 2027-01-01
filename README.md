@@ -100,6 +100,12 @@ Notifications, music, volume, weather and wireless batteries<br>in one small, fl
 - **Quiet hours** hold pop-ups and sounds back, on a schedule or whenever you press the moon. Calls, security codes, alarms and people you name can still get through.
 - **Smart sorting** puts calls, codes, security alerts and reminders first, then messages, and promotions last. It learns from what you open and dismiss, on this PC only.
 
+### Meetings
+- **The next meeting with its countdown**, on the closed island from half an hour before, and a card with a **Join** button ten minutes before and when it begins. Choose how early under **Settings › Calendar**.
+- **Join** knows Teams, Zoom, Google Meet, Webex, Whereby, GoTo, Jitsi, Chime, Slack, Discord, Tencent Meeting, VooV, Feishu, Lark and DingTalk. Other links get no button, as anyone can send an invitation.
+- The calendar page marks the days with something on them and lists what comes next. Click a day for that one.
+- For Google Calendar, Outlook, iCloud and any other calendar with a link in iCal format, and for .ics files. The settings page says where each one keeps that link. Some services pass changes on with a delay.
+
 ### Wireless devices
 - Battery levels for mice, keyboards, headsets and controllers, over Bluetooth and the USB receivers of more than 80 brands.
 - Up to four levels stay on the closed island, also while music plays. A laptop's own battery is one of them. Switch off any you don't want there under **Settings › Batteries**, or show only those that are low or charging.
@@ -219,6 +225,8 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 | | Minimise in full screen | On or off | Off |
 | **Alerts** | Notification sound, volume changes, apps using the microphone or camera, downloads, app and Windows updates, devices connecting | On or off | On |
 | | Warn when a battery is below | Never, or 5% to 50% | 20% |
+| **Calendar** | Your calendars | Links in iCal format, or .ics files | None |
+| | Say when a meeting comes up | On or off, 0 to 30 minutes before | On, 10 minutes |
 | **Apps** | A rule for each app that has sent something | Smart, Always show, Silent, Block | Smart |
 | **Quiet hours** | Quiet now | On or off | Off |
 | | On a schedule | From, until and the days it starts on | Off, 22:00 to 07:00 every day |
@@ -309,10 +317,11 @@ The report leaves out towns, people, files, sound profiles and app names, and yo
 
 ## Privacy
 
-FlowIsland has no accounts or tracking. It connects to two places:
+FlowIsland has no accounts or tracking. It connects to these places only:
 
 - **GitHub**, to look for and download updates. It sends nothing about you beyond what any download does, and its version number. Turn off **Install updates automatically** and it connects only when you choose **Check now**.
 - **[Open-Meteo](https://open-meteo.com)**, for the weather. It sends your position rounded to about a kilometre, or the name of the town you type, and nothing else. Untick **Weather** under **Show on the island** and it never connects there.
+- **The calendars you add**, each at its own server, every 15 minutes. Without one it connects nowhere. Whoever has such a link can read the calendar, so the links are kept encrypted for your Windows account in `calendars.dat`, and never appear in the settings, a log or a report. Meetings are kept in memory only.
 
 For the music bars, FlowIsland follows what the PC plays while music plays and the bars are on the screen. It turns the sound into four numbers at once, and nothing is kept or sent. It never uses the microphone.
 

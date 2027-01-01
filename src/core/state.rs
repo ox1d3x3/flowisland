@@ -1,4 +1,5 @@
 //! What the island knows and what it should be showing. No drawing, no Windows calls.
+use super::agenda::{Agenda, Event, Known, Meeting, Stage};
 use super::audio::Audio;
 use super::calendar::Calendar;
 use super::device::{Device, Devices};
@@ -103,6 +104,8 @@ pub enum Hud {
     Quiet(bool),
     /// An app began to use the microphone or the camera.
     Sensor(Use),
+    /// A meeting comes up or begins.
+    Meeting(Event, Stage),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -188,6 +191,10 @@ pub struct Island {
     pub battery: Option<String>,
     pub days: i64,
     pub calendar: Calendar,
+    pub agenda: Agenda,
+    /// The calendars it comes from.
+    pub calendars: Vec<Known>,
+    pub meeting: Option<Meeting>,
     pub weather: Option<Weather>,
     /// Why there is no weather, for its page.
     pub no_weather: Option<&'static str>,
@@ -329,6 +336,9 @@ impl Island {
         if self.brief.as_mut().is_some_and(|b| !b.step(now)) || self.mode(now) != Mode::Brief {
             self.brief = None;
         }
+        if let Some((Hud::Meeting(..), until)) = self.hud.as_mut().filter(|_| hold) {
+            *until = until.max(now + 1.5); // It has a button to reach.
+        }
         if self.hud.as_ref().is_some_and(|(_, until)| now >= *until) {
             self.hud = None;
         }
@@ -409,7 +419,15 @@ impl Island {
         self.volume_until = None;
     }
 
+    pub fn close_hud(&mut self) {
+        self.hud = None;
+    }
+
     pub fn show_hud(&mut self, hud: Hud, now: f64) {
+        // Small news must not take a meeting away.
+        if matches!(self.hud(), Some(Hud::Meeting(..))) && matches!(hud, Hud::Volume { .. } | Hud::Output(_) | Hud::Power { .. } | Hud::Device(DeviceNews::Connected | DeviceNews::Disconnected, _) | Hud::Sensor(_)) {
+            return;
+        }
         // The card already shows both.
         if self.volume_until.is_some() && matches!(hud, Hud::Volume { .. } | Hud::Output(_)) {
             return;
@@ -425,6 +443,8 @@ impl Island {
             Hud::Power { .. } => 3.0,
             Hud::Update(_) | Hud::Sensor(_) => 4.0,
             Hud::Output(_) => 2.2,
+            Hud::Meeting(_, Stage::Soon) => 12.0,
+            Hud::Meeting(_, Stage::Now) => 20.0,
             _ => 1.6,
         };
         self.hud = Some((hud, now + secs));

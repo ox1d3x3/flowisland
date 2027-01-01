@@ -146,6 +146,9 @@ pub struct Config {
     pub greet_every: u32,
     /// What to call the user. Empty is the name of the Windows account.
     pub name: String,
+    /// Say when a meeting comes up, and this many minutes before. 0 is only when it begins.
+    pub meetings: bool,
+    pub meeting_ahead: u32,
     pub welcomed: bool,
     pub habits: Habits,
     /// Rules for apps, and the apps that can be given one.
@@ -180,12 +183,13 @@ pub enum Dial {
     IdleLight,
     LowBattery,
     GreetEvery,
+    MeetingAhead,
     QuietFrom,
     QuietTo,
 }
 
 impl Dial {
-    pub const ALL: [Dial; 12] = [Dial::Size, Dial::Light, Dial::Corners, Dial::Gap, Dial::HoverAfter, Dial::CloseAfter, Dial::IdleAfter, Dial::IdleLight, Dial::LowBattery, Dial::GreetEvery, Dial::QuietFrom, Dial::QuietTo];
+    pub const ALL: [Dial; 13] = [Dial::Size, Dial::Light, Dial::Corners, Dial::Gap, Dial::HoverAfter, Dial::CloseAfter, Dial::IdleAfter, Dial::IdleLight, Dial::LowBattery, Dial::GreetEvery, Dial::MeetingAhead, Dial::QuietFrom, Dial::QuietTo];
     /// Least, most and step.
     pub fn range(self) -> (u32, u32, u32) {
         match self {
@@ -199,6 +203,7 @@ impl Dial {
             Dial::IdleLight => (10, 90, 2),
             Dial::LowBattery => (0, 50, 5),
             Dial::GreetEvery => (5, 60, 5),
+            Dial::MeetingAhead => (0, 30, 1),
             Dial::QuietFrom | Dial::QuietTo => (0, 1425, 15),
         }
     }
@@ -209,7 +214,8 @@ impl Dial {
             Dial::Corners | Dial::Gap => v.to_string(),
             Dial::HoverAfter | Dial::CloseAfter => format!("{:.1$} s", v as f32 / 1000.0, if self == Dial::HoverAfter { 2 } else { 1 }),
             Dial::IdleAfter => format!("{v} s"),
-            Dial::GreetEvery => format!("{v} min"),
+            Dial::MeetingAhead if v == 0 => "At the start".into(),
+            Dial::GreetEvery | Dial::MeetingAhead => format!("{v} min"),
             Dial::QuietFrom | Dial::QuietTo => clock(v),
         }
     }
@@ -271,6 +277,8 @@ impl Default for Config {
             greet: true,
             greet_every: 10,
             name: String::new(),
+            meetings: true,
+            meeting_ahead: 10,
             welcomed: false,
             habits: Habits::default(),
             apps: Apps::default(),
@@ -326,6 +334,7 @@ impl Config {
             Dial::IdleLight => self.idle_light,
             Dial::LowBattery => self.low_battery as u32,
             Dial::GreetEvery => self.greet_every,
+            Dial::MeetingAhead => self.meeting_ahead,
             Dial::QuietFrom => self.quiet.from,
             Dial::QuietTo => self.quiet.to,
         }
@@ -345,6 +354,7 @@ impl Config {
             Dial::IdleLight => self.idle_light = v,
             Dial::LowBattery => self.low_battery = v as u8,
             Dial::GreetEvery => self.greet_every = v,
+            Dial::MeetingAhead => self.meeting_ahead = v,
             Dial::QuietFrom => self.quiet.from = v,
             Dial::QuietTo => self.quiet.to = v,
         }

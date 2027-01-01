@@ -14,6 +14,9 @@ const CHARGE: Rgb = Rgb(0.30, 0.85, 0.45);
 const WATER: Rgb = Rgb(0.38, 0.70, 1.0);
 
 const DAY_H: f32 = 32.0;
+/// Lines under the calendar.
+pub const ENTRIES: usize = 4;
+const ENTRY_H: f32 = 32.0;
 const FORECAST_H: f32 = 30.0;
 const DEVICE_H: f32 = 52.0;
 const CHART_H: f32 = 112.0;
@@ -23,7 +26,7 @@ const FILE_H: f32 = 48.0;
 /// Height under a page's title.
 pub fn height(st: &Island) -> f32 {
     match st.page {
-        Page::Calendar => 26.0 + 38.0 + 24.0 + st.calendar.rows() as f32 * DAY_H,
+        Page::Calendar => 26.0 + 38.0 + 24.0 + st.calendar.rows() as f32 * DAY_H + 10.0 + if st.calendars.is_empty() { 30.0 } else { 24.0 + st.calendar.list.len().max(1) as f32 * ENTRY_H },
         Page::Weather => match &st.weather {
             Some(w) => 86.0 + 86.0 + w.days.len().min(6) as f32 * FORECAST_H + 38.0,
             None => 112.0,
@@ -172,11 +175,54 @@ pub fn calendar(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
         let at = c.lead() + day - 1;
         let b = Rect::new(x + cw * (at % 7) as f32, y + DAY_H * (at / 7) as f32, cw, DAY_H);
         let today = c.today == Date { year, month, day };
+        if !v.st.calendars.is_empty() {
+            let (bx, by) = b.centre();
+            if c.picked == Some(day) && !today {
+                g.ring(bx, by, 14.0, 1.0, 1.6, v.pal.accent, 1.0);
+            } else if hot(v, b) && !today {
+                g.dot(bx, by, 14.0, v.pal.fg, 0.10);
+            }
+            hits.push(Hit { r: b, act: Act::Day(day), swipe: None });
+        }
         if today {
             g.dot(b.centre().0, b.centre().1, 14.0, v.pal.accent, 1.0);
         }
         let weekend = c.column(at % 7) > 4;
         g.text(&day.to_string(), if today { Font::Pill } else { Font::Body }, b, if today { v.pal.on_accent() } else { v.pal.fg }, if today { 1.0 } else if weekend { 0.55 } else { 0.9 }, Align::Centre);
+        if c.busy >> day & 1 == 1 {
+            let (bx, by) = b.centre();
+            g.dot(bx, by + 10.0, 1.7, if today { v.pal.on_accent() } else { v.pal.accent }, 1.0);
+        }
+    }
+    y += c.rows() as f32 * DAY_H + 10.0;
+    stage(g, v, 3);
+    if v.st.calendars.is_empty() {
+        button(g, v, Rect::new(x, y, 190.0, 30.0), "See your meetings here…", false, Act::Calendars, hits);
+        return;
+    }
+    let head = c.picked.map_or("Coming up".into(), |d| format!("{d} {}", c.title));
+    g.text(&head, Font::Small, Rect::new(x, y, w - 80.0, 18.0), v.pal.fg, 0.5, Align::Left);
+    if c.more > 0 {
+        g.text(&format!("{} more", c.more), Font::Small, Rect::new(x + w - 80.0, y, 80.0, 18.0), v.pal.fg, 0.5, Align::Right);
+    }
+    y += 24.0;
+    if c.list.is_empty() {
+        g.text(if c.picked.is_some() { "Nothing on this day" } else { "Nothing in the next two weeks" }, Font::Body, Rect::new(x, y, w, ENTRY_H - 4.0), v.pal.fg, 0.7, Align::Left);
+    }
+    // All times as wide as the widest, so that the titles line up.
+    let tw = c.list.iter().map(|e| g.text_width(&e.time, Font::Small)).fold(0.0, f32::max) + 14.0;
+    for e in &c.list {
+        let row = Rect::new(x - 8.0, y, w + 16.0, ENTRY_H - 4.0);
+        g.fill(row, 11.0, if e.now { v.pal.accent } else { v.pal.fg }, if e.now { 0.16 } else { 0.06 });
+        g.text(&e.time, Font::Small, Rect::new(x + 2.0, row.y, tw, row.h), if e.now { v.pal.accent } else { v.pal.fg }, if e.now { 1.0 } else { 0.65 }, Align::Left);
+        let mut end = x + w;
+        if let Some(u) = &e.link {
+            end -= 54.0;
+            button(g, v, Rect::new(end, row.y + 3.0, 56.0, row.h - 6.0), "Join", e.now, Act::Join(u.clone()), hits);
+            end -= 8.0;
+        }
+        g.text(&e.title, Font::Pill, Rect::new(x + 2.0 + tw, row.y, end - x - 2.0 - tw, row.h), v.pal.fg, 0.95, Align::Left);
+        y += ENTRY_H;
     }
 }
 

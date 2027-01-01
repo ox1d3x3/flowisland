@@ -1,3 +1,4 @@
+mod agenda;
 mod airpods;
 pub mod app;
 mod ask;
@@ -67,6 +68,7 @@ pub enum Msg {
     Access(bool),
     Media(Option<Media>),
     Weather(weather::News),
+    Agenda(agenda::News),
     /// The output changed, by us or anyone else.
     Volume(Level),
     Mic(Level),
@@ -111,6 +113,7 @@ impl Msg {
             Msg::Access(_) => "notification access",
             Msg::Media(_) => "media",
             Msg::Weather(_) => "weather",
+            Msg::Agenda(_) => "calendars",
             Msg::Volume(_) => "volume",
             Msg::Mic(_) => "microphone level",
             Msg::Audio(_) => "sound",
@@ -139,6 +142,8 @@ impl Msg {
 pub enum Ask {
     Place,
     Person,
+    /// A link to a calendar, or its file.
+    Calendar,
     /// What to call the user.
     Name,
     /// A new name for this sound profile.
