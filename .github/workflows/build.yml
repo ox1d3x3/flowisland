@@ -112,6 +112,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'lyrics do not follow the song' }
           python tools/search.py target/release/FlowIsland.exe
           if ($LASTEXITCODE) { throw 'the quick search does not work' }
+          python tools/edge.py target/release/FlowIsland.exe
+          if ($LASTEXITCODE) { throw 'the island opens again and again below a resting pointer' }
           python tools/gaming.py target/release/FlowIsland.exe
           if ($LASTEXITCODE) { throw 'the small view for games does not work' }
           python tools/install_test.py target/release/FlowIsland.exe shots

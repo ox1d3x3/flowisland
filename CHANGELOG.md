@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.27.1
+
+### Fixed
+- **The island opened and closed by itself, over and over.** With many items on it, the closed island is wider than the open one. A pointer resting at its end opened it, was then beside it, and below it again once it had closed. Now the pointer has to really move onto the island to open it, and it stays open for a moment so that you can follow.
+- A pointer right beside the closed island no longer opens it.
+
 ## 1.27.0
 
 ### Added
