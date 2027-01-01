@@ -200,7 +200,7 @@ impl Index {
             call(&c, w!("ConnectionTimeout"), DISPATCH_PROPERTYPUT, vec![3i32.into()])?;
             call(&c, w!("Open"), DISPATCH_METHOD, vec!["Provider=Search.CollatorDSO;Extended Properties='Application=Windows';".into()])?;
             let i = Index(c);
-            // It may be there, and empty.
+            // It may be there, and empty. The first row can well be one that is left out later.
             if i.ask("SELECT TOP 1 System.ItemUrl, System.ItemType FROM SystemIndex WHERE scope='file:'")?.is_empty() {
                 return Err(E_FAIL.into());
             }
@@ -216,19 +216,21 @@ impl Index {
         if !words.is_empty() {
             rule = format!("(CONTAINS(System.FileName, '{}') OR {rule})", words.join(" AND "));
         }
-        self.ask(&format!("SELECT TOP {ROWS} System.ItemUrl, System.ItemType FROM SystemIndex WHERE scope='file:' AND {rule} ORDER BY System.DateModified DESC"))
+        let all = self.ask(&format!("SELECT TOP {ROWS} System.ItemUrl, System.ItemType FROM SystemIndex WHERE scope='file:' AND {rule} ORDER BY System.DateModified DESC"))?;
+        Ok(all.lines().filter_map(row).collect())
     }
 
-    fn ask(&self, sql: &str) -> Result<Vec<File>> {
+    /// The rows, one a line.
+    fn ask(&self, sql: &str) -> Result<String> {
         unsafe {
             let r = call(&self.0, w!("Execute"), DISPATCH_METHOD, vec![sql.into()])?;
             let set: Option<IDispatch> = (*r.Anonymous.Anonymous.Anonymous.pdispVal).clone();
             let set = set.ok_or(E_NOINTERFACE)?;
-            let mut out = vec![];
+            let mut out = String::new();
             if !bool::try_from(&call(&set, w!("EOF"), DISPATCH_PROPERTYGET, vec![])?)? {
                 // 2 is text. A name can hold neither of the two signs.
                 let all = call(&set, w!("GetString"), DISPATCH_METHOD, vec![2i32.into(), (ROWS as i32).into(), "|".into(), "\n".into(), "".into()])?;
-                out = BSTR::try_from(&all)?.display().to_string().lines().filter_map(row).collect();
+                out = BSTR::try_from(&all)?.display().to_string();
             }
             let _ = call(&set, w!("Close"), DISPATCH_METHOD, vec![]);
             Ok(out)
