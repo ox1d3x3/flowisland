@@ -4,13 +4,14 @@ use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::install;
 use super::menu::{self, item, Entry, Menu, Sign as Sgn};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{agenda, apps, ask, audio, clips, clock, devices, downloads, film, gear, guard, headset, installs, keep, lyrics, media, notify, now, pages, quiet, screen, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
+use super::{agenda, apps, ask, audio, clips, clock, devices, display, downloads, film, gear, guard, headset, installs, keep, lyrics, media, notify, now, pages, quiet, screen, screens, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
 use crate::core::agenda::Entry as Planned;
 use crate::core::games::{Cover, Gaming};
 use crate::core::search::{self, Todo};
 use crate::core::lyrics::{Found, Show, Song, Words};
 use crate::core::audio::{Audio, Channel, Level, Profile, KINDS, MAX_PROFILES};
 use crate::core::calendar::Date;
+use crate::core::display::{Dial as Shine, Display as Shown, Displays, Level as Lit, Night, Trial, TRIAL};
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
 use crate::core::device::{Class, Device, Event, Link};
 use crate::core::progress::{End, Job, Source as From};
@@ -76,6 +77,7 @@ pub enum Ev {
     Tick,
     Deadline,
     Display,
+    Monitors,
     Wake,
     /// The display went on or off.
     Lit(bool),
@@ -105,7 +107,7 @@ impl Ev {
             Ev::Tick => "the tick",
             Ev::Deadline => "the deadline",
             Ev::Wake => "news",
-            Ev::Display | Ev::Lit(_) | Ev::Taskbar | Ev::Ending | Ev::Colour | Ev::Hardware | Ev::Woke => "a change of Windows",
+            Ev::Display | Ev::Monitors | Ev::Lit(_) | Ev::Taskbar | Ev::Ending | Ev::Colour | Ev::Hardware | Ev::Woke => "a change of Windows",
             Ev::Panel(_) => "the settings window",
             Ev::Offer(..) => "the menu",
             Ev::Hotkey(_) => "a shortcut",
@@ -153,7 +155,11 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_TIMER => push(if wp.0 == TICK { Ev::Tick } else { Ev::Deadline }),
         WM_TRAY if matches!(lp.0 as u32, WM_RBUTTONUP | WM_LBUTTONUP | WM_CONTEXTMENU) => push(Ev::Menu),
-        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => push(Ev::Display),
+        WM_DISPLAYCHANGE => {
+            push(Ev::Display);
+            push(Ev::Monitors);
+        }
+        WM_DPICHANGED | WM_SETTINGCHANGE => push(Ev::Display),
         WM_DWMCOLORIZATIONCOLORCHANGED => push(Ev::Colour),
         WM_POWERBROADCAST if wp.0 as u32 == PBT_POWERSETTINGCHANGE => {
             let s = unsafe { &*(lp.0 as *const POWERBROADCAST_SETTING) };
@@ -257,6 +263,9 @@ struct App {
     agenda: Option<Sender<agenda::Cmd>>,
     clipboard: Option<clips::Clipboard>,
     lyrics: Option<Sender<Song>>,
+    screens: Option<Sender<display::Cmd>>,
+    /// When they were last looked at.
+    screens_at: f64,
     apps: Option<Sender<apps::Cmd>>,
     /// While the quick search has the keyboard: who had it before.
     typing: Option<HWND>,
@@ -452,7 +461,7 @@ pub struct Display {
     pub name: String,
     pub size: (i32, i32),
     pub main: bool,
-    monitor: HMONITOR,
+    pub monitor: HMONITOR,
 }
 
 pub fn displays() -> Vec<Display> {
@@ -514,7 +523,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, menu_gone: -1.0, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, agenda: None, clipboard: None, lyrics: None, apps: None, typing: None, through: false, covers_at: f64::MIN, read_at: f64::MIN, update: None, check: settings::Check::Not, coming: None, even: (0, 0), held: None, greeter: Greeter::new(greet::FIRST), came: false, met: false, user: shell::user(), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, menu_gone: -1.0, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, agenda: None, clipboard: None, lyrics: None, screens: None, screens_at: f64::MIN, apps: None, typing: None, through: false, covers_at: f64::MIN, read_at: f64::MIN, update: None, check: settings::Check::Not, coming: None, even: (0, 0), held: None, greeter: Greeter::new(greet::FIRST), came: false, met: false, user: shell::user(), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), pod: Spring::new(0.0, 0.8, 0.3), pod_w: Spring::new(34.0, 0.4, 0.1), hangs: true, aside: false, sample: None, installs: None, covers: None, covers_asked: false, quieter: None, quiet: None, quiet_at: f64::MIN, quiet_look: 0.0, content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -567,6 +576,7 @@ impl App {
             Ev::Menu => "icon: menu".into(),
             Ev::Deadline => "time is up".into(),
             Ev::Display => "display or settings of Windows changed".into(),
+            Ev::Monitors => "displays changed".into(),
             Ev::Colour => "colour of Windows changed".into(),
             Ev::Hardware => "hardware changed".into(),
             Ev::Woke => "PC woke up".into(),
@@ -692,8 +702,12 @@ impl App {
                         self.sliding = pr.swipe.clone();
                         self.slide.snap(dx);
                     }
+                    let dial = if let Some(Act::Dial(id, d, x0, w)) = &pr.act { Some((id.clone(), *d, (p.0 - x0) / w)) } else { None };
                     if let Some((c, v)) = slide {
                         self.set_level(c, v);
+                    }
+                    if let Some((id, d, v)) = dial {
+                        self.set_dial(&id, d, v);
                     }
                 }
                 self.wake_up();
@@ -716,12 +730,15 @@ impl App {
                 let (act, swipe) = h.map_or((None, None), |h| (Some(h.0), h.1));
                 if let Some(Act::Slide(c, x0, w)) = act {
                     self.set_level(c, (p.0 - x0) / w);
+                } else if let Some(Act::Dial(id, d, x0, w)) = &act {
+                    self.set_dial(id, *d, (p.0 - x0) / w);
                 }
                 self.press = Some(Press { at: p, act, swipe, moved: false });
             }
             Ev::Up(x, y) => {
                 let p = (x / s, y / s);
                 let Some(pr) = self.press.take() else { return };
+                self.let_go(&pr.act);
                 if pr.moved && pr.swipe.is_some() {
                     self.slide.target = if self.slide.pos.abs() > SWIPE { 420.0 * self.slide.pos.signum() } else { 0.0 };
                 } else if let Some(Act::Seek(x0, w)) = pr.act {
@@ -735,7 +752,8 @@ impl App {
                 self.wake_up();
             }
             Ev::LostCapture => {
-                if self.press.take().is_some() {
+                if let Some(pr) = self.press.take() {
+                    self.let_go(&pr.act);
                     self.slide.target = 0.0;
                     self.dirty = true;
                 }
@@ -787,6 +805,7 @@ impl App {
             Ev::Tick => self.tick(),
             Ev::Deadline => self.dirty = true,
             Ev::Display => self.display(),
+            Ev::Monitors => self.tell_screens(display::Cmd::Look(true)),
             Ev::Colour => {
                 self.system_accent = system_accent();
                 self.dirty = true;
@@ -825,6 +844,7 @@ impl App {
             }
             Ev::Woke => {
                 self.look_for_devices();
+                self.tell_screens(display::Cmd::Look(true));
                 self.ask_weather(weather::Cmd::Fresh);
                 self.ask_agenda(agenda::Cmd::Fresh);
             }
@@ -1081,6 +1101,7 @@ impl App {
                 }
                 clips::News::Busy => self.st.show_hud(Hud::Clipped(false), t),
             },
+            Msg::Display(n) => self.screen_news(n, t),
             Msg::Headset(id, status) => {
                 if let (Status::Ready(s), Some(d)) = (&status, self.st.devices.list.iter_mut().find(|d| d.id == id)) {
                     if let Some(w) = s.power.worn() {
@@ -1330,6 +1351,14 @@ impl App {
                 }
                 self.act(Act::Search);
             }
+            Hotkey::Brighter => self.step_light(0.1),
+            Hotkey::Darker => self.step_light(-0.1),
+            Hotkey::NightLight => {
+                self.night_light();
+                if let Some(n) = self.st.screens.night {
+                    self.st.show_hud(Hud::NightLight(n.on), t);
+                }
+            }
             Hotkey::Dismiss => if let Some((id, _)) = shown {
                 self.act(Act::Dismiss(vec![id]));
             },
@@ -1529,7 +1558,23 @@ impl App {
             }
             Act::Next => self.tell(media::Cmd::Next),
             Act::Prev => self.tell(media::Cmd::Prev),
-            Act::Nothing | Act::Seek(..) | Act::Slide(..) => {}
+            Act::Nothing | Act::Seek(..) | Act::Slide(..) | Act::Dial(..) => {}
+            Act::NightLight => self.night_light(),
+            Act::Screen(id) => {
+                self.tell_screens(display::Cmd::More(id.clone()));
+                self.st.screens.open = id;
+                self.go(Page::Screen);
+            }
+            Act::Rate(id, hz) => self.set_rate(&id, hz),
+            Act::KeepRate(keep) => self.keep_rate(keep),
+            Act::Choose(id, d, v) => self.choose(id, d, v),
+            Act::Hdr(id) => {
+                if let Some(d) = self.st.screens.get_mut(&id) {
+                    let on = d.hdr != Some(true);
+                    d.hdr = d.hdr.map(|_| on);
+                    self.tell_screens(display::Cmd::Hdr(id, on));
+                }
+            }
             Act::Mute(c) => {
                 if let Some(l) = self.st.audio.level_mut(c) {
                     l.muted ^= true;
@@ -1716,6 +1761,162 @@ impl App {
         }
     }
 
+    fn tell_screens(&self, c: display::Cmd) {
+        if let Some(t) = &self.screens {
+            let _ = t.send(c);
+        }
+    }
+
+    /// Looks at the displays again, as their own buttons and Windows' settings change them too.
+    fn look_at_screens(&mut self) {
+        let t = now();
+        self.tell_screens(display::Cmd::NightLook);
+        if t - self.screens_at > 10.0 {
+            self.screens_at = t;
+            self.tell_screens(display::Cmd::Look(false));
+        }
+    }
+
+    /// Starts or ends the thread that talks to them.
+    fn start_screens(&mut self) {
+        self.screens = self.ui.clone().filter(|_| self.cfg.screens && !self.demo).map(display::start);
+        self.st.screens = Default::default();
+        self.screens_at = f64::MIN;
+        self.look_at_screens();
+    }
+
+    fn screen_news(&mut self, n: display::News, t: f64) {
+        let s = &mut self.st.screens;
+        match n {
+            display::News::Found(l) => {
+                s.take(l, t);
+                if self.st.page == Page::Screen && s.opened().is_none() {
+                    self.go(Page::Screens);
+                }
+            }
+            display::News::More(d) => {
+                let fresh = t - s.touched > 2.0;
+                if let Some(o) = s.get_mut(&d.id) {
+                    let old = std::mem::replace(o, d);
+                    if !fresh {
+                        o.levels.extend(old.levels);
+                    }
+                }
+            }
+            display::News::Night(n) => if t - s.touched > 1.0 { s.night = n },
+            display::News::Refused(id, d, v, now) => {
+                s.refused.push((id.clone(), d, v));
+                s.trouble = Some("The monitor stayed as it was, so it may not have that one");
+                if let Some(l) = s.get_mut(&id).and_then(|o| o.levels.get_mut(&d)) {
+                    l.now = now;
+                }
+            }
+            display::News::Rate(ok) => if !ok {
+                if let Some(x) = s.trial.take() {
+                    if let Some(d) = s.get_mut(&x.id) {
+                        d.hz = x.before;
+                    }
+                }
+                s.trouble = Some("Windows didn't accept that refresh rate");
+                self.tell_screens(display::Cmd::Look(false));
+            }
+        }
+        self.clamp_scroll();
+    }
+
+    /// Sets a slider of this display, or of those the open island is for.
+    fn set_dial(&mut self, id: &str, what: Shine, part: f32) {
+        let part = part.clamp(0.0, 1.0);
+        self.st.screens.touched = now();
+        if what == Shine::Warmth {
+            if let Some(n) = &mut self.st.screens.night {
+                n.warmth = part;
+            }
+            return self.tell_screens(display::Cmd::Warmth(part, true));
+        }
+        let ids: Vec<String> = if id.is_empty() { self.st.screens.lit(self.cfg.light_all, &self.cfg.display).iter().map(|d| d.id.clone()).collect() } else { vec![id.into()] };
+        for id in ids {
+            let Some(l) = self.st.screens.get_mut(&id).and_then(|d| d.levels.get_mut(&what)) else { continue };
+            let to = if what == Shine::White { Lit { now: crate::core::display::white(part), ..*l } } else { l.at(part) };
+            if std::mem::replace(l, to) != to {
+                self.tell_screens(display::Cmd::Set(id, what, to.now));
+            }
+        }
+    }
+
+    /// The slider for the night light shows its work while it is held, and then has to end that.
+    fn let_go(&mut self, a: &Option<Act>) {
+        if let (Some(Act::Dial(_, Shine::Warmth, ..)), Some(n)) = (a, self.st.screens.night) {
+            self.tell_screens(display::Cmd::Warmth(n.warmth, false));
+        }
+    }
+
+    /// Makes the displays brighter or darker by this much, and shows it.
+    fn step_light(&mut self, by: f32) {
+        let Some(p) = self.st.screens.lit(self.cfg.light_all, &self.cfg.display).first().and_then(|d| d.light()) else { return };
+        let to = ((p + by) * 20.0).round() / 20.0;
+        self.set_dial("", Shine::Brightness, to);
+        if !self.st.expanded {
+            self.st.show_hud(Hud::Light(to.clamp(0.0, 1.0)), now());
+        }
+    }
+
+    fn night_light(&mut self) {
+        let Some(n) = &mut self.st.screens.night else { return };
+        n.on ^= true;
+        let on = n.on;
+        self.st.screens.touched = now();
+        self.tell_screens(display::Cmd::Night(on));
+        self.clamp_scroll();
+    }
+
+    /// A new refresh rate. One that was never used here goes back by itself unless it is kept.
+    fn set_rate(&mut self, id: &str, hz: u32) {
+        let s = &mut self.st.screens;
+        if s.trial.as_ref().is_some_and(|x| x.id != id) {
+            self.keep_rate(false);
+        }
+        let s = &mut self.st.screens;
+        let Some(d) = s.get_mut(id).filter(|d| d.hz != hz) else { return };
+        let (gdi, known, before) = (d.gdi.clone(), self.cfg.rates.contains(&d.key(hz)), d.hz);
+        d.hz = hz;
+        let before = s.trial.as_ref().map_or(before, |x| x.before);
+        s.trouble = None;
+        s.trial = (!known && hz != before).then(|| Trial { id: id.into(), before, hz, until: now() + TRIAL });
+        self.scroll.target = 0.0;
+        self.tell_screens(display::Cmd::Rate(gdi, hz, known));
+    }
+
+    fn keep_rate(&mut self, keep: bool) {
+        let s = &mut self.st.screens;
+        let Some(x) = s.trial.take() else { return };
+        let Some(d) = s.get_mut(&x.id) else { return };
+        let hz = if keep { x.hz } else { x.before };
+        d.hz = hz;
+        if keep {
+            self.cfg.rates.extend([d.key(x.hz), d.key(x.before)]);
+            self.save = true;
+        }
+        let gdi = d.gdi.clone();
+        self.tell_screens(display::Cmd::Rate(gdi, hz, keep));
+        self.clamp_scroll();
+    }
+
+    fn choose(&mut self, id: String, what: Shine, v: u32) {
+        let t = now();
+        let s = &mut self.st.screens;
+        s.trouble = None;
+        if what == Shine::Input && !s.sure.take().is_some_and(|x| x.0 == v && t < x.1) {
+            // The picture of this PC goes away with it, so once more.
+            s.sure = Some((v, t + 4.0));
+            return;
+        }
+        if let Some(l) = s.get_mut(&id).and_then(|d| d.levels.get_mut(&what)) {
+            l.now = v;
+        }
+        self.tell_screens(display::Cmd::Set(id, what, v));
+    }
+
     fn open_headset(&mut self, id: String) {
         let Some(d) = self.st.devices.present().find(|d| d.id == id && d.controls()).cloned() else { return };
         let status = if self.demo { Status::Ready(if d.gear.is_some() { sample_mouse() } else { sample_headset() }) } else { Status::Connecting };
@@ -1747,6 +1948,10 @@ impl App {
 
     fn go(&mut self, p: Page) {
         self.st.page = p;
+        if matches!(p, Page::Home | Page::Screens) {
+            self.st.screens.trouble = None;
+            self.look_at_screens();
+        }
         if p == Page::Shelf && !self.st.shelf.is_empty() {
             self.shelf();
         }
@@ -1995,6 +2200,10 @@ impl App {
         if quiet && self.cfg.auto_update && matches!(self.update, Some(UpdateNews::Ready(_))) {
             self.quit(Leave::Restart);
         }
+        if self.st.screens.trial.as_ref().is_some_and(|x| t > x.until) {
+            self.keep_rate(false);
+            self.dirty = true;
+        }
         self.check(t);
         self.look_for_card(t);
         // Follows what is chosen in Windows itself.
@@ -2126,6 +2335,9 @@ impl App {
         } else if self.st.page == Page::Clips {
             let (all, seen) = pages::clips_height(&self.st);
             all - seen
+        } else if matches!(self.st.page, Page::Screens | Page::Screen) {
+            let (all, seen) = screens::height(&self.st);
+            all - seen
         } else if self.st.page == Page::Lyrics {
             pages::lyrics_scroll(&self.st)
         } else if self.st.page == Page::Devices {
@@ -2171,7 +2383,8 @@ impl App {
                 self.foreground = before.0 as isize;
             }
         }
-        let hold = self.typing.is_some() || self.st.dragged || self.pointer.is_some() || self.press.is_some() || self.menu.is_some();
+        let asks = self.st.screens.trial.is_some() && matches!(self.st.page, Page::Screens | Page::Screen);
+        let hold = asks || self.typing.is_some() || self.st.dragged || self.pointer.is_some() || self.press.is_some() || self.menu.is_some();
         let opening = self.opening(t);
         if !self.full {
             self.st.tick(t, hold);
@@ -2259,6 +2472,7 @@ impl App {
                 (true, _) => 0.0,
                 (_, Page::Home) => -1.0,
                 (_, Page::Devices) if self.page == Page::Battery => -1.0,
+                (_, Page::Screens) if self.page == Page::Screen => -1.0,
                 _ => 1.0,
             };
             changed = true;
@@ -2595,6 +2809,9 @@ impl App {
         if c.weather() {
             m.push(item(23, Sgn::Weather, "Weather"));
         }
+        if !self.st.screens.list.is_empty() {
+            m.push(item(28, Sgn::Screens, "Displays"));
+        }
         m.push(item(27, Sgn::Search, "Quick search"));
         m.push(item(14, Sgn::Pc, "This PC"));
         m.push(item(21, Sgn::Shelf, "File shelf"));
@@ -2684,7 +2901,7 @@ impl App {
                 let Some((_, o)) = self.menu.take() else { return };
                 self.left_at = now();
                 self.picked(n, &o);
-                if matches!(n, 13 | 14 | 21 | 23 | 24 | 25 | 26 | 140..=149) && self.st.expanded {
+                if matches!(n, 13 | 14 | 21 | 23 | 24 | 25 | 26 | 28 | 140..=149) && self.st.expanded {
                     self.reach = now() + REACH;
                 }
                 self.dirty = true;
@@ -2737,6 +2954,7 @@ impl App {
             25 => return self.open(Page::Clips),
             26 => return self.open(Page::Lyrics),
             27 => return self.search(),
+            28 => return self.open(Page::Screens),
             81 => Do::Check,
             82 => Do::Update,
             83 => return shell::open(format!("{RELEASES}latest")),
@@ -2836,6 +3054,8 @@ impl App {
                     Flag::Sensors => &mut c.sensors,
                     Flag::Shelf => &mut c.shelf_on,
                     Flag::Clips => &mut c.clips,
+                    Flag::Screens => &mut c.screens,
+                    Flag::LightAll => &mut c.light_all,
                     Flag::Downloads => &mut c.downloads,
                     Flag::Progress => &mut c.progress,
                     Flag::AutoUpdate => &mut c.auto_update,
@@ -3010,6 +3230,7 @@ impl App {
         if let Some(ui) = self.ui.clone().filter(|_| c.shelf_on != before.shelf_on) {
             shelf::accept(self.hwnd, ui, c.shelf_on);
         }
+        let screens = c.screens != before.screens;
         let lyrics = c.lyrics != before.lyrics;
         if c.clips != before.clips {
             if let Some(k) = &self.clipboard {
@@ -3058,6 +3279,13 @@ impl App {
         }
         if lyrics {
             self.look_up();
+        }
+        if screens {
+            self.keep_rate(false);
+            self.start_screens();
+            if self.demo && self.cfg.screens {
+                self.st.screens = sample_screens();
+            }
         }
         self.save = true;
         self.left_at = now();
@@ -3241,6 +3469,21 @@ fn preview_island() -> Island {
     i
 }
 
+fn sample_screens() -> Displays {
+    let d = |id: &str, name: &str, size, main, hz, rates: &[u32], levels: &[(Shine, u32, u32)]| Shown {
+        id: id.into(), gdi: format!(r"\\.\DISPLAY{id}"), name: name.into(), size, main, hz, rates: rates.into(), levels: levels.iter().map(|l| (l.0, Lit { now: l.1, most: l.2 })).collect(), ..Default::default()
+    };
+    let all = [(Shine::Brightness, 70, 100), (Shine::Contrast, 75, 100), (Shine::Volume, 30, 100), (Shine::Preset, 5, 11), (Shine::Picture, 0, 5), (Shine::Red, 50, 100), (Shine::Green, 48, 100), (Shine::Blue, 52, 100), (Shine::Input, 15, 18)];
+    Displays {
+        list: vec![
+            Shown { hdr: Some(false), asked: true, ..d("1", "ROG PG32UCDM", (3840, 2160), true, 240, &[60, 100, 120, 144, 165, 240], &all) },
+            Shown { asked: true, ..d("2", "DELL U2723QE", (3840, 2160), false, 60, &[50, 60], &all[..2]) },
+        ],
+        night: Some(Night { on: false, warmth: 0.48 }),
+        ..Default::default()
+    }
+}
+
 fn sample_audio() -> Audio {
     use crate::core::audio::{AppSound, Endpoint};
     let e = |id: &str, name: &str, kind, default| Endpoint { id: id.into(), name: name.into(), full: name.into(), form: kind, guess: kind, kind, default };
@@ -3383,6 +3626,7 @@ pub fn run() -> Result<()> {
         app.st.set_media(Some(sample_media()), now());
         app.look_up();
         app.st.audio = sample_audio();
+        app.st.screens = sample_screens();
         app.device_news(sample_devices().into_iter().take(2).chain([sample_buds()]).collect(), now());
         app.st.weather = Some(sample_weather());
         app.st.history = sample_history(unix());
@@ -3399,6 +3643,7 @@ pub fn run() -> Result<()> {
             app.sample = Some(now());
         }
     } else {
+        app.start_screens();
         app.st.history = History::load(&app.path.with_file_name("batteries.json"));
         app.notify = Some(notify::start(ui.clone()));
         app.media = Some(media::start(ui.clone()));
@@ -3436,6 +3681,9 @@ pub fn run() -> Result<()> {
     let number = |w: &str| args.iter().position(|a| a == w).and_then(|i| args.get(i + 1)?.parse::<f64>().ok());
     let r = main_loop(&mut app, number("--seconds"), number("--fault"));
     shell::tray(hwnd, WM_TRAY, false);
+    if let Some((x, d)) = app.st.screens.trial.take().and_then(|x| Some((x.before, app.st.screens.get(&x.id)?.gdi.clone()))).filter(|_| !demo) {
+        display::rate(&d, x, false); // Nobody is there to ask any more.
+    }
     guard::ends_well();
     // Nobody answers its clicks from here on, and after an update this copy stays a while to see
     // whether the new one runs.
@@ -3735,6 +3983,7 @@ fn report_text(cfg: &Config) -> String {
         Some(m) => format!("  music bars, highest within a second: {:.2} {:.2} {:.2} {:.2}\n", m[0], m[1], m[2], m[3]),
         None => "  music bars: only the loudness is known\n".into(),
     };
+    s += &display::report();
     s += &format!("Do not disturb\n  {}\n", quiet::probe());
     s += &format!("Installed\n  {}\n", install::probe());
     s += &format!("Updates\n  {}\n", update::probe());
@@ -4315,6 +4564,39 @@ fn snapshot(dir: &str) -> Result<()> {
     app.st.dragged = false;
     app.st.page = Page::Home;
     shot(&mut app, "96-panel-shelf");
+    {
+        app.st.screens = sample_screens();
+        shot(&mut app, "960-panel-displays");
+        app.st.page = Page::Screens;
+        shot(&mut app, "961-displays");
+        app.act(Act::NightLight);
+        app.st.screens.list[0].hdr = Some(true);
+        app.st.screens.list[0].levels.insert(Shine::White, Lit { now: 2500, most: 6000 });
+        app.act(Act::Rate("1".into(), 144));
+        app.pointer = Some((CANVAS_W / 2.0, 190.0));
+        shot(&mut app, "962-displays-trial");
+        app.pointer = None;
+        app.act(Act::KeepRate(true));
+        app.act(Act::Screen("1".into()));
+        shot(&mut app, "963-display");
+        app.scroll.snap(999.0);
+        app.act(Act::Choose("1".into(), Shine::Input, 17));
+        shot(&mut app, "964-display-end");
+        app.st.screens.list[1].levels.clear();
+        app.act(Act::Screen("2".into()));
+        shot(&mut app, "965-display-nothing");
+        app.st.page = Page::Screens;
+        app.cfg.look = Look::White;
+        shot(&mut app, "966-displays-white");
+        app.cfg.look = Look::Black;
+        app.st.expanded = false;
+        app.hotkey(Hotkey::Darker);
+        shot(&mut app, "967-light");
+        app.hotkey(Hotkey::NightLight);
+        shot(&mut app, "968-night");
+        app.st.close_hud();
+        app.st.screens = Default::default();
+    }
     app.st.expanded = false;
     app.st.page = Page::Home;
     app.st.shelf.clear();

@@ -6,6 +6,7 @@ use super::clips::Clips;
 use super::search::Search;
 use super::lyrics::Words;
 use super::device::{Device, Devices};
+use super::display::Displays;
 use super::downloads::Downloads;
 use super::greet::Brief;
 use super::headset::Status;
@@ -107,6 +108,9 @@ pub enum Hud {
     /// The microphone was muted, or not.
     Mic(bool),
     Quiet(bool),
+    /// How bright a display is now, or all of them.
+    Light(f32),
+    NightLight(bool),
     /// An app began to use the microphone or the camera.
     Sensor(Use),
     /// A meeting comes up or begins.
@@ -155,6 +159,10 @@ pub enum Page {
     Lyrics,
     /// Something to type: an app, a sum, a timer.
     Search,
+    /// Every display, with the night light.
+    Screens,
+    /// Everything the display in `Displays::open` can be told.
+    Screen,
 }
 
 pub struct Group {
@@ -198,6 +206,7 @@ pub struct Island {
     pub progress: Progress,
     pub shelf: Vec<Item>,
     pub clips: Clips,
+    pub screens: Displays,
     pub words: Words,
     pub search: Search,
     /// A game covers the display.

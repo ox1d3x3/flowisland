@@ -126,6 +126,13 @@ pub struct Config {
     pub lyrics: super::lyrics::Show,
     /// Remember what was copied, while the program runs.
     pub clips: bool,
+    /// Control the displays: brightness, refresh rate, night light.
+    pub screens: bool,
+    /// The brightness on the open island and the shortcuts are for all displays at once.
+    pub light_all: bool,
+    /// Refresh rates that were tried and kept, by display and size. They need no asking again.
+    #[serde(deserialize_with = "or_usual")]
+    pub rates: BTreeSet<String>,
     /// Percentage for the low battery warning. 0 is off.
     pub low_battery: u8,
     /// Fetch and install new versions. Off: only when asked.
@@ -282,6 +289,9 @@ impl Default for Config {
             shelf_on: true,
             shelf: vec![],
             clips: true,
+            screens: true,
+            light_all: true,
+            rates: BTreeSet::new(),
             lyrics: Default::default(),
             used: Default::default(),
             auto_update: true,
