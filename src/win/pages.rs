@@ -1,9 +1,10 @@
 //! The calendar, weather and devices pages, and the weather's icons.
 use super::gfx::{Align, Font, Gfx, Rect};
-use super::view::{age, button, clip_sign, lyrics_sign, device_ring, heading, hot, in_view, level_colour, scrollbar, tray, stage, switch, Act, Hit, View, PAD, SOUND_H};
+use super::view::{age, button, calendar_sign, chip, glass, microphone, sliders, clip_sign, lyrics_sign, device_ring, heading, hot, in_view, level_colour, scrollbar, tray, stage, switch, Act, Hit, View, PAD, SOUND_H};
 use crate::core::calendar::{days_in, week, Date};
 use crate::core::clips::{Kind, What};
 use crate::core::device::{Device, Link};
+use crate::core::search::{spell, Hit as Match, Todo};
 use crate::core::lyrics::{Found, Show};
 use crate::core::history::{span, Point, DAY};
 use crate::core::state::{Island, Page};
@@ -27,6 +28,7 @@ const FILE_H: f32 = 48.0;
 const CLIP_H: f32 = 46.0;
 /// Lyrics in view at once.
 const WORDS_H: f32 = 330.0;
+const HIT_H: f32 = 44.0;
 
 /// Height under a page's title.
 pub fn height(st: &Island) -> f32 {
@@ -37,6 +39,7 @@ pub fn height(st: &Island) -> f32 {
             None => 112.0,
         },
         Page::Clips => clips_height(st).1 + if st.clips.list.is_empty() { 0.0 } else { 40.0 },
+        Page::Search => 6.0 + st.search.hits.len().max(1) as f32 * HIT_H + 26.0,
         Page::Lyrics => if st.words.lines() == 0 { 150.0 } else { WORDS_H + 30.0 },
         Page::Shelf => shelf_height(st).1 + if st.shelf.is_empty() { 0.0 } else { 40.0 },
         Page::Pc => 2.0 * (TILE_H + 8.0) + 48.0 + 26.0,
@@ -228,6 +231,106 @@ pub fn clips(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
     let b = Rect::new(x + w - 60.0, y, 60.0, 28.0);
     g.text("Clear", Font::Small, b, if hot(v, b) { v.pal.fg } else { v.pal.accent }, 1.0, Align::Right);
     hits.push(Hit { r: b, act: Act::ClearClips, swipe: None });
+}
+
+/// Something to type, and what was found for it.
+pub fn search(g: &mut Gfx, v: &View, hits: &mut Vec<Hit>) {
+    let (r, s, fg) = (v.r, &v.st.search, v.pal.fg);
+    let (x, w) = (r.x + PAD, r.w - 2.0 * PAD);
+    hits.push(Hit { r, act: Act::Nothing, swipe: None });
+    glass(g, x + 8.0, r.y + 27.0, 1.25, v.pal.accent, 1.0);
+    let field = Rect::new(x + 30.0, r.y + 10.0, w - 30.0, 34.0);
+    if s.text.is_empty() {
+        g.text("An app, a sum or a timer", Font::Clock, Rect { x: field.x + 4.0, ..field }, fg, 0.32, Align::Left);
+    }
+    // The end of a long text stays in view. A space at the end has no width of its own.
+    let tail = s.text.len() - s.text.trim_end().len();
+    let tw = g.text_width(s.text.trim_end(), Font::Clock) + tail as f32 * 5.6;
+    let over = (tw + 6.0 - field.w).max(0.0);
+    g.clip_rect(field, |g| {
+        g.text(&s.text, Font::Clock, Rect { x: field.x - over, w: tw + 12.0, ..field }, fg, 1.0, Align::Left);
+        if (v.now - s.since).rem_euclid(1.0) < 0.55 {
+            g.fill(Rect::new(field.x - over + tw + 1.5, field.y + 6.0, 2.0, 22.0), 1.0, v.pal.accent, 1.0);
+        }
+    });
+    let y = r.y + 54.0;
+    g.fill(Rect::new(x, y - 5.0, w, 1.0), 0.0, fg, 0.1);
+    for (i, h) in s.hits.iter().enumerate() {
+        let b = Rect::new(x - 8.0, y + i as f32 * HIT_H + 1.0, w + 16.0, HIT_H - 2.0);
+        let (at, over) = (i == s.at, hot(v, b));
+        if at || over {
+            g.fill(b, 13.0, if at { v.pal.accent } else { fg }, if at { 0.2 } else { 0.07 });
+        }
+        let (sx, cy) = (x + 15.0, b.centre().1);
+        let pic = Rect::new(sx - 14.0, cy - 14.0, 28.0, 28.0);
+        let (name, about) = match h {
+            Match::App(a) => {
+                match s.icons.get(&a.id).and_then(|i| i.as_ref()) {
+                    Some(i) => g.image(i, pic, 5.0),
+                    None => {
+                        g.fill(pic, 8.0, fg, 0.1);
+                        g.text(&a.name.chars().next().map_or(String::new(), |c| c.to_uppercase().to_string()), Font::Title, pic, fg, 0.7, Align::Centre);
+                    }
+                }
+                (a.name.clone(), "Open")
+            }
+            Match::Sum(s, _) => {
+                g.fill(pic, 8.0, v.pal.accent, 0.2);
+                g.text("=", Font::Clock, Rect { y: pic.y - 1.5, ..pic }, v.pal.accent, 1.0, Align::Centre);
+                (s.clone(), "Copy")
+            }
+            Match::Timer(t) => {
+                g.ring(sx, cy, 9.0, 1.0, 2.2, v.pal.accent, 1.0);
+                g.line(&[(sx, cy - 4.5), (sx, cy), (sx + 3.4, cy + 2.0)], 1.8, v.pal.accent, 1.0);
+                (spell(*t), "Start timer")
+            }
+            Match::Do(d) => {
+                let c = v.pal.accent;
+                match d {
+                    Todo::Settings => sliders(g, sx, cy, c, 1.0),
+                    Todo::Clipboard => clip_sign(g, sx, cy, 1.1, c, 1.0),
+                    Todo::Calendar => calendar_sign(g, sx, cy, 1.1, c, 1.0),
+                    Todo::Weather => puff(g, sx, cy, 1.1, c, 1.0),
+                    Todo::Shelf => tray(g, sx, cy, 1.1, c, 1.0),
+                    Todo::Pc => chip(g, sx, cy, 1.15, c, 1.0),
+                    Todo::Lyrics => lyrics_sign(g, sx, cy, 1.1, c, 1.0),
+                    Todo::Quiet => moon(g, sx, cy, 1.15, c, 1.0),
+                    Todo::Mic => microphone(g, v, sx, cy, false),
+                    Todo::StopTimer => {
+                        g.ring(sx, cy, 9.0, 1.0, 2.2, c, 1.0);
+                        g.line(&[(sx - 3.2, cy - 3.2), (sx + 3.2, cy + 3.2)], 1.8, c, 1.0);
+                        g.line(&[(sx - 3.2, cy + 3.2), (sx + 3.2, cy - 3.2)], 1.8, c, 1.0);
+                    }
+                    Todo::Lock => {
+                        g.fill(Rect::new(sx - 6.5, cy - 1.5, 13.0, 9.5), 2.6, c, 1.0);
+                        g.path(&[(sx - 4.0, cy - 1.5), (sx - 4.0, cy - 4.8), (sx - 2.2, cy - 7.4), (sx + 2.2, cy - 7.4), (sx + 4.0, cy - 4.8), (sx + 4.0, cy - 1.5)], 1.8, c, 1.0);
+                    }
+                }
+                (d.name().into(), "FlowIsland")
+            }
+        };
+        let big = matches!(h, Match::Sum(..));
+        g.text(&name, if big { Font::Clock } else { Font::Title }, Rect::new(x + 42.0, b.y, w - 42.0 - 84.0, b.h), fg, 0.96, Align::Left);
+        // Windows may have an app by the same name.
+        if at || matches!(h, Match::Do(_)) {
+            g.text(about, Font::Small, Rect::new(x + w - 84.0, b.y, 82.0, b.h), fg, 0.6, Align::Right);
+        }
+        hits.push(Hit { r: b, act: Act::Take(i), swipe: None });
+    }
+    if s.hits.is_empty() {
+        let t = if s.text.trim().is_empty() { "Try note, 15% of 80 or 10 min" } else { "Nothing by that name" };
+        g.text(t, Font::Body, Rect::new(x, y, w, HIT_H), fg, 0.55, Align::Left);
+    }
+    let foot = Rect::new(x, r.y + r.h - 32.0, w, 20.0);
+    match v.cfg.keys.map.get(&crate::core::keys::Hotkey::Search).filter(|_| v.cfg.keys.on) {
+        Some(c) => g.text(&format!("{c} opens this from anywhere"), Font::Small, foot, fg, 0.42, Align::Left),
+        None => {
+            let t = "Choose a shortcut for this";
+            let b = Rect { w: g.text_width(t, Font::Small) + 4.0, ..foot };
+            g.text(t, Font::Small, b, if hot(v, b) { fg } else { v.pal.accent }, 1.0, Align::Left);
+            hits.push(Hit { r: b, act: Act::Keys, swipe: None });
+        }
+    }
 }
 
 /// How far the lyrics can scroll. Those with times have the line that is sung in the middle.

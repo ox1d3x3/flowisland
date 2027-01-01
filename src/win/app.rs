@@ -4,8 +4,9 @@ use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::install;
 use super::menu::{self, item, Entry, Menu, Sign as Sgn};
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
-use super::{agenda, ask, audio, clips, clock, devices, downloads, film, gear, guard, headset, installs, keep, lyrics, media, notify, now, pages, quiet, screen, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
+use super::{agenda, apps, ask, audio, clips, clock, devices, downloads, film, gear, guard, headset, installs, keep, lyrics, media, notify, now, pages, quiet, screen, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
 use crate::core::agenda::Entry as Planned;
+use crate::core::search::{self, Todo};
 use crate::core::lyrics::{Found, Show, Song, Words};
 use crate::core::audio::{Audio, Channel, Level, Profile, KINDS, MAX_PROFILES};
 use crate::core::calendar::Date;
@@ -39,6 +40,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT, SND_SYSTEM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
+use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
@@ -86,6 +88,11 @@ pub enum Ev {
     Offer(isize, menu::Ev),
     /// A keyboard shortcut, by its place in `Hotkey::ALL`.
     Hotkey(usize),
+    /// Typed into the quick search: a key that is no letter, and whether Ctrl is held.
+    Key(VIRTUAL_KEY, bool),
+    Char(char),
+    /// Another window has the keyboard now.
+    Unfocused,
 }
 
 impl Ev {
@@ -100,6 +107,7 @@ impl Ev {
             Ev::Panel(_) => "the settings window",
             Ev::Offer(..) => "the menu",
             Ev::Hotkey(_) => "a shortcut",
+            Ev::Key(..) | Ev::Char(_) | Ev::Unfocused => "the keyboard",
         }
     }
 }
@@ -134,6 +142,12 @@ extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         WM_RBUTTONUP => push(Ev::Right),
         WM_MOUSEWHEEL => push(Ev::Wheel((wp.0 >> 16 & 0xffff) as i16 as f32 / 120.0, wp.0 & 4 != 0)),
         WM_MBUTTONUP => push(Ev::Middle),
+        WM_KEYDOWN => push(Ev::Key(VIRTUAL_KEY(wp.0 as u16), unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0)),
+        WM_CHAR => push(Ev::Char(char::from_u32(wp.0 as u32).unwrap_or('\0'))),
+        // Alt and F4 close the search, not the program.
+        WM_SYSKEYDOWN if wp.0 as u16 == VK_F4.0 => push(Ev::Key(VK_ESCAPE, false)),
+        WM_SYSCOMMAND if wp.0 as u32 & 0xfff0 == SC_KEYMENU => {}
+        WM_ACTIVATE if wp.0 & 0xffff == 0 => push(Ev::Unfocused),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_TIMER => push(if wp.0 == TICK { Ev::Tick } else { Ev::Deadline }),
         WM_TRAY if matches!(lp.0 as u32, WM_RBUTTONUP | WM_LBUTTONUP | WM_CONTEXTMENU) => push(Ev::Menu),
@@ -241,6 +255,9 @@ struct App {
     agenda: Option<Sender<agenda::Cmd>>,
     clipboard: Option<clips::Clipboard>,
     lyrics: Option<Sender<Song>>,
+    apps: Option<Sender<apps::Cmd>>,
+    /// While the quick search has the keyboard: who had it before.
+    typing: Option<HWND>,
     /// Since when the lyrics were scrolled by hand. They follow the song again a little later.
     read_at: f64,
     /// The newest version, once found, and what can be done about it.
@@ -492,7 +509,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, menu_gone: -1.0, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, agenda: None, clipboard: None, lyrics: None, read_at: f64::MIN, update: None, check: settings::Check::Not, coming: None, even: (0, 0), held: None, greeter: Greeter::new(greet::FIRST), came: false, met: false, user: shell::user(), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, menu_gone: -1.0, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, agenda: None, clipboard: None, lyrics: None, apps: None, typing: None, read_at: f64::MIN, update: None, check: settings::Check::Not, coming: None, even: (0, 0), held: None, greeter: Greeter::new(greet::FIRST), came: false, met: false, user: shell::user(), leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), pod: Spring::new(0.0, 0.8, 0.3), pod_w: Spring::new(34.0, 0.4, 0.1), hangs: true, aside: false, sample: None, installs: None, covers: None, covers_asked: false, quieter: None, quiet: None, quiet_at: f64::MIN, quiet_look: 0.0, content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -534,7 +551,7 @@ impl App {
         use settings::Ev as P;
         let at = |x: &f32, y: &f32| format!("{x:.0},{y:.0}");
         trace::note(|| match e {
-            Ev::Move(..) | Ev::Tick | Ev::Wake | Ev::Offer(_, menu::Ev::Move(..) | menu::Ev::Paint) | Ev::Panel(P::Move(..) | P::Paint | P::Char(_)) => String::new(),
+            Ev::Move(..) | Ev::Tick | Ev::Wake | Ev::Char(_) | Ev::Key(..) | Ev::Offer(_, menu::Ev::Move(..) | menu::Ev::Paint) | Ev::Panel(P::Move(..) | P::Paint | P::Char(_)) => String::new(),
             Ev::Down(x, y) => format!("island: pressed {} on {}", at(x, y), self.hit((x / self.g.scale, y / self.g.scale)).map_or("nothing".into(), |h| trace::kind(&h.act))),
             Ev::Up(x, y) => format!("island: let go {}", at(x, y)),
             Ev::Leave => "island: pointer left".into(),
@@ -552,6 +569,7 @@ impl App {
             Ev::Taskbar => "taskbar started".into(),
             Ev::Ending => "Windows wants to close".into(),
             Ev::Hotkey(i) => format!("shortcut {i}"),
+            Ev::Unfocused => "island: without the keyboard".into(),
             Ev::Offer(_, menu::Ev::Gone) => "menu: a click elsewhere".into(),
             Ev::Offer(..) => "menu: a button or key".into(),
             Ev::Panel(P::Down(x, y)) => format!("settings: pressed {}", at(x, y)),
@@ -777,6 +795,15 @@ impl App {
                     self.hotkey(*h);
                 }
             }
+            Ev::Key(k, ctrl) if self.typing.is_some() => self.key(k, ctrl),
+            Ev::Char(c) if self.typing.is_some() => if self.st.search.add(c) {
+                self.look();
+            },
+            Ev::Key(..) | Ev::Char(_) => {}
+            Ev::Unfocused => if self.typing.take().is_some() {
+                self.st.expanded &= self.st.page != Page::Search;
+                self.wake_up();
+            },
             Ev::Lit(on) => {
                 self.lit = on;
                 if let Some(t) = &self.devices {
@@ -1023,6 +1050,15 @@ impl App {
                 if self.st.page == Page::Lyrics {
                     self.scroll.snap(self.sung());
                 }
+            },
+            Msg::Apps(n) => match n {
+                apps::News::All(v) => {
+                    self.st.search.apps = v;
+                    if self.typing.is_some() {
+                        self.look();
+                    }
+                }
+                apps::News::Icon(id, i) => { self.st.search.icons.insert(id, i.map(std::sync::Arc::new)); }
             },
             Msg::Clip(n) => match n {
                 clips::News::New(w) => if self.cfg.clips {
@@ -1278,6 +1314,12 @@ impl App {
                 self.open(Page::Clips);
                 self.foreground = unsafe { GetForegroundWindow() }.0 as isize;
                 self.left_at = t + KEY_OPEN;
+            }
+            Hotkey::Search if !self.full => {
+                if self.typing.is_some() {
+                    return self.act(Act::Toggle);
+                }
+                self.act(Act::Search);
             }
             Hotkey::Dismiss => if let Some((id, _)) = shown {
                 self.act(Act::Dismiss(vec![id]));
@@ -1605,6 +1647,14 @@ impl App {
                 self.st.clips.drop(id);
                 self.clamp_scroll();
             }
+            Act::Search => self.search(),
+            Act::Take(i) => self.take(i),
+            Act::Keys => {
+                self.open_settings();
+                if let Some(p) = &mut self.panel {
+                    p.turn(Tab::Keys);
+                }
+            }
             Act::SeekTo(p) => {
                 if let Some(m) = self.st.media.as_ref().filter(|m| m.duration > 0.0) {
                     let f = (p / m.duration) as f32;
@@ -1706,6 +1756,110 @@ impl App {
             self.look_up();
             self.scroll.snap(self.sung());
         }
+    }
+
+    /// Opens the quick search and takes the keyboard.
+    fn search(&mut self) {
+        if self.full || self.st.welcome {
+            return;
+        }
+        let s = &mut self.st.search;
+        s.text.clear();
+        if s.icons.len() > 80 {
+            s.icons.clear();
+        }
+        self.open(Page::Search);
+        if let (None, Some(ui)) = (&self.apps, &self.ui) {
+            self.apps = Some(apps::start(ui.clone()));
+        }
+        if let Some(t) = &self.apps {
+            let _ = t.send(apps::Cmd::List);
+        }
+        let before = unsafe { GetForegroundWindow() };
+        let ours = before == self.hwnd || unsafe { SetForegroundWindow(self.hwnd) }.as_bool();
+        trace::note(|| format!("search: {}", if ours { "has the keyboard" } else { "without the keyboard" }));
+        self.foreground = unsafe { GetForegroundWindow() }.0 as isize;
+        self.typing = Some(if before == self.hwnd { HWND::default() } else { before });
+        self.look();
+    }
+
+    /// Looks for what is typed, and for the icons of what is found.
+    fn look(&mut self) {
+        self.st.search.look(&self.cfg.used);
+        let s = &mut self.st.search;
+        for h in &s.hits {
+            if let (search::Hit::App(a), Some(t)) = (h, &self.apps) {
+                if !s.icons.contains_key(&a.id) {
+                    s.icons.insert(a.id.clone(), None);
+                    let _ = t.send(apps::Cmd::Icon(a.id.clone()));
+                }
+            }
+        }
+        self.st.search.since = now();
+        self.wake_up();
+    }
+
+    fn key(&mut self, k: VIRTUAL_KEY, ctrl: bool) {
+        match k {
+            VK_ESCAPE => self.st.expanded = false,
+            VK_BACK => {
+                self.st.search.back(ctrl);
+                return self.look();
+            }
+            VK_UP => self.st.search.step(-1),
+            VK_DOWN | VK_TAB => self.st.search.step(1),
+            VK_RETURN => return self.take(self.st.search.at),
+            VK_V if ctrl => {
+                shell::paste(self.hwnd).unwrap_or_default().chars().for_each(|c| { self.st.search.add(c); });
+                return self.look();
+            }
+            _ => return,
+        }
+        self.st.search.since = now();
+        self.wake_up();
+    }
+
+    /// Does what was found.
+    fn take(&mut self, i: usize) {
+        let Some(h) = self.st.search.hits.get(i).cloned() else { return };
+        let t = now();
+        match h {
+            search::Hit::App(a) => {
+                self.typing = None; // The keyboard goes to the app.
+                self.st.expanded = false;
+                shell::open_app(&a.id);
+                search::count(&mut self.cfg.used, &a.id);
+                self.save = true;
+            }
+            search::Hit::Sum(_, s) => self.act(Act::Copy(s)),
+            search::Hit::Timer(s) => {
+                (self.st.timer_len, self.st.timer_end) = (s, Some(t + s));
+                self.st.expanded = false;
+            }
+            search::Hit::Do(d) => match d {
+                Todo::Settings => {
+                    self.typing = None;
+                    self.st.expanded = false;
+                    self.open_settings();
+                }
+                Todo::Clipboard | Todo::Calendar | Todo::Weather | Todo::Shelf | Todo::Pc | Todo::Lyrics => {
+                    self.open(match d { Todo::Clipboard => Page::Clips, Todo::Calendar => Page::Calendar, Todo::Weather => Page::Weather, Todo::Shelf => Page::Shelf, Todo::Pc => Page::Pc, _ => Page::Lyrics });
+                    self.left_at = t + KEY_OPEN;
+                }
+                _ => {
+                    self.st.expanded = false;
+                    match d {
+                        Todo::Quiet => self.hotkey(Hotkey::Quiet),
+                        Todo::Mic => self.hotkey(Hotkey::Mic),
+                        Todo::StopTimer => self.st.timer_end = None,
+                        _ => if let Err(e) = unsafe { LockWorkStation() } {
+                            shell::log(&format!("could not lock: {e}"));
+                        },
+                    }
+                }
+            },
+        }
+        self.wake_up();
     }
 
     /// Asks for the words of what plays, if they are wanted and not there yet.
@@ -1968,7 +2122,15 @@ impl App {
     /// Moves everything forward. Returns true while something is still moving.
     fn step(&mut self, dt: f32) -> bool {
         let t = now();
-        let hold = self.st.dragged || self.pointer.is_some() || self.press.is_some() || self.menu.is_some();
+        if let Some(before) = self.typing.filter(|_| !self.st.expanded || self.st.page != Page::Search) {
+            self.typing = None;
+            // Hands the keyboard back to whatever the user was working in.
+            if !before.is_invalid() && unsafe { GetForegroundWindow() } == self.hwnd {
+                unsafe { let _ = SetForegroundWindow(before); }
+                self.foreground = before.0 as isize;
+            }
+        }
+        let hold = self.typing.is_some() || self.st.dragged || self.pointer.is_some() || self.press.is_some() || self.menu.is_some();
         let opening = self.opening(t);
         if !self.full {
             self.st.tick(t, hold);
@@ -2368,7 +2530,7 @@ impl App {
     fn entries(&self) -> (Vec<Entry>, Offer) {
         let c = &self.cfg;
         // Headsets whose settings can be changed.
-        let sets: Vec<&Device> = self.st.devices.present().filter(|d| d.controls()).take(3).collect();
+        let sets: Vec<&Device> = self.st.devices.present().filter(|d| d.controls()).take(2).collect();
         let mut m: Vec<Entry> = vec![];
         let main = |id, text| Entry::Item { id, sign: Some(Sgn::Update), text, kind: menu::Kind::Main };
         match &self.update {
@@ -2388,6 +2550,7 @@ impl App {
         if c.weather() {
             m.push(item(23, Sgn::Weather, "Weather"));
         }
+        m.push(item(27, Sgn::Search, "Quick search"));
         m.push(item(14, Sgn::Pc, "This PC"));
         m.push(item(21, Sgn::Shelf, "File shelf"));
         if c.clips {
@@ -2528,6 +2691,7 @@ impl App {
             21 => return self.open(Page::Shelf),
             25 => return self.open(Page::Clips),
             26 => return self.open(Page::Lyrics),
+            27 => return self.search(),
             81 => Do::Check,
             82 => Do::Update,
             83 => return shell::open(format!("{RELEASES}latest")),
@@ -4057,6 +4221,18 @@ fn snapshot(dir: &str) -> Result<()> {
         app.st.media.as_mut().unwrap().at = now();
         shot(&mut app, "945-lyrics-next");
         (app.cfg.lyrics, app.st.words) = Default::default();
+        app.st.expanded = true;
+        app.st.page = Page::Search;
+        app.cfg.used = [("calc".to_string(), 3u32), ("note".into(), 2)].into();
+        app.st.search.apps = [("Calculator", "calc"), ("Calendar", "cal"), ("Notepad", "note"), ("Visual Studio Code", "code")].map(|(n, i)| search::App { name: n.into(), id: i.into() }).to_vec();
+        app.look();
+        shot(&mut app, "946-search");
+        for (n, s) in [("947-search-app", "cal"), ("948-search-sum", "1,250 * 12 + 15%"), ("949-search-timer", "1h 30"), ("9491-search-do", "mi"), ("9492-search-nothing", "qwxz with a text that is so long that it does not fit any more")] {
+            app.st.search.text = s.into();
+            app.look();
+            shot(&mut app, n);
+        }
+        app.cfg.used.clear();
         app.st.expanded = true;
         app.st.page = Page::Shelf;
     }

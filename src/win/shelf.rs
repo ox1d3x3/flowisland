@@ -135,7 +135,7 @@ pub fn look(ui: Ui, items: Vec<Item>) {
 }
 
 /// A thumbnail, or the icon of its kind.
-unsafe fn picture(path: &str) -> Option<Image> {
+pub unsafe fn picture(path: &str) -> Option<Image> {
     let f: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
     let b = f.GetImage(SIZE { cx: 64, cy: 64 }, SIIGBF_RESIZETOFIT).ok()?;
     let mut info = BITMAP::default();
