@@ -504,6 +504,15 @@ fn refresh_rate(m: HMONITOR) -> f64 {
     }
 }
 
+/// What belongs to an island at rest: its soft edge, and the flares of a notch. The mouse gets this much of the
+/// window, and a pointer further out is beside it. Between two different borders it would come and go for ever.
+/// In pixels of the window: left, top, right and bottom.
+fn reach(r: Rect, notch: bool, scale: f32) -> (i32, i32, i32, i32) {
+    let side = if notch { 10.0 } else { 1.5 };
+    let px = |v: f32| (v * scale).round() as i32;
+    (px(r.x - side), px(r.y - 1.5), px(r.x + r.w + side), px(r.y + r.h + 1.5))
+}
+
 /// Smallest area holding both.
 fn around(a: Rect, b: Rect) -> Rect {
     let (x, y) = (a.x.min(b.x), a.y.min(b.y));
@@ -661,7 +670,11 @@ impl App {
                 // While something moves, the window reaches further than the open island. A pointer out there is
                 // not on it: taking it for that set the light going, which made the window larger, without end.
                 let r = self.rect();
-                if self.st.expanded && self.press.is_none() && self.hit(p).is_none() && !Rect::new(r.x - 12.0, r.y - 12.0, r.w + 24.0, r.h + 24.0).has(p) {
+                if self.st.expanded && self.press.is_none() && self.hit(p).is_none() && {
+                    let a = reach(r, self.cfg.notch, s);
+                    let (x, y) = (x as i32, y as i32);
+                    x < a.0 || y < a.1 || x >= a.2 || y >= a.3
+                } {
                     if self.pointer.is_some() {
                         self.on(Ev::Leave);
                     }
@@ -2782,9 +2795,7 @@ impl App {
             b.w += if self.g.still { 0.0 } else { 26.0 };
             all = around(all, b);
         }
-        let side = if self.cfg.notch { 10.0 } else { 1.5 };
-        let px = |v: f32| (v * s).round() as i32;
-        let need = (px(all.x - side), px(all.y - 1.5), px(all.x + all.w + side), px(all.y + all.h + 1.5));
+        let need = reach(all, self.cfg.notch, s);
         let has = self.region;
         let holds = has.0 <= need.0 && has.1 <= need.1 && has.2 >= need.2 && has.3 >= need.3;
         if if self.g.still { has != need } else { !holds } {
