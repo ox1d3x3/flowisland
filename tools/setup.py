@@ -45,7 +45,7 @@ p = subprocess.Popen([sys.argv[1], "--settings", "--seconds", "24"])
 time.sleep(5)
 wnd, r, o = u.FindWindowW("FlowIslandSettings", None), wintypes.RECT(), wintypes.POINT(0, 0)
 u.GetClientRect(wnd, ctypes.byref(r)); u.ClientToScreen(wnd, ctypes.byref(o)); k = r.right / 880
-click(o.x + 78 * k, o.y + 201 * k)  # Alerts
+click(o.x + 78 * k, o.y + 241 * k)  # Alerts
 click(o.x + 795 * k, o.y + 126 * k)
 check(f"another press brings them back: {now()}", becomes(0))
 click(o.x + 795 * k, o.y + 126 * k)
