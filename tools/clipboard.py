@@ -11,7 +11,7 @@ k.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
 k.GlobalLock.argtypes = k.GlobalUnlock.argtypes = [ctypes.c_void_p]
 u.SetClipboardData.argtypes = [wintypes.UINT, ctypes.c_void_p]
 u.OpenClipboard.argtypes = [wintypes.HWND]
-u.CreateWindowExW.restype = wintypes.HWND
+u.CreateWindowExW.restype = u.GetOpenClipboardWindow.restype = wintypes.HWND
 me = wintypes.HWND(u.CreateWindowExW(0, "STATIC", "copy", 0, 0, 0, 0, 0, None, None, None, None))
 data = pathlib.Path(os.environ["LOCALAPPDATA"], "FlowIsland")
 data.mkdir(exist_ok=True)
@@ -19,20 +19,30 @@ settings = data / "settings.json"
 settings.write_text(json.dumps({"welcomed": True, "weather": False, "idle": "Bright", "greet": False, "pixel_shift": False, "detailed_log": True, "keys": {"on": True}}))
 w, h = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
 bad = []
+msg = wintypes.MSG()
+def rest(s):
+    """A program that owns the clipboard is told when another one takes it, and has to answer."""
+    end = time.time() + s
+    while True:
+        while u.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1): u.DispatchMessageW(ctypes.byref(msg))
+        if time.time() >= end: return
+        time.sleep(0.01)
 def check(what, ok):
     print("ok  " if ok else "BAD ", what, flush=True)
     if not ok: bad.append(what)
 def opened():
     for _ in range(40):
         if u.OpenClipboard(me): return
-        time.sleep(0.05)
-    sys.exit("the clipboard doesn't open")
+        rest(0.05)
+    who, name = wintypes.HWND(u.GetOpenClipboardWindow()), ctypes.create_unicode_buffer(64)
+    u.GetClassNameW(who, name, 64)
+    sys.exit(f"the clipboard doesn't open, {name.value or 'nobody'} has it")
 def copy(*forms):
     opened(); u.EmptyClipboard()
     for f, b in forms:
         m = k.GlobalAlloc(2, len(b)); ctypes.memmove(k.GlobalLock(m), b, len(b)); k.GlobalUnlock(m)
         if not u.SetClipboardData(f, m): print("could not put", f)
-    u.CloseClipboard(); time.sleep(0.8)
+    u.CloseClipboard(); rest(0.8)
 def text():
     opened()
     m = u.GetClipboardData(13)
@@ -49,20 +59,20 @@ def deep():
     b = ImageChops.difference(bare, look()).getbbox()
     return b[3] if b else 0
 def press(*keys):
-    for c in keys: u.keybd_event(c, 0, 0, 0); time.sleep(0.03)
-    for c in reversed(keys): u.keybd_event(c, 0, 2, 0); time.sleep(0.03)
-    time.sleep(1.5)
+    for c in keys: u.keybd_event(c, 0, 0, 0); rest(0.03)
+    for c in reversed(keys): u.keybd_event(c, 0, 2, 0); rest(0.03)
+    rest(1.5)
 def row(n):
-    u.SetCursorPos(w // 2 - 40, 8 + 50 + 46 * n + 23); time.sleep(0.3)
-    u.mouse_event(2, 0, 0, 0, 0); u.mouse_event(4, 0, 0, 0, 0); time.sleep(1.2)
-    u.SetCursorPos(300, h - 200); time.sleep(1.5)
+    u.SetCursorPos(w // 2 - 40, 8 + 50 + 46 * n + 23); rest(0.3)
+    u.mouse_event(2, 0, 0, 0, 0); u.mouse_event(4, 0, 0, 0, 0); rest(1.2)
+    u.SetCursorPos(300, h - 200); rest(1.5)
 SHOW = (0x11, 0x12, ord("C"))
 
 u.SetCursorPos(300, h - 200)
 copy(plain("from before the start"))
 bare = look()
 p = subprocess.Popen([sys.argv[1], "--seconds", "34"])
-time.sleep(5)
+rest(5)
 copy(plain("the first text"))
 copy(plain("a second one\nwith two lines"))
 copy(plain("a password"), (u.RegisterClipboardFormatW("ExcludeClipboardContentFromMonitorProcessing"), b"\0\0\0\0"))
