@@ -8,6 +8,7 @@ pub mod downloads;
 pub mod files;
 pub mod gear;
 pub mod headset;
+pub mod items;
 pub mod privacy;
 pub mod progress;
 pub mod history;

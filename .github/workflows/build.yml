@@ -67,6 +67,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'shortcuts, rules or quiet hours do not work' }
           python tools/setup.py target/release/FlowIsland.exe
           if ($LASTEXITCODE) { throw 'the pop-ups of Windows do not go and come back' }
+          python tools/items.py target/release/FlowIsland.exe shots
+          if ($LASTEXITCODE) { throw 'the list of things on the island does not work' }
           python tools/sensors.py target/release/FlowIsland.exe shots
           if ($LASTEXITCODE) { throw 'a microphone in use does not show' }
           python tools/downloads.py target/release/FlowIsland.exe shots

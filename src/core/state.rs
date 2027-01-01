@@ -5,6 +5,7 @@ use super::device::{Device, Devices};
 use super::downloads::Downloads;
 use super::headset::Status;
 use super::history::History;
+use super::items::When;
 use super::config::Config;
 use super::rank::{classify, find_code, score, Habits, Kind};
 use super::rules::Rule;
@@ -153,6 +154,8 @@ const PAUSED_LINGER: f64 = 30.0;
 pub struct Island {
     pub notices: Vec<Notice>,
     pub media: Option<Media>,
+    /// When music shows on the closed island.
+    pub music: When,
     pub timer_end: Option<f64>,
     pub timer_len: f64,
     pub expanded: bool,
@@ -359,7 +362,8 @@ impl Island {
     }
 
     pub fn live_media(&self, now: f64) -> bool {
-        self.media.as_ref().is_some_and(|m| m.playing || self.paused_at.is_some_and(|p| now < p + PAUSED_LINGER))
+        let on = self.music != When::Off;
+        self.media.as_ref().is_some_and(|m| on && (self.music == When::Always || m.playing || self.paused_at.is_some_and(|p| now < p + PAUSED_LINGER)))
     }
 
     /// The headset whose page is open, while it is connected.
