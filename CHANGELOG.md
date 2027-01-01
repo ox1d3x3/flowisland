@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.28.0
+
+### Added
+- **Brightness for every display**, from a slider on the open island or with Ctrl + Alt + Page Up and Page Down. It works for monitors that take commands over their cable (DDC/CI) and for built-in screens.
+- **A page for your displays**, from the button beside that slider or the taskbar icon's menu. Click a display for what else it takes: contrast, colour temperature, red, green and blue, picture mode, its own volume, its input, HDR, and how bright ordinary windows are in HDR.
+- **Refresh rate with one click**, for each display. A rate you have not used before goes back by itself after 15 seconds unless you keep it.
+- **Night light** on and off from the open island or with Ctrl + Alt + L, and its strength on the displays page.
+- **Settings › Island › Displays** chooses whether the slider and the shortcuts change all displays together, and can switch all of this off.
+
+### Good to know
+- What a monitor can do is up to its maker, so the page shows only what yours answers to. If it answers to nothing, look for **DDC/CI** in the monitor's own menu. Televisions seldom have it.
+- The shortcuts work once shortcuts are on under **Settings › Shortcuts**.
+- Windows has no documented way to switch the night light. FlowIsland changes the same setting as Windows' own switch, which a future update of Windows could move.
+
 ## 1.27.1
 
 ### Fixed
