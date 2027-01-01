@@ -2476,7 +2476,7 @@ impl App {
                 let Some((_, o)) = self.menu.take() else { return };
                 self.left_at = now();
                 self.picked(n, &o);
-                if matches!(n, 13 | 14 | 21 | 23 | 24 | 140..=149) && self.st.expanded {
+                if matches!(n, 13 | 14 | 21 | 23 | 24 | 25 | 140..=149) && self.st.expanded {
                     self.reach = now() + REACH;
                 }
                 self.dirty = true;
