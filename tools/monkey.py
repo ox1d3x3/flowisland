@@ -49,7 +49,8 @@ while time.time() < end:
     if took > 0.4 or not ok:
         print(f"{'NO ANSWER' if not ok else 'late'} {took:.2f}s after {what[-3:]}, in front: {front()}", flush=True)
         if not ok: u.keybd_event(0x1B, 0, 0, 0); u.keybd_event(0x1B, 0, 2, 0)
-    if u.GetForegroundWindow() != h.value:
+    # For a moment there may be none, while Windows passes it on. Escape would then close the settings themselves.
+    if u.GetForegroundWindow() != h.value and (time.sleep(0.1) or u.GetForegroundWindow() != h.value):
         print("in front now:", front(), "after", what[-1], flush=True)
         u.keybd_event(0x1B, 0, 0, 0); u.keybd_event(0x1B, 0, 2, 0)
         time.sleep(0.2); u.SetForegroundWindow(h)
