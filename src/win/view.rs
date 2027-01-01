@@ -54,6 +54,8 @@ pub enum Act {
     Slide(Channel, f32, f32),
     Mute(Channel),
     UseSound(String),
+    /// The next kind for this output, where the picture is wrong.
+    Kind(String),
     /// Switches to this sound profile.
     Profile(usize),
     /// Quiet now, or not any more.
@@ -1687,7 +1689,13 @@ fn choice(g: &mut Gfx, v: &View, e: &Endpoint, r: Rect, mic: bool, hits: &mut Ve
     if e.default || hot(v, b) {
         g.fill(b, 12.0, if e.default { v.pal.accent } else { v.pal.fg }, if e.default { 0.16 } else { 0.08 });
     }
-    if mic { microphone(g, v, r.x + 10.0, cy, false) } else { output_icon(g, v, e.kind, r.x + 10.0, cy) }
+    if mic { microphone(g, v, r.x + 10.0, cy, false) } else {
+        let i = Rect::new(r.x - 4.0, r.y + 3.0, 28.0, r.h - 6.0);
+        if hot(v, i) {
+            g.fill(i, 9.0, v.pal.fg, 0.14);
+        }
+        output_icon(g, v, e.kind, r.x + 10.0, cy)
+    }
     // The same headset is usually in the device list, with its level.
     let level = v.st.devices.present().find(|d| (d.class.worn() || d.class == Class::Speaker) && d.battery.is_some() && same_device(&e.name, &d.name));
     let mut tw = r.w - 34.0 - 28.0;
@@ -1700,6 +1708,9 @@ fn choice(g: &mut Gfx, v: &View, e: &Endpoint, r: Rect, mic: bool, hits: &mut Ve
         tick(g, v, r);
     } else {
         hits.push(Hit { r: b, act: Act::UseSound(e.id.clone()), swipe: None });
+    }
+    if !mic {
+        hits.push(Hit { r: Rect::new(r.x - 8.0, r.y + 1.0, 34.0, r.h - 2.0), act: Act::Kind(e.id.clone()), swipe: None });
     }
 }
 

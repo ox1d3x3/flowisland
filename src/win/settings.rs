@@ -4,8 +4,8 @@ use super::gfx::{Align, Font, Gfx, Rect};
 use super::view::{self, View};
 use super::{now, pages, unix};
 use crate::core::config::{Config, Dial, IdleMode, Look, Motion, Source, MAX_MIXES};
-use crate::core::device::{Device, Link};
-use crate::core::audio::{Profile, MAX_PROFILES};
+use crate::core::device::{Class, Device, Link};
+use crate::core::audio::{Profile, KINDS, MAX_PROFILES};
 use crate::core::items::{Item, Set, Thing, When};
 use crate::core::keys::{Combo, Hotkey};
 use crate::core::rules::{clock, Rule, MAX_PEOPLE};
@@ -148,6 +148,8 @@ pub enum Do {
     Fahrenheit(bool),
     Display(String),
     Device(String),
+    /// What a sound device is, by name.
+    Kind(String, Class),
     /// App id, its name and what it may do.
     Rule(String, String, Rule),
     Day(usize),
@@ -298,10 +300,22 @@ pub struct Info<'a> {
     pub fahrenheit: bool,
     pub animate: bool,
     pub update: Option<&'a UpdateNews>,
+    pub check: Check,
+    pub coming: Option<&'a (String, Option<f32>)>,
     /// Windows' Do not disturb, where it is known.
     pub quiet: Option<&'a str>,
     /// Shortcuts another app has.
     pub taken: &'a BTreeSet<Hotkey>,
+}
+
+/// How looking for a new version goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    /// Not asked for, or there is one.
+    Not,
+    Looking,
+    Latest,
+    Failed,
 }
 
 /// One line on a card.
@@ -319,6 +333,8 @@ enum Ctl {
     /// One of several.
     Pick(Vec<(String, bool, Do)>),
     Buttons(Vec<(String, Do)>),
+    /// How far something is.
+    Bar(f32),
     Nothing,
 }
 
@@ -365,6 +381,8 @@ struct State {
     /// Folder that the question where to install is about. It stays while the question fades.
     place: String,
     asking: Spring,
+    /// How far our own new version is, which follows the truth softly.
+    far: Spring,
     displays: Vec<Display>,
     /// Sample music and sound for the preview.
     demo: Island,
@@ -435,7 +453,7 @@ impl Panel {
     fn with(hwnd: HWND, g: Gfx, demo: Island, startup: bool, displays: Vec<Display>) -> Self {
         let s = State {
             tab: Tab::General, scroll: Spring::new(0.0, 0.25, 0.0), full: (0.0, 0.0), enter: Spring::new(0.0, 0.32, 0.0), hits: vec![], pointer: None, press: None,
-            moving: HashMap::new(), lines: HashMap::new(), list: (0.0, vec![]), mark: Spring::new(0.0, 0.3, 0.2), part: Part::Accent, hsv: [0.0; 3], typed: None, recording: None, note: String::new(), armed: false, startup, installed: folder(), installing: false, place: String::new(), asking: Spring::new(0.0, 0.3, 0.1), displays, demo,
+            moving: HashMap::new(), lines: HashMap::new(), list: (0.0, vec![]), mark: Spring::new(0.0, 0.3, 0.2), part: Part::Accent, hsv: [0.0; 3], typed: None, recording: None, note: String::new(), armed: false, startup, installed: folder(), installing: false, place: String::new(), asking: Spring::new(0.0, 0.3, 0.1), far: Spring::new(0.0, 0.35, 0.0), displays, demo,
         };
         Self { hwnd, g, s, caption: u32::MAX, dirty: true, moving: false }
     }
@@ -502,6 +520,16 @@ impl Panel {
     }
     pub fn set_displays(&mut self, d: Vec<Display>) {
         self.s.displays = d;
+        self.dirty = true;
+    }
+    /// On another page than Updates, which shows it anyway.
+    pub fn answer(&mut self, s: &str) {
+        if self.s.tab != Tab::About {
+            self.s.note = s.into();
+        }
+        self.dirty = true;
+    }
+    pub fn redraw(&mut self) {
         self.dirty = true;
     }
     pub fn say(&mut self, s: &str) {
@@ -607,7 +635,11 @@ impl Panel {
         let s = &mut self.s;
         let mut moving = false;
         s.enter.target = 1.0;
-        for x in [&mut s.scroll, &mut s.enter, &mut s.mark, &mut s.asking].into_iter().chain(s.moving.values_mut()).chain(s.lines.values_mut()) {
+        match i.coming {
+            Some((_, part)) => s.far.target = part.unwrap_or(1.0),
+            None => s.far.snap(0.0),
+        }
+        for x in [&mut s.scroll, &mut s.enter, &mut s.mark, &mut s.asking, &mut s.far].into_iter().chain(s.moving.values_mut()).chain(s.lines.values_mut()) {
             if !i.animate {
                 x.snap(x.target);
             }
@@ -1115,6 +1147,14 @@ impl Pen<'_> {
                 }
                 self.card(y, v);
                 self.words(y, "Switch from the Sound page, the right-click menu or with a shortcut.");
+                if !a.outputs.is_empty() {
+                    self.head(y, "What your devices are");
+                    self.card(y, a.outputs.iter().map(|e| {
+                        let about = if e.kind == e.guess { "Recognised" } else { "Your choice" };
+                        row(e.name.clone(), about, pick(&e.kind, &KINDS, |k| Do::Kind(e.name.clone(), k)))
+                    }).collect());
+                    self.words(y, "For their pictures. On the island's Sound page, a click on the picture changes it too.");
+                }
             }
             Tab::Keys => {
                 self.card(y, vec![row("Keyboard shortcuts", "They work in every app", flag(c.keys.on, Flag::Keys))]);
@@ -1170,13 +1210,21 @@ impl Pen<'_> {
                 self.card(y, vec![row("Everything as it was at first", "Keeps your colours, town, rules, sound profiles and what sorting learned", Ctl::Buttons(vec![(s.into(), Do::Reset)]))]);
             }
             Tab::About => {
-                let (s, b) = match i.update {
-                    Some(UpdateNews::Ready(v)) => (format!("Version {v} is ready"), ("Restart to update".to_string(), Do::Update)),
-                    Some(UpdateNews::Out(v)) => (format!("Version {v} is out"), ("Get it".into(), Do::Link(NEWS))),
-                    _ => (concat!("You have version ", env!("CARGO_PKG_VERSION")).to_string(), ("Check now".into(), Do::Check)),
+                let (have, one) = (concat!("You have version ", env!("CARGO_PKG_VERSION")), |s: &str, d| Ctl::Buttons(vec![(s.into(), d)]));
+                let first = match (i.coming, i.update) {
+                    (Some((name, Some(_))), _) => row(format!("Downloading {name}"), format!("{}%", (self.s.far.pos.clamp(0.0, 1.0) * 100.0).round()), Ctl::Bar(self.s.far.pos)),
+                    (Some((name, None)), _) => row(format!("Installing {name}…"), "Windows downloads it and puts it in place. You can go on meanwhile", Ctl::Nothing),
+                    (_, Some(UpdateNews::Ready(v))) => row(format!("Version {v} is ready"), have, one("Restart to update", Do::Update)),
+                    (_, Some(UpdateNews::Out(v))) => row(format!("Version {v} is out"), have, one("Get it", Do::Link(NEWS))),
+                    _ => match i.check {
+                        Check::Not => row(have, "", one("Check now", Do::Check)),
+                        Check::Looking => row(have, "Looking for a newer one…", Ctl::Nothing),
+                        Check::Latest => row(have, "Up to date", one("Check again", Do::Check)),
+                        Check::Failed => row(have, "GitHub could not be reached. Is this PC online?", one("Try again", Do::Check)),
+                    },
                 };
                 self.card(y, vec![
-                    row(s, "", Ctl::Buttons(vec![b])),
+                    first,
                     row("Install updates automatically", "While you are not using the island", flag(c.auto_update, Flag::AutoUpdate)),
                 ]);
                 self.head(y, "About");
@@ -1269,6 +1317,12 @@ impl Pen<'_> {
         let mut right = r.x + r.w;
         match w.ctl {
             Ctl::Nothing => {}
+            Ctl::Bar(f) => {
+                right -= 260.0;
+                let bar = Rect::new(right, cy - 3.0, 260.0, 6.0);
+                self.g.fill(bar, 3.0, self.pal.fg, 0.14);
+                self.g.sweep(Rect { w: (260.0 * f.clamp(0.0, 1.0)).max(6.0), ..bar }, 3.0, self.pal.accent, self.pal.second, 1.0);
+            }
             Ctl::Switch(on, a) => {
                 right -= 40.0;
                 self.switch(right, cy, on, &a);

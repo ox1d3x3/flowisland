@@ -223,6 +223,7 @@ Right-click the island or its tray icon and choose **Settings**. Changes show at
 | | On a schedule | From, until and the days it starts on | Off, 22:00 to 07:00 every day |
 | | What gets through | Calls, security codes, alarms, people by name | All, and nobody by name |
 | **Sound** | Sound profiles | Up to six | None |
+| | What each sound device is | Headset, earbuds, speaker or screen | Recognised |
 | **Shortcuts** | Keyboard shortcuts | On or off, and any keys | Off |
 | **Devices** | Read wireless devices, and which batteries the island shows | On or off | On |
 | | Remember battery levels, or delete them | On or off | On |

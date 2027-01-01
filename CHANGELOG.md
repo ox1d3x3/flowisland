@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.18.0
+
+### Added
+- **Say what a sound device is.** If its picture is wrong, click the picture on the Sound page, or choose under **Settings › Sound**. FlowIsland remembers it, on any port.
+
+### Changed
+- **Check now answers where you asked.** With the settings open, "Up to date" shows on their Updates page and no longer on the island. A download shows there as well, with its progress. Chosen from the taskbar icon's menu, the answer is on the island as before.
+- **Sound devices are recognised from several clues**, not only the words in their name: the same device over Bluetooth or its receiver, its own name, what Windows takes it for, and whether it comes with a microphone. More headsets, earbuds and speakers are known by name.
+
+### Fixed
+- A headset that Windows calls "Headset Earphone", such as HyperX ones, no longer shows earbuds.
+
 ## 1.17.0
 
 ### Added

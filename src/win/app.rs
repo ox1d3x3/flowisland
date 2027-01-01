@@ -4,7 +4,7 @@ use super::settings::{Do, Flag, Info, Panel, Tab};
 use super::install;
 use super::view::{self, Act, Hit, Row, View, CANVAS_H, CANVAS_W};
 use super::{ask, audio, clock, devices, downloads, film, gear, headset, installs, keep, media, notify, now, pages, quiet, sensors, settings, shelf, shell, stats, system, trace, unix, update, watch, weather, Ask, Msg, Ui, WM_WAKE};
-use crate::core::audio::{Audio, Channel, Level, Profile, MAX_PROFILES};
+use crate::core::audio::{Audio, Channel, Level, Profile, KINDS, MAX_PROFILES};
 use crate::core::calendar::Date;
 use crate::core::config::{Config, IdleMode, Look, Source, MAX_MIXES};
 use crate::core::device::{Class, Device, Event, Link};
@@ -213,6 +213,10 @@ struct App {
     weather: Option<Sender<weather::Cmd>>,
     /// The newest version, once found, and what can be done about it.
     update: Option<UpdateNews>,
+    /// How the last check ended, for the settings window.
+    check: settings::Check,
+    /// Our own new version on its way: its name, and how far it is.
+    coming: Option<(String, Option<f32>)>,
     leave: Leave,
     monitor: HMONITOR,
     screen: RECT,
@@ -442,7 +446,7 @@ impl App {
         let windows_light = shell::windows_is_light();
         let back = back_of(&cfg, windows_light);
         let mut app = Self {
-            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, update: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
+            hwnd, g, st, path, stats: None, want: stats::Want::NOTHING, in_use: vec![], noted: 0.0, kept: now(), save: false, rx, ui: None, asking: false, reporting: false, keys: BTreeMap::new(), taken: BTreeSet::new(), menu: None, notify: None, media: None, audio: None, devices: None, headset: None, gear: None, updates: None, weather: None, update: None, check: settings::Check::Not, coming: None, leave: Leave::Nothing, monitor, screen, rows: vec![], hits: vec![],
             w: Spring::new(60.0, 0.42, 0.26), h: Spring::new(30.0, 0.40, 0.20), top: Spring::new(top, 0.4, 0.2),
             bubble: Spring::new(0.0, 0.45, 0.25), pod: Spring::new(0.0, 0.8, 0.3), pod_w: Spring::new(34.0, 0.4, 0.1), hangs: true, aside: false, sample: None, installs: None, covers: None, covers_asked: false, quieter: None, quiet: None, quiet_at: f64::MIN, quiet_look: 0.0, content: Spring::new(0.0, 0.30, 0.0), light: Spring::new(0.0, 0.3, 0.0),
             alpha: Spring::new(0.0, 0.5, 0.0), scroll: Spring::new(0.0, 0.25, 0.0), slide: Spring::new(0.0, 0.32, 0.1),
@@ -801,6 +805,7 @@ impl App {
                         *l = m;
                     }
                 }
+                a.recognise(&self.st.devices.list, &self.cfg.kinds);
                 let now_on = a.output().map(|e| (e.id.clone(), e.name.clone()));
                 if let Some((id, name)) = now_on {
                     let before = self.output.replace(id.clone());
@@ -874,6 +879,12 @@ impl App {
             }
             Msg::Installs(from, list, ends) => {
                 trace::note(|| format!("installing: {from:?}, {} under way, {} ended otherwise", list.len(), ends.len()));
+                if from == From::FlowIsland {
+                    self.coming = list.first().map(|j| (j.name.clone(), j.part));
+                    if let Some(p) = &mut self.panel {
+                        p.redraw();
+                    }
+                }
                 self.st.progress.sync(from, if self.cfg.progress { list } else { vec![] }, &ends, t);
             }
             Msg::Sensors(list) => {
@@ -929,7 +940,14 @@ impl App {
                     self.update = Some(news.clone());
                 }
                 // Automatic updates stay silent until the new version is running.
-                if asked || matches!(news, UpdateNews::Out(_)) {
+                self.check = match news {
+                    UpdateNews::UpToDate => settings::Check::Latest,
+                    UpdateNews::Failed => settings::Check::Failed,
+                    _ => settings::Check::Not,
+                };
+                // With the settings open, the answer is on their Updates page and not on the island too.
+                let there = self.panel.as_mut().map(|p| if asked { p.answer(&news.text()) } else { p.redraw() }).is_some();
+                if !there && (asked || matches!(news, UpdateNews::Out(_))) {
                     self.st.show_hud(Hud::Update(news), t);
                     self.active_at = t;
                 }
@@ -1114,6 +1132,14 @@ impl App {
         }
     }
 
+    /// The user says what a sound device is. Saying the same as the guess leaves it to the guess again.
+    fn correct(&mut self, name: &str, k: Class) {
+        let Some(e) = self.st.audio.outputs.iter().find(|e| e.name == name) else { return };
+        if e.guess == k { self.cfg.kinds.remove(&name.to_lowercase()) } else { self.cfg.kinds.insert(name.to_lowercase(), k) };
+        self.st.audio.recognise(&self.st.devices.list, &self.cfg.kinds);
+        (self.save, self.dirty) = (true, true);
+    }
+
     fn device_news(&mut self, list: Vec<Device>, t: f64) {
         // One message at a time; the last is the most important.
         let mut news = self.st.devices.sync(list, self.cfg.low_battery);
@@ -1123,6 +1149,7 @@ impl App {
             Event::Low(_) => 2,
             Event::Empty(_) => 3,
         });
+        self.st.audio.recognise(&self.st.devices.list, &self.cfg.kinds);
         for e in news {
             let hud = match e {
                 Event::Connected(d) if self.cfg.connect_alerts => Hud::Device(DeviceNews::Connected, d),
@@ -1223,6 +1250,12 @@ impl App {
                     let on = l.muted;
                     self.sound(audio::Cmd::Mute(c, on));
                 }
+            }
+            Act::Kind(id) => {
+                let Some(e) = self.st.audio.outputs.iter().find(|e| e.id == id) else { return };
+                let at = KINDS.iter().position(|k| k.1 == e.kind).map_or(0, |n| (n + 1) % KINDS.len());
+                let name = e.name.clone();
+                self.correct(&name, KINDS[at].1);
             }
             Act::UseSound(id) => {
                 for list in [&mut self.st.audio.outputs, &mut self.st.audio.inputs] {
@@ -2078,7 +2111,7 @@ impl App {
     fn info(&self) -> Info<'_> {
         Info {
             cfg: &self.cfg, st: &self.st, back: self.back, accent: self.accent, second: self.second, tone: self.tone.pos, system_accent: self.system_accent,
-            windows_light: self.windows_light, clock: &self.clock, date: &self.date, fahrenheit: self.fahrenheit(), animate: self.animate, update: self.update.as_ref(), quiet: self.quiet.as_deref(), taken: &self.taken,
+            windows_light: self.windows_light, clock: &self.clock, date: &self.date, fahrenheit: self.fahrenheit(), animate: self.animate, update: self.update.as_ref(), check: self.check, coming: self.coming.as_ref(), quiet: self.quiet.as_deref(), taken: &self.taken,
         }
     }
 
@@ -2186,6 +2219,7 @@ impl App {
                     c.hidden_devices.insert(id);
                 }
             }
+            Do::Kind(name, k) => return self.correct(&name, k),
             Do::Rule(id, name, r) => c.apps.set(&id, &name, r),
             Do::Day(d) => c.quiet.days[d] ^= true,
             Do::AddPerson => return self.ask(Ask::Person),
@@ -2266,6 +2300,7 @@ impl App {
             Do::Check => {
                 if let Some(t) = &self.updates {
                     let _ = t.send(update::Cmd::CheckNow);
+                    self.check = settings::Check::Looking;
                 }
             }
             Do::Update => return self.quit(Leave::Restart),
@@ -2536,7 +2571,7 @@ fn preview_island() -> Island {
 
 fn sample_audio() -> Audio {
     use crate::core::audio::{AppSound, Endpoint};
-    let e = |id: &str, name: &str, kind, default| Endpoint { id: id.into(), name: name.into(), kind, default };
+    let e = |id: &str, name: &str, kind, default| Endpoint { id: id.into(), name: name.into(), full: name.into(), form: kind, guess: kind, kind, default };
     let l = |at, muted| Level { at, muted };
     Audio {
         outputs: vec![e("1", "Speakers", Class::Speaker, false), e("2", "Arctis Nova 7", Class::Headset, true), e("3", "DELL U2723QE", Class::Display, false)],
@@ -3491,7 +3526,7 @@ fn snapshot(dir: &str) -> Result<()> {
     app.quiet = Some(quiet::OFF.into());
     let shots = [
         (621, "", Tab::General, 0.0, None), (622, "Aurora", Tab::General, 0.0, None), (62, "", Tab::Themes, 0.0, None), (63, "Neon", Tab::Themes, 420.0, Some((300.0, 520.0))), (64, "Aurora", Tab::Island, 0.0, None), (641, "", Tab::Island, 999.0, None), (65, "Lavender", Tab::Behaviour, 0.0, None),
-        (66, "Sky", Tab::Alerts, 0.0, None), (67, "Graphite", Tab::Devices, 0.0, None), (68, "Gold", Tab::Advanced, 0.0, None), (69, "Rose", Tab::Themes, 0.0, None), (70, "Ember", Tab::About, 0.0, None),
+        (66, "Sky", Tab::Alerts, 0.0, None), (67, "Graphite", Tab::Devices, 0.0, None), (68, "Gold", Tab::Advanced, 0.0, None), (69, "Rose", Tab::Themes, 0.0, None), (70, "Ember", Tab::About, 0.0, None), (701, "Ember", Tab::About, 0.0, None), (702, "Ember", Tab::Sound, 0.0, None),
         (76, "", Tab::Apps, 0.0, None), (77, "Lavender", Tab::Quiet, 0.0, None), (78, "", Tab::Quiet, 999.0, None), (79, "Graphite", Tab::Sound, 0.0, None), (80, "Aurora", Tab::Keys, 0.0, None), (97, "Gold", Tab::Advanced, 999.0, None),
     ];
     for (n, theme, tab, scroll, pointer) in shots {
@@ -3501,6 +3536,11 @@ fn snapshot(dir: &str) -> Result<()> {
         }
         window.look_at(tab, scroll, pointer);
         window.sample(n == 622);
+        app.check = settings::Check::Latest;
+        if n == 702 {
+            app.st.audio = sample_audio();
+        }
+        app.coming = (n == 701).then(|| ("FlowIsland 9.9.9".into(), Some(0.62)));
         for _ in 0..60 {
             window.draw(&app.info(), 1.0 / 60.0);
         }
